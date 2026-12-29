@@ -275,7 +275,8 @@ process per selected file. Without this, five archives give five windows competi
 path bar, and it cannot select from two folders at once. Opening in place needs none of that, and it works at 400px.
 
 - Each level is indented 14px, up to 10 levels. Deeper levels stay there.
-- Folders come first, then files. Names sort the way people count (`2` before `10`), ignoring case.
+- Folders come first, then files. Names sort the way people count (`2` before `10`), ignoring case. Rows that cannot
+  be extracted come last, whatever the sort, as they are not part of what is being picked from.
 - Folders show the total size of what is inside, and the newest date.
 - If an archive has files in a folder but no entry for the folder itself, show the folder anyway.
 - Files whose names start with a dot are shown.
@@ -706,7 +707,8 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 - **Known gaps in the first version:** no roles for heading, dialog or tree; no Windows high-contrast theme; the
   background is still visible to a screen reader's browse mode while a sheet is open; a typed password is held in a
   Slint string, which is freed but not wiped (the app empties the field as soon as the sheet closes, and its own copy is
-  wiped). Record these in the README.
+  wiped); and no low-space question before several archives are extracted at once, only before one. Record these in
+  the README.
 - **Checked so far:** the tree was read through Windows UI Automation and macOS NSAccessibility. No screen reader has
   been run.
 

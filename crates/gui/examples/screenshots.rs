@@ -83,6 +83,13 @@ fn after(time: Duration) -> Step {
     })
 }
 
+/// The size an archive opens at. The size the last window left may be the small one.
+fn normal(window: &ui::AppWindow) {
+    window
+        .window()
+        .set_size(slint::LogicalSize::new(720.0, 540.0));
+}
+
 fn is_small(window: &ui::AppWindow) -> bool {
     let size = window.window().size();
     size.to_logical(window.window().scale_factor()).width <= 400.0
@@ -336,12 +343,30 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
         scene(
             "settings",
             &[&samples.trip],
-            vec![when(browsing(), |w| w.invoke_open_settings())],
+            vec![
+                when(browsing(), normal),
+                when(browsing(), |w| w.invoke_open_settings()),
+            ],
         ),
         scene(
             "about",
             &[&samples.trip],
-            vec![when(browsing(), |w| w.invoke_open_about())],
+            vec![
+                when(browsing(), normal),
+                when(browsing(), |w| w.invoke_open_about()),
+            ],
+        ),
+        // Too short for the sheet, which opens at its top.
+        scene(
+            "small-about",
+            &[&samples.trip],
+            vec![
+                when(browsing(), small),
+                Box::new(|w: &ui::AppWindow, _: &WindowState| is_small(w)),
+                when(browsing(), |w| w.invoke_open_about()),
+                after(Duration::from_millis(500)),
+                when(browsing(), small),
+            ],
         ),
     ]
 }

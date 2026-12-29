@@ -3,12 +3,14 @@
 mod common;
 
 use std::fs;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Harness, press, real_opener, shortcut, type_text};
+use common::{Gate, Harness, gated_opener, press, real_opener, shortcut, type_text};
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::Key;
 use slint::{ComponentHandle, Model};
+use tinker_archive_core::Limit;
 use tinker_archive_gui::settings::Settings;
 use tinker_archive_gui::state::{BatchStage, JobQuestion, Stage, WindowState};
 use tinker_archive_gui::ui;
@@ -853,4 +855,122 @@ fn a_sheet_that_needs_more_room_makes_the_window_grow() {
         .size()
         .to_logical(window.window().scale_factor());
     assert!(size.height > 400.0 && size.width == 400.0, "{size:?}");
+}
+
+/// Long enough for a thread to have sent what it was going to, without reading it.
+fn let_it_send() {
+    std::thread::sleep(Duration::from_millis(500));
+}
+
+/// Past the 400ms in which the main button does not listen, without reading what the threads sent.
+fn past_the_guard() {
+    i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(500));
+}
+
+#[test]
+fn a_question_that_arrives_after_cancel_is_dropped() {
+    let gate = Arc::new(Gate::default());
+    let h = Harness::with_opener(gated_opener(&gate, None));
+    let archive = h.file("s.zip", locked());
+    let window = h.open(&[&archive]);
+    h.listed();
+
+    window.invoke_primary();
+    h.wait_stage("the job", |stage| matches!(stage, Stage::Running(_)));
+    past_the_guard();
+    gate.open();
+    let_it_send();
+    // The password question is waiting to be read, and `Cancel` gets there first.
+    window.invoke_primary();
+    h.wait("the job to stop", |state| !state.running());
+    assert_eq!(window.get_sheet(), ui::SheetKind::None);
+    assert!(!h.exists("s.txt"));
+}
+
+#[test]
+fn a_question_that_arrives_after_cancel_is_dropped_in_a_batch() {
+    let gate = Arc::new(Gate::default());
+    let h = Harness::with_opener(gated_opener(&gate, None));
+    let first = h.file("s.zip", locked());
+    let second = h.file("trip.zip", trip());
+    let window = h.open(&[&first, &second]);
+    h.wait_batch("the rows", |stage| {
+        matches!(stage, BatchStage::Ready { .. })
+    });
+    h.settle();
+
+    window.invoke_primary();
+    h.wait_batch("the job", |stage| {
+        matches!(stage, BatchStage::Running { .. })
+    });
+    past_the_guard();
+    gate.open();
+    let_it_send();
+    window.invoke_primary();
+    h.wait("the job to stop", |state| !state.running());
+    assert_eq!(window.get_sheet(), ui::SheetKind::None);
+}
+
+/// A job that wrote everything and then says it hit a limit, waiting at its sheet.
+fn at_a_limit() -> (Harness, ui::AppWindow) {
+    let gate = Arc::new(Gate::default());
+    gate.open();
+    let h = Harness::with_opener(gated_opener(&gate, Some(Limit::Entries { max: 1 })));
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    window.invoke_primary();
+    h.wait_stage("the limit", |stage| matches!(stage, Stage::Limit { .. }));
+    h.settle();
+    assert!(h.exists("trip/a.txt"));
+    (h, window)
+}
+
+#[test]
+fn extract_waits_for_the_first_try_to_be_deleted() {
+    let (h, window) = at_a_limit();
+    // `Continue anyway`, and `Extract all` before the deletion has answered.
+    window.invoke_sheet_other_clicked();
+    window.invoke_extract_all();
+    window.invoke_primary();
+    h.finished();
+    let_it_send();
+    h.settle();
+    assert_eq!(h.read("trip/a.txt"), "alpha");
+    assert!(!h.exists("trip (1)"), "it was extracted twice");
+}
+
+#[test]
+fn a_closed_window_finishes_deleting() {
+    let (h, window) = at_a_limit();
+    // `Delete the files`, and the window is closed at once.
+    window.invoke_sheet_confirmed();
+    assert!(h.app.close(0));
+    assert!(h.app.windows().is_empty());
+    assert_eq!(h.app.leaving(), 1, "the program may not end yet");
+
+    let start = Instant::now();
+    while h.app.leaving() > 0 {
+        h.turn();
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
+    assert!(!h.exists("trip"));
+}
+
+#[test]
+fn a_closed_window_waits_for_a_job_it_cancelled() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+
+    // Asked of the engine, which has not answered when the window closes.
+    window.invoke_primary();
+    assert!(h.app.close(0));
+    assert_eq!(h.app.leaving(), 1, "the program may not end yet");
+    let start = Instant::now();
+    while h.app.leaving() > 0 {
+        h.turn();
+        assert!(start.elapsed() < Duration::from_secs(30));
+    }
 }

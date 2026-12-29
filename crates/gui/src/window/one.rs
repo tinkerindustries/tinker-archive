@@ -247,6 +247,8 @@ pub(crate) struct One {
     slow_to_read: bool,
     /// What to run once what was extracted has been deleted.
     again: Option<Box<Spec>>,
+    /// Files are being deleted. Until the answer, nothing new is written.
+    removing: bool,
     /// `Extract` was pressed before the archive's default folder was known. Holds whether for all of it.
     waiting: Option<bool>,
 }
@@ -281,6 +283,7 @@ impl One {
             slow_to_open: false,
             slow_to_read: false,
             again: None,
+            removing: false,
             waiting: None,
         };
         one.replan(shell);
@@ -544,6 +547,9 @@ impl One {
             return;
         };
         match about {
+            // Sent before the job was cancelled, and read after. Dropping it answers it, and no sheet comes up.
+            About::Password { .. } | About::Clash { .. }
+                if matches!(&self.job, Job::Running(run) if run.cancel.is_cancelled()) => {}
             About::Password { asked, reply } => {
                 let remembered = !shell
                     .passwords
@@ -853,6 +859,7 @@ impl One {
     pub fn extract(&mut self, shell: &mut Shell, all: bool) {
         if self.source.open_error.is_some()
             || self.source.gone
+            || self.removing
             || !matches!(self.job, Job::Idle | Job::Ended(_))
         {
             return;
@@ -954,6 +961,9 @@ impl One {
 
     /// The main button.
     pub fn primary(&mut self, shell: &mut Shell) {
+        if self.removing {
+            return;
+        }
         if let Some(error) = &self.source.open_error {
             match error.kind() {
                 ErrorKind::PasswordRequired
@@ -1015,13 +1025,21 @@ impl One {
         self.chosen = chosen;
     }
 
+    /// Asks for what `journals` created to be deleted.
+    fn discard(&mut self, shell: &Shell, journals: Vec<Arc<Journal>>) {
+        self.removing = true;
+        let _ = shell.side.send(SideCommand::Discard(journals));
+    }
+
     pub fn secondary(&mut self, shell: &mut Shell) {
+        if self.removing {
+            return;
+        }
         let Job::Ended(ended) = &self.job else { return };
         match &ended.stage {
             Stage::Cancelled { .. } | Stage::DiskFull { .. } => {
-                let _ = shell
-                    .side
-                    .send(SideCommand::Discard(vec![ended.spec.journal.clone()]));
+                let journals = vec![ended.spec.journal.clone()];
+                self.discard(shell, journals);
             }
             Stage::Problems(_) => {
                 self.job = Job::Idle;
@@ -1032,6 +1050,7 @@ impl One {
     }
 
     pub fn discarded(&mut self, shell: &mut Shell, _discarded: Option<Discarded>) {
+        self.removing = false;
         match self.again.take() {
             Some(spec) => self.send(spec),
             None => {
@@ -1136,9 +1155,8 @@ impl One {
                 // `Delete the files`; or `Cancel`, where nothing was written or memory ran out.
                 let delete = *created && !matches!(question, LimitQuestion::Memory { .. });
                 if delete {
-                    let _ = shell
-                        .side
-                        .send(SideCommand::Discard(vec![ended.spec.journal.clone()]));
+                    let journals = vec![ended.spec.journal.clone()];
+                    self.discard(shell, journals);
                 } else {
                     self.job = Job::Idle;
                 }
@@ -1177,8 +1195,8 @@ impl One {
                 let old = std::mem::replace(&mut spec.journal, Journal::new());
                 if *created {
                     self.again = Some(spec);
-                    let _ = shell.side.send(SideCommand::Discard(vec![old]));
                     self.job = Job::Idle;
+                    self.discard(shell, vec![old]);
                 } else {
                     self.send(spec);
                 }
@@ -1223,6 +1241,20 @@ impl One {
             }
             _ => {}
         }
+    }
+
+    pub fn removing(&self) -> bool {
+        self.removing
+    }
+
+    /// Something is still being written or deleted. A window that closes waits for it before the program ends.
+    pub fn unfinished(&self) -> bool {
+        self.removing || matches!(self.job, Job::Sent(..) | Job::Running(_))
+    }
+
+    /// Stops reading, for a window that has closed.
+    pub fn abandon(&self) {
+        self.source.engine.abandon();
     }
 
     /// Whether the window may close now. A job that writes is asked about first.

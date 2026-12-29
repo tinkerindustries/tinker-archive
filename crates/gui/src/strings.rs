@@ -129,6 +129,8 @@ pub fn extracting(done: u64, total: Option<u64>, left: Option<u64>) -> String {
 
 pub const WAITING_FOR_ANSWER: &str = "Waiting for your answer";
 pub const WAITING_TO_START: &str = "Waiting to start";
+/// `{folder}` of `Stop extracting?` for several archives that go beside themselves.
+pub const THEIR_FOLDERS: &str = "their folders";
 pub const STOPPING: &str = "Stopping…";
 
 pub fn extracted(files: u64, already_there: u64) -> String {

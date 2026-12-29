@@ -230,7 +230,9 @@ impl Window {
             controller.show();
             (result, std::mem::take(&mut controller.shell.actions))
         };
-        for action in actions {
+        // A closed window finishes its work and does nothing else.
+        let leaving = self.controller.borrow().shell.app.is_leaving(self.id);
+        for action in actions.into_iter().filter(|_| !leaving) {
             self.perform(action);
         }
         result
@@ -299,6 +301,24 @@ impl Window {
 
     pub fn state(&self) -> WindowState {
         self.controller.borrow().state.clone()
+    }
+
+    /// Something is still being written or deleted.
+    pub fn unfinished(&self) -> bool {
+        match &self.controller.borrow().content {
+            Content::Empty => false,
+            Content::One(one) => one.unfinished(),
+            Content::Many(many) => many.unfinished(),
+        }
+    }
+
+    /// Stops reading, for a window that has closed.
+    pub fn abandon(&self) {
+        match &self.controller.borrow().content {
+            Content::Empty => {}
+            Content::One(one) => one.abandon(),
+            Content::Many(many) => many.abandon(),
+        }
     }
 
     /// The close button of the title bar. `true` if the window may go.
@@ -1079,7 +1099,18 @@ impl Controller {
         };
         ui.set_view(view);
         let spoken = label.spoken.clone();
-        ui.set_label(label.clone());
+        let removing = match &self.content {
+            Content::Empty => false,
+            Content::One(one) => one.removing(),
+            Content::Many(many) => many.removing(),
+        };
+        let mut shown = label.clone();
+        if removing {
+            // The buttons stay where they are and do not listen until the files are gone.
+            shown.primary_enabled = false;
+            shown.secondary = SharedString::new();
+        }
+        ui.set_label(shown);
         ui.set_notice(if self.folder_dropped {
             s::DROP_FOLDERS.into()
         } else {
@@ -1173,7 +1204,7 @@ impl Controller {
                 WindowState::Batch { stage, .. } => !matches!(stage, BatchStage::Running { .. }),
                 WindowState::Empty { .. } => false,
             };
-        ui.set_can_extract(can_extract);
+        ui.set_can_extract(can_extract && !removing);
         ui.set_has_selection(self.shell.model.any_ticked());
         ui.set_menus_enabled(asked.is_none() && self.overlay.is_none());
 

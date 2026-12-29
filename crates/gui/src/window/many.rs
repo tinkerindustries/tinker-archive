@@ -155,6 +155,8 @@ pub(crate) struct Many {
     asks: VecDeque<Ask>,
     /// A job asked for before the default folder of each of its archives was known: which one, if only one.
     waiting: Option<Option<u64>>,
+    /// Files are being deleted. Until the answer, nothing new is written.
+    removing: bool,
 }
 
 impl Many {
@@ -169,6 +171,7 @@ impl Many {
             ended: None,
             asks: VecDeque::new(),
             waiting: None,
+            removing: false,
         };
         for path in paths {
             if many.items.iter().any(|item| item.source.path == path) {
@@ -262,6 +265,12 @@ impl Many {
         let listed = matches!(about, About::Listed { .. });
         let failed = matches!(about, About::OpenFailed(_));
         let item = &mut self.items[index];
+        // A question sent before the job was cancelled, and read after. Dropping it answers it.
+        if matches!(about, About::Password { .. } | About::Clash { .. })
+            && matches!(&item.state, State::Active(active) if active.cancel.is_cancelled())
+        {
+            return;
+        }
         match item.source.take(about) {
             None => {
                 if opened {
@@ -384,7 +393,7 @@ impl Many {
 
     /// Extracts the ones named, or everything that is not done.
     fn start(&mut self, shell: &mut Shell, only: Option<u64>, base: Option<PathBuf>) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.removing {
             return;
         }
         let pick = |wanted: &dyn Fn(&Item) -> bool| -> Vec<u64> {
@@ -654,11 +663,29 @@ impl Many {
                 .iter()
                 .filter_map(|item| item.journal.clone())
                 .collect();
+            self.removing = true;
             let _ = shell.side.send(SideCommand::Discard(journals));
         }
     }
 
+    pub fn removing(&self) -> bool {
+        self.removing
+    }
+
+    /// Something is still being written or deleted. A window that closes waits for it before the program ends.
+    pub fn unfinished(&self) -> bool {
+        self.removing || self.run.is_some()
+    }
+
+    /// Stops reading, for a window that has closed.
+    pub fn abandon(&self) {
+        for item in &self.items {
+            item.source.engine.abandon();
+        }
+    }
+
     pub fn discarded(&mut self, shell: &mut Shell, _discarded: Option<Discarded>) {
+        self.removing = false;
         if self.run.is_some() {
             return;
         }
@@ -955,7 +982,7 @@ impl Many {
             let question = if run.close_asked {
                 Some(JobQuestion::Close {
                     folder: self.common_base(shell).map_or_else(
-                        || "their folders".to_owned(),
+                        || s::THEIR_FOLDERS.to_owned(),
                         |base| folder_text(&base, &shell.app.config.places),
                     ),
                 })

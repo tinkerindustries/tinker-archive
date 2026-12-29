@@ -29,6 +29,8 @@ const ARCHIVE_SIZE: (u32, u32) = (720, 540);
 const EMPTY_SIZE: (u32, u32) = (560, 400);
 /// Jobs that run at the same time, over all windows.
 const JOBS: usize = 2;
+/// The longest a closed window is waited for while it stops a job or deletes files.
+const LEAVE_WITHIN: Duration = Duration::from_secs(60);
 /// What the file picker offers as archives. The content decides what a file is, so `All files` is there too.
 const EXTENSIONS: [&str; 8] = ["zip", "7z", "rar", "tar", "gz", "tgz", "001", "jar"];
 
@@ -115,11 +117,20 @@ impl Config {
     }
 }
 
+/// Not dropped where it is closed: that may be in a callback of the window itself.
+fn drop_later(window: Rc<Window>) {
+    slint::Timer::single_shot(Duration::ZERO, move || drop(window));
+}
+
 pub(crate) struct Inner {
     pub config: Config,
     pub pool: JobPool,
     pub settings: RefCell<Settings>,
     windows: RefCell<Vec<Rc<Window>>>,
+    /// Closed windows that are still writing or deleting. The program does not end while there are any.
+    leaving: RefCell<Vec<Rc<Window>>>,
+    /// [`App::run`] is running the event loop, so ending it is ours to do.
+    running: Cell<bool>,
     last: Cell<u64>,
     /// The first error of making a window, for the program to report.
     failed: RefCell<Option<slint::PlatformError>>,
@@ -127,16 +138,48 @@ pub(crate) struct Inner {
 
 impl Inner {
     fn window(&self, id: u64) -> Option<Rc<Window>> {
-        self.windows.borrow().iter().find(|w| w.id == id).cloned()
+        let open = self.windows.borrow().iter().find(|w| w.id == id).cloned();
+        open.or_else(|| self.leaving.borrow().iter().find(|w| w.id == id).cloned())
+    }
+
+    /// Whether window `id` has closed, and is only finishing up.
+    pub fn is_leaving(&self, id: u64) -> bool {
+        self.leaving.borrow().iter().any(|w| w.id == id)
+    }
+
+    /// Lets window `id` go if it was only waiting for its work, which is done.
+    fn settle_leaving(&self, id: u64) {
+        let done = {
+            let mut leaving = self.leaving.borrow_mut();
+            let at = leaving.iter().position(|w| w.id == id && !w.unfinished());
+            at.map(|at| leaving.remove(at))
+        };
+        if let Some(window) = done {
+            drop_later(window);
+            self.quit_if_idle();
+        }
+    }
+
+    /// Ends the event loop once nothing is left to do.
+    fn quit_if_idle(&self) {
+        if self.running.get()
+            && self.windows.borrow().is_empty()
+            && self.leaving.borrow().is_empty()
+        {
+            let _ = slint::quit_event_loop();
+        }
     }
 
     pub fn waker(&self, id: u64) -> Waker {
         Arc::new(move || {
             // Without an event loop, as in tests, the windows are pumped by hand.
             let _ = slint::invoke_from_event_loop(move || {
-                let app = CURRENT.with(|current| current.borrow().upgrade());
-                if let Some(window) = app.and_then(|app| app.window(id)) {
+                let Some(app) = CURRENT.with(|current| current.borrow().upgrade()) else {
+                    return;
+                };
+                if let Some(window) = app.window(id) {
                     window.pump();
+                    app.settle_leaving(id);
                 }
             });
         })
@@ -193,8 +236,21 @@ impl Inner {
             self.save_settings();
         }
         let _ = window.ui.hide();
-        // Not dropped here: this may be a callback of the window itself.
-        slint::Timer::single_shot(Duration::ZERO, move || drop(window));
+        if window.unfinished() {
+            // Deleting half of something, or leaving an unfinished file behind, is worse than staying a moment.
+            window.abandon();
+            let id = window.id;
+            self.leaving.borrow_mut().push(window);
+            slint::Timer::single_shot(LEAVE_WITHIN, move || {
+                if let Some(app) = CURRENT.with(|current| current.borrow().upgrade()) {
+                    app.leaving.borrow_mut().retain(|w| w.id != id);
+                    app.quit_if_idle();
+                }
+            });
+        } else {
+            drop_later(window);
+            self.quit_if_idle();
+        }
     }
 
     /// Closes every window that may close; one with a job asks first.
@@ -230,6 +286,8 @@ impl App {
             settings: RefCell::new(settings),
             config,
             windows: RefCell::new(Vec::new()),
+            leaving: RefCell::new(Vec::new()),
+            running: Cell::new(false),
             last: Cell::new(0),
             failed: RefCell::new(None),
         });
@@ -263,10 +321,17 @@ impl App {
 
     /// Reads what the worker threads have sent. The event loop does this by itself.
     pub fn pump(&self) {
-        let windows = self.0.windows.borrow().clone();
+        let mut windows = self.0.windows.borrow().clone();
+        windows.extend(self.0.leaving.borrow().iter().cloned());
         for window in windows {
             window.pump();
+            self.0.settle_leaving(window.id);
         }
+    }
+
+    /// How many closed windows are still finishing a job or a deletion.
+    pub fn leaving(&self) -> usize {
+        self.0.leaving.borrow().len()
     }
 
     /// Files dropped on window `index`, or held over it if `held`.
@@ -329,11 +394,12 @@ impl App {
         drop(spawned);
     }
 
-    /// Runs until the last window closes.
+    /// Runs until the last window has closed and its work is done.
     pub fn run(&self) -> Result<(), slint::PlatformError> {
         if let Some(error) = self.0.failed.borrow_mut().take() {
             return Err(error);
         }
-        slint::run_event_loop()
+        self.0.running.set(true);
+        slint::run_event_loop_until_quit()
     }
 }

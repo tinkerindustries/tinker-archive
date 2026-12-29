@@ -306,10 +306,7 @@ pub struct Engine {
 
 impl Drop for Engine {
     fn drop(&mut self) {
-        self.listing.cancel();
-        if let Some(job) = &*lock(&self.job) {
-            job.cancel();
-        }
+        self.abandon();
     }
 }
 
@@ -360,6 +357,14 @@ impl Engine {
         hurry.wanted = true;
         if hurry.cheap == Some(false) {
             self.listing.cancel();
+        }
+    }
+
+    /// Stops the listing and whatever extraction was asked for: the window has closed.
+    pub fn abandon(&self) {
+        self.listing.cancel();
+        if let Some(job) = &*lock(&self.job) {
+            job.cancel();
         }
     }
 

@@ -3,15 +3,19 @@
 
 use std::cell::RefCell;
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use slint::platform::{Key, WindowEvent};
 use tinker_archive_gui::app::{App, Config, Pickers};
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
+use tinker_archive_core::{
+    Archive, Entry, Error, Format, JobContext, Limit, Result, Selection, Sink,
+};
 use tinker_archive_gui::text::Places;
 use tinker_archive_gui::{Opener, ui};
 
@@ -228,4 +232,88 @@ pub fn shortcut(window: &ui::AppWindow, shift: bool, key: &str) {
             text: modifier.into(),
         });
     }
+}
+
+/// Holds extractions back until it is opened.
+#[derive(Default)]
+pub struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    pub fn open(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.opened.notify_all();
+    }
+
+    fn pass(&self) {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self
+            .opened
+            .wait_timeout_while(open, PATIENCE, |open| !*open);
+    }
+}
+
+/// A real archive whose extraction waits at `gate`, and the first time ends by saying that `limit` was hit.
+struct Gated {
+    inner: Box<dyn Archive>,
+    gate: Arc<Gate>,
+    limit: Arc<Mutex<Option<Limit>>>,
+}
+
+impl Archive for Gated {
+    fn format(&self) -> Format {
+        self.inner.format()
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.inner.path()
+    }
+
+    fn volumes(&self) -> Vec<PathBuf> {
+        self.inner.volumes()
+    }
+
+    fn input_size(&self) -> Option<u64> {
+        self.inner.input_size()
+    }
+
+    fn lists_cheaply(&self) -> bool {
+        self.inner.lists_cheaply()
+    }
+
+    fn list(
+        &mut self,
+        job: &JobContext,
+        visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.inner.list(job, visit)
+    }
+
+    fn extract(&mut self, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
+        self.gate.pass();
+        self.inner.extract(job, selection, sink)?;
+        match self
+            .limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            Some(limit) => Err(Error::LimitExceeded(limit)),
+            None => Ok(()),
+        }
+    }
+}
+
+pub fn gated_opener(gate: &Arc<Gate>, limit: Option<Limit>) -> Opener {
+    let gate = gate.clone();
+    let limit = Arc::new(Mutex::new(limit));
+    Arc::new(move |path, job| {
+        Ok(Box::new(Gated {
+            inner: tinker_archive_core::open(path, job)?,
+            gate: gate.clone(),
+            limit: limit.clone(),
+        }) as Box<dyn Archive>)
+    })
 }
