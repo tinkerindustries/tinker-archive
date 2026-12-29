@@ -106,7 +106,7 @@ fn run(request: Request, started: Instant) -> Result<(), slint::PlatformError> {
     app.watch_motion();
     app.watch_opened_files(trace);
     trace(&request);
-    app.request(request);
+    app.start(request);
     // For `examples/measure.rs`: say when the first frame has been drawn, and end.
     if std::env::var_os("TKA_MEASURE_START").is_some() {
         app.on_first_frame(move || {

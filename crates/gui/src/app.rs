@@ -37,6 +37,8 @@ const LEAVE_WITHIN: Duration = Duration::from_secs(60);
 const JOINS_WITHIN: Duration = Duration::from_millis(400);
 /// And no more join it after this, however close they keep coming.
 const JOINS_FOR: Duration = Duration::from_secs(2);
+/// How long a Mac app that was started without arguments waits to hear what it was started for.
+const LAUNCH_SAID_WITHIN: Duration = Duration::from_secs(3);
 /// The window of a shell command, which has the label and nothing under it.
 const JOB_SIZE: (u32, u32) = (440, 150);
 /// What the file picker offers as archives. The content decides what a file is, so `All files` is there too.
@@ -206,6 +208,8 @@ pub(crate) struct Inner {
     pub widest_date: OnceCell<f32>,
     burst: RefCell<Option<Burst>>,
     groups: RefCell<Vec<Group>>,
+    /// Some launch has asked for files, so a start that is still waiting needs no empty window.
+    asked_for_files: Cell<bool>,
     serials: Cell<u64>,
     last: Cell<u64>,
     /// The first error of making a window, for the program to report.
@@ -272,6 +276,9 @@ impl Inner {
 
     /// What a launch asked for: this one's own, one handed over, or files from the Finder.
     pub fn request(self: &Rc<Self>, request: Request) {
+        if !request.paths.is_empty() {
+            self.asked_for_files.set(true);
+        }
         match request.command {
             _ if request.paths.is_empty() => self.show_empty(),
             Command::Open => self.open_joining(request.paths),
@@ -285,6 +292,19 @@ impl Inner {
             .iter()
             .find(|w| matches!(w.state(), WindowState::Empty { .. }))
             .cloned()
+    }
+
+    fn launched(self: &Rc<Self>, default: bool) {
+        if default {
+            self.show_first();
+        }
+    }
+
+    /// The empty window of a start that turned out to be for nothing else.
+    fn show_first(self: &Rc<Self>) {
+        if !self.asked_for_files.get() && self.windows.borrow().is_empty() {
+            self.show_empty();
+        }
     }
 
     fn show_empty(self: &Rc<Self>) {
@@ -558,6 +578,7 @@ impl App {
             widest_date: OnceCell::new(),
             burst: RefCell::new(None),
             groups: RefCell::new(Vec::new()),
+            asked_for_files: Cell::new(false),
             serials: Cell::new(0),
             last: Cell::new(0),
             failed: RefCell::new(None),
@@ -574,6 +595,28 @@ impl App {
     /// What a launch asked for.
     pub fn request(&self, request: Request) {
         self.0.request(request);
+    }
+
+    /// What this program's own start asked for. A Mac app that is started for files or for a service gets no
+    /// arguments, and hears what it was started for a moment later, so there the empty window waits.
+    pub fn start(&self, request: Request) {
+        if cfg!(target_os = "macos") && request.paths.is_empty() {
+            self.await_launch();
+        } else {
+            self.request(request);
+        }
+    }
+
+    /// Waits to hear what the system started the app for. The empty window appears after a few seconds whatever
+    /// happens, so that the app is never left with nothing to show.
+    pub fn await_launch(&self) {
+        later(LAUNCH_SAID_WITHIN, Inner::show_first);
+    }
+
+    /// The system has started the app. `default` is whether it was started only to be opened, not for files or for a
+    /// service.
+    pub fn launched(&self, default: bool) {
+        self.0.launched(default);
     }
 
     /// Opens a window on `paths`: an empty one for none, a list for several.
@@ -654,20 +697,20 @@ impl App {
         });
     }
 
-    /// Takes the files that the Finder, the Dock or `open` hand to a Mac app. `heard` is told of each group. Call
-    /// before [`App::run`].
+    /// Takes what the system asks of a Mac app: the files that the Finder, the Dock or `open` hand over, and the two
+    /// services. `heard` is told of each. Call before [`App::run`].
     pub fn watch_opened_files(&self, heard: impl Fn(&Request) + 'static) {
         #[cfg(target_os = "macos")]
         {
             let app = Rc::downgrade(&self.0);
-            let watching = crate::macos::watch(move |paths| {
-                if let Some(app) = app.upgrade() {
-                    let request = Request {
-                        command: Command::Open,
-                        paths,
-                    };
-                    heard(&request);
-                    app.request(request);
+            let watching = crate::macos::watch(move |told| {
+                let Some(inner) = app.upgrade() else { return };
+                match told {
+                    crate::macos::Heard::Asked(request) => {
+                        heard(&request);
+                        inner.request(request);
+                    }
+                    crate::macos::Heard::Launched { default } => inner.launched(default),
                 }
             });
             if let Err(why) = watching {
