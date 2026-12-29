@@ -56,18 +56,6 @@ fn pair(later: &str, earlier: &str) -> (String, Option<String>) {
     (later.to_owned(), Some(earlier.to_owned()))
 }
 
-/// Runs `check` with `out/` as the disk has it, and again with `out/` telling
-/// case apart, where that can be arranged.
-fn on_each_disk(check: impl Fn(&Fixture, bool)) {
-    let fixture = Fixture::new();
-    let folds = ignores_case(&fixture.out());
-    check(&fixture, folds);
-    let fixture = Fixture::new();
-    if tell_case_apart(&fixture.out()) {
-        check(&fixture, false);
-    }
-}
-
 #[test]
 fn two_spellings_become_one_file_and_are_named() {
     let tar = Tar::new()

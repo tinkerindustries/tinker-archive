@@ -239,23 +239,29 @@ fn added_and_renamed_files_stay_with_their_folders() {
     assert_eq!(fixture.names(), ["d", "d/added", "d/e", "d/e/renamed"]);
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 #[test]
 fn a_file_renamed_only_in_case_stays() {
-    let fixture = Fixture::new();
-    let tar = Tar::new().file("name.txt", "n").file("d/x", "x");
-    let path = fixture.archive("a.tar", &tar.finish());
-    let journal = into_out(&fixture, &path, Overwrite::Fail);
-    fs::rename(
-        fixture.out().join("name.txt"),
-        fixture.out().join("Name.txt"),
-    )
-    .unwrap();
-    fs::rename(fixture.out().join("d"), fixture.out().join("D")).unwrap();
-    let done = discard(&journal);
-    // The file in the renamed folder has its own name still, and goes.
-    assert_eq!(done.files, 1, "{:?}", done.kept);
-    assert_eq!(fixture.names(), ["D", "Name.txt"]);
+    on_each_disk(|fixture, folds| {
+        let tar = Tar::new().file("name.txt", "n").file("d/x", "x");
+        let path = fixture.archive("a.tar", &tar.finish());
+        let journal = into_out(fixture, &path, Overwrite::Fail);
+        fs::rename(
+            fixture.out().join("name.txt"),
+            fixture.out().join("Name.txt"),
+        )
+        .unwrap();
+        fs::rename(fixture.out().join("d"), fixture.out().join("D")).unwrap();
+        let done = discard(&journal);
+        if folds {
+            // The file in the renamed folder has its own name still, and goes.
+            assert_eq!(done.files, 1, "{:?}", done.kept);
+            assert_eq!(fixture.names(), ["D", "Name.txt"]);
+        } else {
+            // To a disk that tells case apart, `d/x` is not there any more.
+            assert_eq!(done.files, 0, "{:?}", done.kept);
+            assert_eq!(fixture.names(), ["D", "D/x", "Name.txt"]);
+        }
+    });
 }
 
 #[test]

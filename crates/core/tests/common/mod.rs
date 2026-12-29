@@ -140,6 +140,18 @@ pub fn ignores_case(folder: &Path) -> bool {
     ignores
 }
 
+/// Runs `check` with `out/` as the disk has it, and again with `out/` telling
+/// case apart, where that can be arranged. It is told whether case is ignored.
+pub fn on_each_disk(check: impl Fn(&Fixture, bool)) {
+    let fixture = Fixture::new();
+    let folds = ignores_case(&fixture.out());
+    check(&fixture, folds);
+    let fixture = Fixture::new();
+    if tell_case_apart(&fixture.out()) {
+        check(&fixture, false);
+    }
+}
+
 pub fn file(data: &str) -> Node {
     Node::File(data.as_bytes().to_vec())
 }
