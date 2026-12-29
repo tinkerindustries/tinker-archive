@@ -253,8 +253,8 @@ cases spread widely (11 to 44%), so only `.tar.gz` and 7z would show a few perce
 
 What was changed after the baselines, led by what they showed. All of it was timed with the harness on the Windows PC,
 **which was busy**, the build before and the build after in turn (`--no-others --tka before=… --tka after=…`), so only
-the ratio within one run means anything. The Mac has since [run it too](#on-the-mac); **Linux has not yet confirmed
-these figures.** No limit or safety rule was changed.
+the ratio within one run means anything. [Linux](#on-linux) and [the Mac](#on-the-mac) have since run it too, and each
+found something the PC had not. No limit or safety rule was changed.
 
 ### All of it, against `main` before
 
@@ -297,6 +297,23 @@ allows and leaving a quarter of it free. Made with the testkit on the PC (`--7z`
 | test | 1.76 s | 713 ms | 226 → 494 MB |
 | extract, `--max-memory 400M` | 1.79 s | 1.32 s | 242 → 292 MB |
 | test, `--max-memory 400M` | 1.88 s | 1.29 s | 226 → 276 MB |
+
+### 7z with many blocks
+
+On Linux, with 20 threads, the estimate of a part from the header (above) made 40 files in blocks of 40 MB 3 to 5% slower
+(663 → 687 ms to extract, 657 → 683 ms to test) and raised their peak from 174 to 265 MB; in the overall run it was 8
+and 5%. With the smaller estimate, each block was given threads inside it, which the blocks running side by side had
+been doing without. A block of 40 MB with a 16 MB dictionary is one part, since 7-Zip cuts a stream every 64 MB, so
+those threads had nothing to do. A block no larger than that distance is now left to one thread, unless it is the only
+block. On the Windows PC with `--threads 20`, 21 rounds:
+
+| Case | Before the estimate | With it | Now |
+|---|---|---|---|
+| 40 files, 10 blocks: extract | 537 ms, 245 MiB | 553 ms, 309 MiB | 540 ms, 227 MiB |
+| the same: test | 518 ms, 227 MiB | 532 ms, 307 MiB | 521 ms, 243 MiB |
+
+The gain under `--max-memory` is as it was: 400 MB in one block extracts in 3.25 s before the estimate and 2.16 s now
+with `--max-memory 400M`, 2.14 and 1.45 s with `600M`.
 
 ### Less memory for 7z
 
@@ -343,6 +360,16 @@ Now large deflate entries are decoded whole while all of those being decoded so 
 unpacked, and are no more than four**. Any other is streamed. Testing, as multiples of the time `main` took with as many
 threads; the Windows PC, a paired script and not the harness, 15 rounds in turn, on ZIPs of the corpus's text:
 
+**On Linux** the 4 MB limit cost more. Three ZIPs of 232 MB of text, 15 rounds in turn:
+
+| ZIP, 4 MB limit against the build before | 20 threads: test / extract | 4 threads: test / extract | Peak at 4 threads |
+|---|---|---|---|
+| 60 entries of 8 MB | 129 → 134 / 150 → 143 ms | 229 → 366 / 270 → 406 ms | 57 → 13 MB |
+| 20 of 24 MB | 140 → 155 / 169 → 170 ms | 252 → 370 / 302 → 403 ms | 151 → 13 MB |
+| 8 of 60 MB | 205 → 226 / 232 → 257 ms | 313 → 362 / 359 → 410 ms | 361 → 13 MB |
+
+**The shared limit on the Windows PC:**
+
 | ZIP | `main`, 16 threads | 4 MB: 16 / 4 / 1 threads | Shared: 16 / 4 / 1 | Peak at 16: `main` / 4 MB / shared |
 |---|---|---|---|---|
 | 60 entries of 8 MB | 154 ms | 0.81 / 1.14 / 1.19 | 0.82 / 0.99 / 0.99 | 209 / 30 / 76 MiB |
@@ -368,8 +395,8 @@ shared one 0.94, 0.80 and 0.45. With the harness (`--full --only medium/ --only 
 - **Why 192 MB:** the four 32 MB files of the mixed tree take 186 MB together. Under 128 MB two of them were streamed,
   and so was one of two entries of 60 MB.
 
-**192 MB is provisional.** It has been timed on Windows only, where the 4 MB limit did at least as well on the mixed tree;
-the slowdown [on the Mac](#on-the-mac) has not been reproduced here.
+**192 MB is provisional.** The shared limit has been timed on Windows only, not yet on Linux or the Mac. The 8 of
+60 MB on 4 threads need about 350 MB to be decoded whole, and under 192 MB only two at a time are.
 
 ### Writer threads started when there is work
 
@@ -377,6 +404,28 @@ A writer thread starts when those running are all busy, not 16 at once. It saves
 files: a RAR sample of one file extracted in 18.7 and 17.9 ms against 19.4 and 18.8 (two sessions of a script, 100 and
 200 runs each). The harness's 15 rounds cannot tell that apart (20 against 19 ms); many files and large ones take the
 same time.
+
+### On Linux
+
+The Linux laptop above ran the same builds, quiet (0.24 cores of other work), though it reached 97 °C and slowed itself
+at times. Confirmed:
+
+| Case | Before | After | Peak |
+|---|---|---|---|
+| 256 MB dictionary: extract | 3.29 s | 3.21 s | 923 → 595 MB |
+| the same: test | 3.28 s | 3.15 s | |
+| large and `parts` 7z, one block | | | about 640 → 555 MB |
+| 7z parts larger than planned for: extract | 1.86 s | 0.90 s | 242 → 494 MB |
+| the same: test | 1.85 s | 0.88 s | |
+| the same with `--max-memory 400M` | 1.86 s | 1.30 to 1.31 s | 291 MB after |
+| one-block 7z, test, `--max-memory 400M` | 4.07 s | 2.30 s | |
+| the same with `600M` | 2.29 s | 1.63 s | |
+| mixed tree, ZIP, with the 4 MB limit | 190 ms | 167 ms | 377 → 34 MB |
+
+Writer threads started when there is work took small RAR samples from 23, 19 and 43 ms to 20, 17 and 39, inside the
+spread, and from 26 and 34 threads to 11 and 19. Everything else was within the noise, apart from two losses:
+[whole ZIP entries](#whole-zip-entries) and [7z with many blocks](#7z-with-many-blocks). It also showed that a RAR sample
+of 1.1 MB took 17 ms by default, 12 to 13 ms with `--threads 1`, and `7zz` 10 ms: see [UnRAR's threads](rar.md#8-speed).
 
 ### On the Mac
 
