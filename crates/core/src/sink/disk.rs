@@ -523,6 +523,18 @@ impl Disk {
             && fs::canonicalize(path).is_ok_and(|real| self.protected.contains(&real))
     }
 
+    /// Whether something is where the entry at `relative` would go.
+    #[cfg_attr(not(feature = "rar"), allow(dead_code))]
+    pub(super) fn is_taken(&self, relative: &Path) -> bool {
+        // Nothing is in the way of an item whose name is still to be chosen.
+        let top = relative.components().next();
+        if top.is_some_and(|top| self.is_pending(Path::new(top.as_os_str()))) {
+            return false;
+        }
+        self.path(relative)
+            .is_ok_and(|path| fs::symlink_metadata(path).is_ok())
+    }
+
     /// Creates the file for an entry. `decide` is asked about whatever is in the
     /// way.
     pub(super) fn create_file(

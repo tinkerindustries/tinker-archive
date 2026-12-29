@@ -3,6 +3,7 @@
 mod common;
 
 use std::fs;
+use std::path::Path;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
@@ -15,6 +16,8 @@ use engine::{
     Archive, Conflict, ConflictResolver, Destination, JobContext, JobPool, Outcome, Overwrite,
     Password, PasswordProvider, PasswordReply, PasswordRequest, Resolution, Selection, SinkOptions,
 };
+use tinker_archive_testkit::sevenz::{Coding, SevenZ};
+use tinker_archive_testkit::zip::{Member as ZipMember, Zip};
 
 /// Long enough for anything, short enough to fail rather than hang.
 const PATIENCE: Duration = Duration::from_secs(30);
@@ -24,18 +27,25 @@ struct Person {
     asked: Mutex<Sender<()>>,
     answer: Mutex<Receiver<()>>,
     times: AtomicU32,
+    /// What they answer when asked for a password.
+    password: &'static str,
 }
 
 impl Person {
     /// Returns the person, a receiver that hears each question and a sender
     /// that lets it be answered.
     fn new() -> (Arc<Self>, Receiver<()>, Sender<()>) {
+        Self::knowing("secret")
+    }
+
+    fn knowing(password: &'static str) -> (Arc<Self>, Receiver<()>, Sender<()>) {
         let (asked, hear) = channel();
         let (answer, wait) = channel();
         let person = Arc::new(Self {
             asked: Mutex::new(asked),
             answer: Mutex::new(wait),
             times: AtomicU32::new(0),
+            password,
         });
         (person, hear, answer)
     }
@@ -54,7 +64,7 @@ impl Person {
 impl PasswordProvider for Person {
     fn password(&self, _: &PasswordRequest<'_>) -> PasswordReply {
         self.consider();
-        PasswordReply::Password(Password::new("secret"))
+        PasswordReply::Password(Password::new(self.password))
     }
 }
 
@@ -79,8 +89,21 @@ fn extract(
 /// The pool has room for one job, so the second runs only if the first gives up
 /// its place while it waits.
 fn another_runs_while(first: impl FnOnce(JobContext) -> Outcome + Send, person: Person3) {
+    let fixture = Fixture::new();
+    let tar = Tar::new().file("a", "a");
+    let path = fixture.archive("o.tar.gz", &tar.gz());
+    runs_beside(&path, 64 << 20, first, person);
+}
+
+/// The same with the archive the second job extracts and the pool's budget.
+fn runs_beside(
+    second: &Path,
+    budget: u64,
+    first: impl FnOnce(JobContext) -> Outcome + Send,
+    person: Person3,
+) {
     let (hear, answer) = person;
-    let pool = JobPool::new(1, 2, 64 << 20);
+    let pool = JobPool::new(1, 2, budget);
     let (job, place) = pool.admit(JobContext::new()).unwrap();
     std::thread::scope(|scope| {
         let waiting = scope.spawn(move || {
@@ -91,12 +114,10 @@ fn another_runs_while(first: impl FnOnce(JobContext) -> Outcome + Send, person: 
         hear.recv_timeout(PATIENCE).expect("a question");
 
         let other = Fixture::new();
-        let tar = Tar::new().file("a", "a");
-        let path = other.archive("o.tar.gz", &tar.gz());
         let (job, _place) = pool.admit(JobContext::new()).unwrap();
         // All of the budget is there for it.
-        assert!(job.memory().try_reserve(64 << 20).is_some());
-        assert!(other.run_with(&path, &job, |_| {}).is_success());
+        assert!(job.memory().try_reserve(budget).is_some());
+        assert!(other.run_with(second, &job, |_| {}).is_success());
 
         answer.send(()).unwrap();
         let outcome = waiting.join().unwrap();
@@ -146,6 +167,104 @@ fn a_question_about_a_file_holds_up_no_other_job() {
         );
         assert_eq!(fixture.read("f"), "f", "{}", kind.name);
     }
+}
+
+/// Real archives ask from inside their own reading: ZIP per entry, 7z for the
+/// data or for the names.
+#[test]
+fn a_password_prompt_for_an_archive_holds_up_no_other_job() {
+    let zip = |member: ZipMember| Zip::new().member(member.data("f")).finish();
+    let chain = [Coding::Lzma2, Coding::Aes("secret")];
+    let sevenz = || SevenZ::new().file(&chain, "f", "f");
+    let archives = [
+        ("aes.zip", zip(ZipMember::new("f").aes("secret", 3, 2))),
+        ("old.zip", zip(ZipMember::new("f").zipcrypto("secret"))),
+        ("data.7z", sevenz().build()),
+        ("names.7z", sevenz().header_coding(&chain).build()),
+    ];
+    for (name, bytes) in archives {
+        let fixture = Fixture::new();
+        let path = fixture.archive(name, &bytes);
+        let out = fixture.out();
+        let (person, hear, answer) = Person::new();
+        another_runs_while(
+            move |job| {
+                let job = job.with_password_provider(person);
+                let mut archive = engine::open(&path, &job).unwrap();
+                extract(
+                    archive.as_mut(),
+                    &Destination::Folder(out),
+                    Overwrite::Fail,
+                    &job,
+                )
+            },
+            (hear, answer),
+        );
+        assert_eq!(fixture.read("f"), "f", "{name}");
+    }
+}
+
+/// UnRAR runs one job at a time, and none of them may be in it while a person
+/// is being asked.
+#[cfg(feature = "rar")]
+#[test]
+fn a_rar_that_waits_for_an_answer_holds_up_no_other_rar() {
+    let sample = |name: &str| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/rar/libarchive")
+            .join(format!("test_read_format_rar{name}.rar"))
+    };
+    let other = sample("5_multiple_files_solid");
+
+    // Room for PPMd, which a RAR of version 4 may turn to at any point.
+    let budget = 512 << 20;
+    // A password for the data, and one for the names.
+    for (name, password) in [
+        ("4_encrypted_filenames", "password"),
+        ("_encryption_data", "12345678"),
+        ("_encryption_header", "12345678"),
+    ] {
+        let fixture = Fixture::new();
+        let path = sample(name);
+        let out = fixture.out();
+        let (person, hear, answer) = Person::knowing(password);
+        runs_beside(
+            &other,
+            budget,
+            move |job| {
+                let job = job.with_password_provider(person);
+                let mut archive = engine::open(&path, &job).unwrap();
+                extract(
+                    archive.as_mut(),
+                    &Destination::Folder(out),
+                    Overwrite::Fail,
+                    &job,
+                )
+            },
+            (hear, answer),
+        );
+    }
+
+    // A question about a file.
+    let path = sample("5_solid");
+    let fixture = Fixture::new();
+    // One file in the way, so one question.
+    fixture.existing("test.bin", "mine");
+    let out = fixture.out();
+    let (person, hear, answer) = Person::new();
+    let asked = person.clone();
+    runs_beside(
+        &other,
+        budget,
+        move |job| {
+            let mut archive = engine::open(&path, &job).unwrap();
+            let ask = Overwrite::Ask(person);
+            extract(archive.as_mut(), &Destination::Folder(out), ask, &job)
+        },
+        (hear, answer),
+    );
+    assert_eq!(asked.times.load(Ordering::Relaxed), 1);
+    assert_ne!(fs::read(fixture.out().join("test.bin")).unwrap(), b"mine");
 }
 
 #[test]

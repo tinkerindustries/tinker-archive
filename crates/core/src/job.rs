@@ -63,8 +63,8 @@ impl JobContext {
     }
 
     /// A context for another run over the same archive: it keeps the threads,
-    /// the memory budget, the password provider and the passwords that have
-    /// worked, and has its own cancellation, progress and warnings.
+    /// the memory budget, the password provider and the passwords it has
+    /// offered, and has its own cancellation, progress and warnings.
     ///
     /// For extracting after a listing that was cancelled, or running again after
     /// a failure. A job from a [`JobPool`](crate::JobPool) gives up its place
@@ -158,9 +158,10 @@ impl JobContext {
 
     /// Finds the password for `archive`, or for one `entry` in it.
     ///
-    /// `try_password` says whether a password opens the data. Passwords that
-    /// have already worked are tried first, without asking anyone; then the
-    /// provider is asked until one works or it gives up. Returns what
+    /// `try_password` says whether a password opens the data. Passwords the
+    /// provider has already offered, whether or not they worked then, are tried
+    /// first, without asking anyone; then the provider is asked until one works
+    /// or it gives up. Returns what
     /// `try_password` made of the password that worked.
     ///
     /// Fails with [`Error::PasswordRequired`] if there was nothing to try,
@@ -294,15 +295,23 @@ pub struct MemoryBudget {
 #[derive(Debug)]
 struct BudgetState {
     total: u64,
-    /// Reserved by those not waiting for a person.
-    used: Mutex<u64>,
+    used: Mutex<Used>,
     freed: Condvar,
+}
+
+/// What is reserved by those not waiting for a person.
+#[derive(Debug, Default)]
+struct Used {
+    bytes: u64,
+    /// Of `bytes`, what is held for as long as an archive is open.
+    kept: u64,
 }
 
 #[derive(Debug, Default)]
 struct Holding {
     bytes: u64,
-    /// Waiting for a person: `bytes` is not part of `used`.
+    kept: u64,
+    /// Waiting for a person: `bytes` and `kept` are not part of `used`.
     parked: bool,
 }
 
@@ -312,7 +321,7 @@ impl MemoryBudget {
         Self {
             shared: Arc::new(BudgetState {
                 total,
-                used: Mutex::new(0),
+                used: Mutex::default(),
                 freed: Condvar::new(),
             }),
             holder: None,
@@ -327,7 +336,7 @@ impl MemoryBudget {
     /// Bytes this job could reserve now.
     pub fn available(&self) -> u64 {
         let used = lock(&self.shared.used);
-        self.room(*used, self.holder.as_ref().map(|h| lock(h)).as_deref())
+        self.room(used.bytes, self.holder.as_ref().map(|h| lock(h)).as_deref())
     }
 
     fn room(&self, used: u64, holding: Option<&Holding>) -> u64 {
@@ -364,11 +373,13 @@ impl MemoryBudget {
         let mut holding = lock(holder);
         if holding.parked != parked {
             holding.parked = parked;
-            *used = if parked {
-                used.saturating_sub(holding.bytes)
+            if parked {
+                used.bytes = used.bytes.saturating_sub(holding.bytes);
+                used.kept = used.kept.saturating_sub(holding.kept);
             } else {
-                used.saturating_add(holding.bytes)
-            };
+                used.bytes = used.bytes.saturating_add(holding.bytes);
+                used.kept = used.kept.saturating_add(holding.kept);
+            }
         }
         drop((used, holding));
         self.shared.freed.notify_all();
@@ -376,23 +387,40 @@ impl MemoryBudget {
 
     /// Reserves `bytes` if they are free now.
     pub fn try_reserve(&self, bytes: u64) -> Option<MemoryReservation> {
+        self.take(bytes, false, false)
+    }
+
+    /// [`try_reserve`](Self::try_reserve) for what stays for as long as an
+    /// archive is open, such as its index. It is never waited for.
+    pub(crate) fn hold(&self, bytes: u64) -> Option<MemoryReservation> {
+        self.take(bytes, true, false)
+    }
+
+    /// Reserves `bytes`. `kept` says that they are [held](Self::hold), and
+    /// `waiting` that the caller would otherwise wait for them.
+    fn take(&self, bytes: u64, kept: bool, waiting: bool) -> Option<MemoryReservation> {
         let mut used = lock(&self.shared.used);
         let mut holding = self.holder.as_ref().map(|h| lock(h));
-        if bytes > self.room(*used, holding.as_deref()) {
+        // When all that is used is held by open archives, none of it comes back
+        // until their jobs go on, and each may be waiting here: let one.
+        let stuck = waiting && used.bytes > 0 && used.bytes == used.kept;
+        if !stuck && bytes > self.room(used.bytes, holding.as_deref()) {
             return None;
         }
-        match &mut holding {
-            Some(holding) => {
-                holding.bytes += bytes;
-                if !holding.parked {
-                    *used += bytes;
-                }
-            }
-            None => *used += bytes,
+        let kept_bytes = if kept { bytes } else { 0 };
+        let parked = holding.as_ref().is_some_and(|holding| holding.parked);
+        if let Some(holding) = &mut holding {
+            holding.bytes += bytes;
+            holding.kept += kept_bytes;
+        }
+        if !parked {
+            used.bytes += bytes;
+            used.kept += kept_bytes;
         }
         Some(MemoryReservation {
             budget: self.clone(),
             bytes,
+            kept,
         })
     }
 
@@ -409,7 +437,7 @@ impl MemoryBudget {
         }
         loop {
             cancel.check()?;
-            if let Some(reservation) = self.try_reserve(bytes) {
+            if let Some(reservation) = self.take(bytes, false, true) {
                 return Ok(reservation);
             }
             let used = lock(&self.shared.used);
@@ -429,6 +457,7 @@ impl MemoryBudget {
 pub struct MemoryReservation {
     budget: MemoryBudget,
     bytes: u64,
+    kept: bool,
 }
 
 impl MemoryReservation {
@@ -441,13 +470,16 @@ impl MemoryReservation {
 impl Drop for MemoryReservation {
     fn drop(&mut self) {
         let mut used = lock(&self.budget.shared.used);
+        let kept = if self.kept { self.bytes } else { 0 };
         let parked = self.budget.holder.as_ref().is_some_and(|holder| {
             let mut holding = lock(holder);
             holding.bytes = holding.bytes.saturating_sub(self.bytes);
+            holding.kept = holding.kept.saturating_sub(kept);
             holding.parked
         });
         if !parked {
-            *used = used.saturating_sub(self.bytes);
+            used.bytes = used.bytes.saturating_sub(self.bytes);
+            used.kept = used.kept.saturating_sub(kept);
         }
         drop(used);
         self.budget.shared.freed.notify_all();
@@ -508,6 +540,28 @@ mod tests {
         assert!(budget.try_reserve(60).is_some());
         let error = budget.reserve(101, &CancelToken::new()).unwrap_err();
         assert_eq!(error.kind(), crate::ErrorKind::LimitExceeded);
+    }
+
+    #[test]
+    fn jobs_that_hold_open_archives_do_not_wait_on_each_other_for_ever() {
+        let budget = MemoryBudget::new(100);
+        let (first, second) = (budget.holder(), budget.holder());
+        let held = (first.hold(40).unwrap(), second.hold(40).unwrap());
+        // Neither fits beside the two that are held.
+        let cancel = CancelToken::new();
+        let running = first.reserve(50, &cancel).unwrap();
+        // Now something will be given back, so the other waits for it.
+        let (send, done) = std::sync::mpsc::channel();
+        let waiter = {
+            let (second, cancel) = (second.clone(), cancel.clone());
+            std::thread::spawn(move || send.send(second.reserve(50, &cancel).map(drop).is_ok()))
+        };
+        assert!(done.recv_timeout(Duration::from_millis(200)).is_err());
+        drop(running);
+        assert_eq!(done.recv_timeout(Duration::from_secs(10)), Ok(true));
+        waiter.join().unwrap().unwrap();
+        drop(held);
+        assert_eq!(budget.available(), 100);
     }
 
     #[test]

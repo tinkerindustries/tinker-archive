@@ -65,7 +65,8 @@ fn a_listing_that_fails_part_way_keeps_what_was_read() {
     let many: Vec<Item> = (0..50)
         .map(|n| (format!("f{n}"), Some(noise(n, 3000))))
         .collect();
-    for kind in &KINDS {
+    // The others have their index at the end: cut short, they do not open.
+    for kind in KINDS.iter().filter(|kind| kind.forward_only) {
         let fixture = Fixture::new();
         let mut bytes = (kind.build)(&many);
         bytes.truncate(bytes.len() / 2);
@@ -161,6 +162,14 @@ fn paths_are_taken_relative_to_a_folder_in_the_archive() {
         assert!(outcome.is_success(), "{}: {outcome:?}", kind.name);
         assert_eq!(fixture.names(), ["c", "c/two", "one"], "{}", kind.name);
         assert_eq!(outcome.report.left_out, 3, "{}", kind.name);
+        // What is outside is no part of what is to come.
+        let progress = job.progress().snapshot();
+        let total = progress.output_total;
+        assert!(
+            total == 0 || total == progress.output_done,
+            "{}: {progress:?}",
+            kind.name
+        );
 
         // And the layout is that of what is taken.
         let fixture = Fixture::new();
@@ -647,6 +656,49 @@ fn links_get_the_time_the_archive_gives_them() {
     assert_eq!(seconds(fs::symlink_metadata(&link).unwrap()), 1_200_000_000);
     // And not through it.
     assert_eq!(seconds(fs::metadata(&link).unwrap()), 1_000_000_000);
+}
+
+/// The attributes each format gives, by what made the archive.
+#[test]
+fn attributes_are_taken_from_zip_and_7z_made_on_windows_only() {
+    use tinker_archive_testkit::sevenz::{Coding, SevenZ};
+    use tinker_archive_testkit::zip::{self, Member, Zip};
+
+    let given = |name: &str, bytes: &[u8]| {
+        let fixture = Fixture::new();
+        let path = fixture.archive(name, bytes);
+        let job = JobContext::new();
+        let (entries, result) = listing(open(&path, &job).as_mut(), &job);
+        result.unwrap();
+        entries
+            .iter()
+            .map(|entry| entry.dos_attributes)
+            .collect::<Vec<_>>()
+    };
+    let member = |made_by, external| {
+        Member::new(format!("{made_by}-{external}"))
+            .data("x")
+            .made_by(made_by)
+            .external(external)
+    };
+    let ntfs = 10 << 8 | 63;
+    let archive = Zip::new()
+        .member(member(zip::DOS, 0x01))
+        .member(member(ntfs, 0x22))
+        // A Unix mode, which is not to be read as attributes.
+        .member(member(zip::UNIX, 0o100_444 << 16 | 0x01))
+        .finish();
+    assert_eq!(given("a.zip", &archive), [Some(0x01), Some(0x22), None]);
+
+    let archive = SevenZ::new()
+        .file(&[Coding::Copy], "windows", "x")
+        .attributes(0x23)
+        // What p7zip writes: a Unix mode in the upper half.
+        .file(&[Coding::Copy], "unix", "x")
+        .attributes(0o100_444 << 16 | 0x8021)
+        .file(&[Coding::Copy], "none", "x")
+        .build();
+    assert_eq!(given("a.7z", &archive), [Some(0x23), None, None]);
 }
 
 #[test]

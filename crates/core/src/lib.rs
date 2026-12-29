@@ -31,6 +31,7 @@
 //! calls [`run`]. `docs/architecture.md` explains how to add a format.
 
 mod archive;
+mod cp437;
 mod detect;
 mod entry;
 mod error;

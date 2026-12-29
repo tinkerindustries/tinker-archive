@@ -43,7 +43,9 @@ impl TopItems {
     /// Adds an entry that is to be extracted with these options. One that the
     /// sink would refuse or leave out adds nothing.
     pub fn add(&mut self, options: &SinkOptions, entry: &Entry) {
-        if let Plan::Go(planned) = plan_entry(entry, options) {
+        if !options.leaves_out(entry)
+            && let Plan::Go(planned) = plan_entry(entry, options)
+        {
             self.note(&planned.components, planned.is_directory);
         }
     }

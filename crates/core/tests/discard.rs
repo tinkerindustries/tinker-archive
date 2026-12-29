@@ -4,7 +4,7 @@
 mod common;
 
 use std::fs::{self, FileTimes, OpenOptions};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +14,8 @@ use engine::{
     CancelToken, Destination, Discarded, EntryEvent, JobContext, Journal, KeptReason, Limits,
     Observer, Outcome, Overwrite, Selection,
 };
+use tinker_archive_testkit::sevenz::{Coding, SevenZ};
+use tinker_archive_testkit::zip::Zip;
 
 /// Extracts `path` into `destination` with `journal`.
 fn extract(
@@ -770,4 +772,122 @@ fn a_test_run_records_nothing() {
     let outcome = engine::test(archive.as_mut(), &Selection::All, options, &job);
     assert!(outcome.is_success());
     assert!(!journal.has_created());
+}
+
+/// Archives of the same many files, whole and in parts, and the one to open.
+fn many_files(fixture: &Fixture, files: &[(String, Vec<u8>)]) -> Vec<(&'static str, PathBuf)> {
+    let zip = files
+        .iter()
+        .fold(Zip::new(), |zip, (name, data)| zip.deflated(name, data));
+    let sevenz = files.iter().fold(SevenZ::new(), |packed, (name, data)| {
+        packed.file(&[Coding::Lzma2], name, data)
+    });
+    let tar = files
+        .iter()
+        .fold(Tar::new(), |tar, (name, data)| tar.file(name, data));
+    let (whole, sevenz) = (zip.finish(), sevenz.build());
+    let split = |name: &str, bytes: &[u8]| {
+        let parts = bytes.chunks(bytes.len() / 5 + 1).enumerate();
+        let paths: Vec<PathBuf> = parts
+            .map(|(i, part)| fixture.archive(&format!("{name}.{:03}", i + 1), part))
+            .collect();
+        assert!(paths.len() > 3);
+        paths[0].clone()
+    };
+    let spanned = {
+        let mut parts = zip.spanned(whole.len() as u64 / 5);
+        assert!(parts.len() > 3);
+        let last = parts.pop().unwrap();
+        for (i, part) in parts.iter().enumerate() {
+            fixture.archive(&format!("s.z{:02}", i + 1), part);
+        }
+        fixture.archive("s.zip", &last)
+    };
+    vec![
+        ("zip", fixture.archive("w.zip", &whole)),
+        ("zip in numbered parts", split("n.zip", &whole)),
+        ("spanned zip", spanned),
+        ("7z", fixture.archive("w.7z", &sevenz)),
+        ("7z in parts", split("n.7z", &sevenz)),
+        ("tar.gz", fixture.archive("w.tar.gz", &tar.gz())),
+    ]
+}
+
+/// The same as above with several threads writing at once, and with archives in
+/// parts.
+#[test]
+fn a_job_on_several_threads_is_continued_and_discarded() {
+    const FILES: usize = 120;
+    let files: Vec<(String, Vec<u8>)> = (0..FILES)
+        .map(|i| {
+            let data = (0..2000 + i * 17)
+                .map(|at| ((at * (i + 3)) ^ (at >> 7)) as u8)
+                .collect();
+            (format!("d/{}/{i}", i % 5), data)
+        })
+        .collect();
+    let job = |cancel: &CancelToken| {
+        JobContext::new()
+            .with_threads(8)
+            .with_cancel(cancel.clone())
+    };
+    let run = |path: &Path,
+               destination: &Destination,
+               journal: &Arc<Journal>,
+               stop_after: Option<u32>| {
+        let cancel = CancelToken::new();
+        let job = job(&cancel);
+        let mut archive = engine::open(path, &job).unwrap();
+        let mut options = engine::SinkOptions::for_archive(archive.as_ref());
+        options.journal = Some(journal.clone());
+        options.observer = stop_after.map(|after| {
+            Arc::new(CancelAfter {
+                after: Mutex::new(after),
+                cancel,
+            }) as Arc<dyn Observer>
+        });
+        engine::extract(
+            archive.as_mut(),
+            destination,
+            &Selection::All,
+            options,
+            &job,
+        )
+    };
+    let sources = Fixture::new();
+    for (name, path) in many_files(&sources, &files) {
+        for resume in [true, false] {
+            let fixture = Fixture::new();
+            // In the way, so the job's folder is `d (1)`.
+            fixture.existing("d/mine", "mine");
+            let before = fixture.tree();
+            let destination = Destination::Unused {
+                base: fixture.out(),
+                folder: "p".into(),
+                always_folder: false,
+            };
+            let journal = Journal::new();
+            let first = run(&path, &destination, &journal, Some(40));
+            assert!(first.error.is_some(), "{name}: {first:?}");
+            assert!(first.report.files < FILES as u64, "{name}: {first:?}");
+
+            if resume {
+                let second = run(&path, &destination, &journal, None);
+                assert!(second.is_success(), "{name}: {second:?}");
+                assert_eq!(second.report.files, FILES as u64, "{name}");
+                assert!(second.report.resumed >= 1, "{name}: {second:?}");
+                assert_eq!(second.report.renamed, 0, "{name}: {second:?}");
+                for (file, data) in &files {
+                    let file = file.replacen('d', "d (1)", 1);
+                    let found = fs::read(fixture.out().join(&file)).unwrap();
+                    assert!(found == *data, "{name}: {file} differs");
+                }
+                assert_eq!(fs::read_dir(fixture.out()).unwrap().count(), 2, "{name}");
+            }
+
+            let done = discard(&journal);
+            assert!(done.kept.is_empty(), "{name} {resume}: {:?}", done.kept);
+            assert_eq!(fixture.tree(), before, "{name} {resume}");
+        }
+    }
 }

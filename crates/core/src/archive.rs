@@ -74,6 +74,18 @@ pub trait Archive: Send {
         visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
     ) -> Result<()>;
 
+    /// [`list`](Self::list) when only the sizes are wanted, before an extraction
+    /// into a folder already chosen. A backend may leave out what it would have
+    /// to decode in order to list, such as the target of a link, which then shows
+    /// as a file: extraction decodes it, and counts it against the limits.
+    fn list_sizes(
+        &mut self,
+        job: &JobContext,
+        visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.list(job, visit)
+    }
+
     /// Puts the selected entries into `sink`.
     ///
     /// Returns an error only for what ends the whole archive. Failures of

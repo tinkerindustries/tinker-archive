@@ -245,6 +245,24 @@ impl Sink {
         self.restart.load(Ordering::Relaxed)
     }
 
+    /// Whether a file in the way is put to the user. A backend that hands
+    /// several entries to one worker should then hand them out one at a time,
+    /// so that a question holds up only its own entry.
+    pub(crate) fn asks(&self) -> bool {
+        matches!(self.options.overwrite, Overwrite::Ask(_))
+    }
+
+    /// Whether this entry is left out as macOS metadata.
+    pub(crate) fn leaves_out(&self, entry: &Entry) -> bool {
+        !self.is_test() && self.options.leaves_out(entry)
+    }
+
+    /// Whether the options leave nothing of this entry to write. A backend need
+    /// not count its bytes as output to come.
+    pub(crate) fn skips(&self, entry: &Entry) -> bool {
+        self.leaves_out(entry) || self.options.outside(entry)
+    }
+
     /// Whether nothing will be written.
     pub fn is_test(&self) -> bool {
         matches!(self.output, Output::Test)
@@ -302,6 +320,13 @@ impl Sink {
     /// stop.
     pub fn claim(&self, entry: &Entry) -> Result<Option<Ticket>> {
         self.pass_over()?;
+        if self.leaves_out(entry) {
+            if entry.kind != EntryKind::Directory {
+                self.count(|report| report.metadata_skipped += 1);
+            }
+            self.entry_done();
+            return Ok(None);
+        }
         let (action, keys, is_directory) = match plan_entry(entry, &self.options) {
             Plan::Go(planned) => {
                 if matches!(self.output, Output::Disk(_)) {
@@ -527,6 +552,24 @@ impl Sink {
             self.record_failure(ticket.item.index, &ticket.item.name, error);
         }
         self.entry_done();
+    }
+
+    /// Whether creating the entry's file would stop to ask somebody about what
+    /// is there. A backend that holds something other jobs need while it
+    /// decodes opens such an entry with [`open`](Self::open), which asks on the
+    /// calling thread before returning, not with [`Pipeline::open`], whose
+    /// writer thread would ask while the backend is decoding.
+    #[cfg_attr(not(feature = "rar"), allow(dead_code))]
+    pub(crate) fn asks_about(&self, ticket: &Ticket) -> Result<bool> {
+        if !matches!(self.options.overwrite, Overwrite::Ask(_)) {
+            return Ok(false);
+        }
+        // What is there is settled once earlier entries are done.
+        self.wait_for_turn(ticket)?;
+        Ok(match (self.disk(), &ticket.item.action) {
+            (Some(disk), Action::File(path)) => disk.is_taken(path),
+            _ => false,
+        })
     }
 
     fn wait_for_turn(&self, ticket: &Ticket) -> Result<()> {

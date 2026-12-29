@@ -104,8 +104,9 @@ pub(crate) struct Passwords {
 
 #[derive(Default)]
 struct State {
-    /// Passwords that have opened something, in the order found.
-    accepted: Vec<Password>,
+    /// Every password offered so far, in that order. One that was wrong for one
+    /// entry may be what another needs.
+    offered: Vec<Password>,
     asked: u32,
     gave_up: bool,
 }
@@ -126,19 +127,19 @@ impl Passwords {
         }
     }
 
-    /// The same provider and accepted passwords, with nothing asked yet. Its
+    /// The same provider and the passwords it has offered, with nothing asked yet. Its
     /// own lock, so that it never waits for a question of this one.
     pub(crate) fn again(&self) -> Self {
         // The lock is held while a question is open, and this must not wait.
-        let accepted = match self.state.try_lock() {
-            Ok(state) => state.accepted.clone(),
-            Err(TryLockError::Poisoned(state)) => state.into_inner().accepted.clone(),
+        let offered = match self.state.try_lock() {
+            Ok(state) => state.offered.clone(),
+            Err(TryLockError::Poisoned(state)) => state.into_inner().offered.clone(),
             Err(TryLockError::WouldBlock) => Vec::new(),
         };
         Self {
             provider: self.provider.clone(),
             state: Arc::new(Mutex::new(State {
-                accepted,
+                offered,
                 ..State::default()
             })),
         }
@@ -163,7 +164,7 @@ impl Passwords {
         loop {
             cancel.check()?;
             // Outside the lock, so that workers try known passwords side by side.
-            let known: Vec<Password> = lock(&self.state).accepted[tried..].to_vec();
+            let known: Vec<Password> = lock(&self.state).offered[tried..].to_vec();
             for password in &known {
                 tried += 1;
                 match try_password(password)? {
@@ -178,7 +179,7 @@ impl Passwords {
             // Held while asking and trying, so that only one question is open
             // at a time and the others then get its answer.
             let mut state = lock(&self.state);
-            if state.accepted.len() > tried {
+            if state.offered.len() > tried {
                 continue;
             }
             if state.gave_up {
@@ -196,14 +197,19 @@ impl Passwords {
             let reply = provider.password(&request);
             drop(asking);
             match reply {
-                PasswordReply::Password(password) => match try_password(&password)? {
-                    Trial::Opened(value) => {
-                        state.accepted.push(password.clone());
-                        provider.accepted(&password);
-                        return Ok(value);
+                PasswordReply::Password(password) => {
+                    if !state.offered.contains(&password) {
+                        state.offered.push(password.clone());
+                        tried = state.offered.len();
                     }
-                    Trial::Rejected(rejection) => previous = Some(rejection),
-                },
+                    match try_password(&password)? {
+                        Trial::Opened(value) => {
+                            provider.accepted(&password);
+                            return Ok(value);
+                        }
+                        Trial::Rejected(rejection) => previous = Some(rejection),
+                    }
+                }
                 PasswordReply::GiveUp => {
                     state.gave_up = true;
                     return Err(failed(previous));
@@ -293,6 +299,21 @@ mod tests {
     }
 
     #[test]
+    fn a_password_that_was_wrong_for_one_entry_is_tried_on_the_next() {
+        let (job, script) = job(&["second", "first"]);
+        let archive = Path::new("a.zip");
+        assert_eq!(
+            job.unlock(archive, Some("a"), opens("first")).unwrap(),
+            "first"
+        );
+        assert_eq!(
+            job.unlock(archive, Some("b"), opens("second")).unwrap(),
+            "second"
+        );
+        assert_eq!(lock(&script.asked).len(), 2);
+    }
+
+    #[test]
     fn giving_up_and_cancelling() {
         let archive = Path::new("a.zip");
         let (none, _) = job(&[]);
@@ -302,8 +323,10 @@ mod tests {
         let (wrong, script) = job(&["no"]);
         let error = wrong.unlock(archive, None, opens("x")).unwrap_err();
         assert!(matches!(error, Error::WrongPassword { certain: true }));
-        // Nothing more is asked after giving up.
-        let _ = wrong.unlock(archive, Some("f"), opens("x"));
+        // Nothing more is asked after giving up, and every entry is told the
+        // same.
+        let error = wrong.unlock(archive, Some("f"), opens("x")).unwrap_err();
+        assert!(matches!(error, Error::WrongPassword { certain: true }));
         assert_eq!(lock(&script.asked).len(), 2);
 
         let (cancel, _) = job(&["^C"]);

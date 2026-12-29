@@ -260,6 +260,8 @@ path bar, and it cannot select from two folders at once. Opening in place needs 
 - Files whose names start with a dot are shown.
 - A ZIP's top-level `__MACOSX` folder is listed, with `Left out unless you select it` beside it. As in the CLI,
   `Extract all` leaves it out, and it does not count as a top-level item or in the totals.
+- So are the `._name` AppleDouble files of a tar made on a Mac, by the rule in [cli.md](cli.md#13-formats). The engine
+  marks both kinds with `Entry::macos_metadata`.
 
 **Columns.** Name, Size, Modified. Clicking a heading sorts by it; clicking again reverses it. Size and Modified start
 with the largest and newest. Sorting applies inside each folder. No other columns, no resizing, no reordering.

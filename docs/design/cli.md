@@ -872,6 +872,19 @@ break the single-folder rule for almost every ZIP made on a Mac. So for ZIP, `x`
 says so: `; 12 macOS metadata files left out`. `l` and `t` still include it. Any `-i` pattern that matches it brings it
 back, such as `-i "**"`.
 
+**macOS metadata in tar.** The tar of macOS keeps a file's extended attributes in an AppleDouble file of its own,
+`._name`, just before `name`. These are left out in the same way, with the same words and the same ways back. To be taken
+for one, an entry must be all of this:
+
+- a file named `._name`,
+- starting with the AppleDouble magic number and version 2, `00 05 16 07 00 02 00 00`,
+- next to `name` in the archive: the entry just before it or just after it is `name`, in the same folder. `._.` is the
+  companion of its folder.
+
+A file that only starts with `._` is extracted like any other. So is a real AppleDouble file with nothing beside it,
+such as one archived on its own, because it may be all there is of that file. A tar is a stream, so tka reads such an
+entry before it decides, up to 4 MiB of it. A larger one is left out only if `name` comes before it.
+
 **Links on Windows** need Developer Mode or administrator rights. Without them each link is a `link_not_permitted` error
 and the files are still extracted. tka does not copy the target instead, because the result would silently differ from
 the archive.

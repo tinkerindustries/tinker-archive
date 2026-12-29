@@ -219,6 +219,12 @@ pub struct SinkOptions {
     /// Records what is made, so that it can be discarded or the job continued.
     /// Without one, nothing is kept for each file.
     pub journal: Option<Arc<Journal>>,
+    /// Leave out the metadata macOS adds to archives, the entries marked
+    /// [`Entry::macos_metadata`]. They are counted in
+    /// [`Report::metadata_skipped`]. [`for_archive`](Self::for_archive) sets
+    /// it; turn it off when the user says which entries to extract. Testing
+    /// ignores it.
+    pub skip_macos_metadata: bool,
 }
 
 impl SinkOptions {
@@ -228,6 +234,7 @@ impl SinkOptions {
             input_size: archive.input_size(),
             mark_from: archive.path().map(Path::to_owned),
             protected: archive.volumes(),
+            skip_macos_metadata: true,
             ..Self::default()
         }
     }
@@ -236,9 +243,21 @@ impl SinkOptions {
     /// its name alone. `None` if it would be refused or left out.
     pub fn target_of(&self, entry: &Entry) -> Option<PathBuf> {
         match plan_entry(entry, self) {
-            Plan::Go(planned) => Some(planned.components.iter().collect()),
+            Plan::Go(planned) if !self.leaves_out(entry) => {
+                Some(planned.components.iter().collect())
+            }
             _ => None,
         }
+    }
+
+    /// Whether extraction leaves this entry out as macOS metadata.
+    pub(crate) fn leaves_out(&self, entry: &Entry) -> bool {
+        self.skip_macos_metadata && entry.macos_metadata
+    }
+
+    /// Whether the entry is not under [`relative_to`](Self::relative_to).
+    pub(crate) fn outside(&self, entry: &Entry) -> bool {
+        self.relative_to.is_some() && matches!(plan_entry(entry, self), Plan::LeftOut)
     }
 }
 
@@ -249,6 +268,7 @@ impl std::fmt::Debug for SinkOptions {
             .field("limits", &self.limits)
             .field("relative_to", &self.relative_to)
             .field("strip_components", &self.strip_components)
+            .field("skip_macos_metadata", &self.skip_macos_metadata)
             .finish_non_exhaustive()
     }
 }
@@ -302,6 +322,8 @@ pub struct Report {
     /// Of `files`, `symlinks` and `hardlinks`, those that an earlier run with
     /// the same [`Journal`] had finished, and were left as they were.
     pub resumed: u64,
+    /// Files and links left out as macOS metadata.
+    pub metadata_skipped: u64,
     /// When testing: entries that extraction would refuse as unsafe.
     pub unsafe_entries: u64,
     /// The folder that entry paths are relative to.

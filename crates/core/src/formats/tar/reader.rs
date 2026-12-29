@@ -1,4 +1,9 @@
 //! Walks the members of a tar stream.
+//!
+//! The tar of macOS puts what a file system keeps beside a file, such as its
+//! extended attributes, in an AppleDouble file of its own: `._name`, just
+//! before `name`. To tell one from a file that merely has such a name, it is
+//! read and the header after it is looked at, before it is given.
 
 use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
@@ -13,6 +18,13 @@ use crate::input::InputReader;
 const MAX_METADATA: u64 = 1024 * 1024;
 /// Far more than the few headers that can describe one entry.
 const MAX_HEADERS_PER_ENTRY: u32 = 1000;
+/// The largest AppleDouble file read whole to see what follows it. A larger one
+/// is taken for a companion only of the entry before it.
+const MAX_APPLE_DOUBLE: u64 = 4 << 20;
+/// How an AppleDouble file starts: its magic number and version 2.
+const APPLE_DOUBLE: [u8; 8] = [0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00];
+/// The shortest an AppleDouble file can be: its header.
+const APPLE_DOUBLE_HEADER: u64 = 26;
 
 /// How much is read past the end of a tar to check the compressed stream.
 /// Tars are padded to a block or record, far less than this.
@@ -106,6 +118,53 @@ pub(super) struct TarReader {
     /// From global extended headers; applies to every later member.
     global: Pax,
     ended: bool,
+    /// What has already been read of the data of the entry just returned.
+    held: Option<Held>,
+    /// What the header after that entry said, if it has been read.
+    ahead: Option<Result<Option<Entry>>>,
+    /// The name of the entry before, as [`name_of`] gives it.
+    previous: Option<Vec<u8>>,
+}
+
+/// The start of an entry's data, read to see what it is.
+struct Held {
+    data: io::Cursor<Vec<u8>>,
+    rest: Rest,
+}
+
+/// Where the data after the held part comes from.
+enum Rest {
+    /// The input, as usual.
+    Input,
+    /// Nowhere: the whole entry is held.
+    Nothing,
+    /// Reading failed there.
+    Broken(Option<io::Error>),
+}
+
+/// The components of a path, without those that change nothing.
+fn parts(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+    path.split(|&b| b == b'/')
+        .filter(|part| !part.is_empty() && *part != b".")
+}
+
+/// A path as two entries for one file both have it.
+fn name_of(path: &[u8]) -> Vec<u8> {
+    parts(path).collect::<Vec<_>>().join(&b'/')
+}
+
+/// The name of the file that `path`, a `._name`, would be the companion of.
+fn companion_of(path: &[u8]) -> Option<Vec<u8>> {
+    let mut parts: Vec<&[u8]> = parts(path).collect();
+    let name = parts
+        .pop()?
+        .strip_prefix(b"._")
+        .filter(|name| !name.is_empty())?;
+    // `._.` is the companion of the folder it is in.
+    if name != b"." {
+        parts.push(name);
+    }
+    Some(parts.join(&b'/'))
 }
 
 impl TarReader {
@@ -119,6 +178,9 @@ impl TarReader {
             overhead: 0,
             global: Pax::default(),
             ended: false,
+            held: None,
+            ahead: None,
+            previous: None,
         }
     }
 
@@ -130,7 +192,16 @@ impl TarReader {
 
     /// How much of the current entry's data has not been read.
     pub(super) fn unread(&self) -> u64 {
-        self.remaining
+        let Some(held) = &self.held else {
+            return self.remaining;
+        };
+        let length = held.data.get_ref().len() as u64;
+        let waiting = length.saturating_sub(held.data.position());
+        match held.rest {
+            Rest::Input => waiting.saturating_add(self.remaining),
+            // What `remaining` counts is another entry's.
+            Rest::Nothing | Rest::Broken(_) => waiting,
+        }
     }
 
     /// The bytes read since the last call that were no entry's data.
@@ -197,7 +268,68 @@ impl TarReader {
         Ok(data)
     }
 
+    /// The next entry. Reading [`data`](Self::data) then gives its data.
     pub(super) fn next_entry(&mut self) -> Result<Option<Entry>> {
+        if let Some(Held {
+            rest: Rest::Broken(error),
+            ..
+        }) = self.held.take()
+        {
+            return Err(error.map_or_else(truncated, |error| self.read_error(error)));
+        }
+        let next = match self.ahead.take() {
+            Some(next) => next,
+            None => self.header(),
+        }?;
+        let Some(mut entry) = next else {
+            return Ok(None);
+        };
+        entry.macos_metadata = self.is_apple_double(&entry);
+        self.previous = Some(name_of(entry.path.raw()));
+        Ok(Some(entry))
+    }
+
+    /// Whether the entry just read is an AppleDouble file beside what it
+    /// describes: the entry before it, or the one after. What had to be read to
+    /// see is kept, so that the entry's data is still all there.
+    fn is_apple_double(&mut self, entry: &Entry) -> bool {
+        let size = match entry.size {
+            Some(size) if entry.kind == EntryKind::File && size >= APPLE_DOUBLE_HEADER => size,
+            _ => return false,
+        };
+        let Some(companion) = companion_of(entry.path.raw()) else {
+            return false;
+        };
+        let mut data = Vec::new();
+        let start = APPLE_DOUBLE.len() as u64;
+        let mut failed = self.data().take(start).read_to_end(&mut data).err();
+        let mut rest = Rest::Input;
+        let mut found = false;
+        if failed.is_none() && data == APPLE_DOUBLE {
+            found = self.previous.as_ref() == Some(&companion);
+            if !found && size <= MAX_APPLE_DOUBLE {
+                failed = self.data().read_to_end(&mut data).err();
+                if failed.is_none() {
+                    let next = self.header();
+                    found =
+                        matches!(&next, Ok(Some(next)) if name_of(next.path.raw()) == companion);
+                    self.ahead = Some(next);
+                    rest = Rest::Nothing;
+                }
+            }
+        }
+        if let Some(error) = failed {
+            rest = Rest::Broken(Some(error));
+        }
+        self.held = Some(Held {
+            data: io::Cursor::new(data),
+            rest,
+        });
+        found
+    }
+
+    /// Reads the headers of the next member.
+    fn header(&mut self) -> Result<Option<Entry>> {
         if self.ended {
             return Ok(None);
         }
@@ -343,6 +475,19 @@ pub(super) struct Data<'a>(&'a mut TarReader);
 impl Read for Data<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let reader = &mut *self.0;
+        if let Some(held) = &mut reader.held {
+            let read = held.data.read(buffer)?;
+            if read > 0 || buffer.is_empty() {
+                return Ok(read);
+            }
+            match &mut held.rest {
+                Rest::Input => {}
+                Rest::Nothing => return Ok(0),
+                Rest::Broken(error) => {
+                    return Err(error.take().unwrap_or_else(|| truncated().into()));
+                }
+            }
+        }
         let wanted = buffer
             .len()
             .min(usize::try_from(reader.remaining).unwrap_or(usize::MAX));

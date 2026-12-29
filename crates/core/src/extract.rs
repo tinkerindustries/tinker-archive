@@ -10,11 +10,12 @@ use std::sync::atomic::Ordering;
 use crate::archive::{Archive, Outcome, Selection, run};
 use crate::entry::Entry;
 use crate::error::{Error, Limit, Result, UnsafeReason};
-use crate::job::JobContext;
+use crate::job::{JobContext, Warning};
 use crate::names;
 use crate::placement::TopItems;
 use crate::sink::{
-    LateFolder, Limits, Placed, Plan, Report, Sink, SinkOptions, Source, check_size, plan_entry,
+    LateFolder, Limits, Placed, Plan, Report, Sink, SinkOptions, Source, check_size, free_space,
+    plan_entry,
 };
 
 /// Where an archive is extracted.
@@ -80,6 +81,11 @@ pub fn folder_name(archive: &Path, base: &Path) -> OsString {
 ///
 /// With a [`Journal`](crate::Journal) that has been used for this archive
 /// before, `destination` is ignored: the job carries on where that one left off.
+///
+/// An archive that [lists cheaply](Archive::lists_cheaply) is listed first, and
+/// once: if what it declares is over a limit nothing is written, if it declares
+/// more than the free space there is a [`Warning::LowSpace`], and the same
+/// listing says where things go.
 pub fn extract(
     archive: &mut dyn Archive,
     destination: &Destination,
@@ -91,6 +97,28 @@ pub fn extract(
         .journal
         .as_ref()
         .and_then(|journal| journal.placed(&Source::of(&*archive)));
+    let survey = if archive.lists_cheaply() && archive.path().is_some() {
+        // Only choosing a folder needs the names, which depend on where links
+        // point.
+        let read = match destination {
+            Destination::Auto { .. } | Destination::Unused { .. } if earlier.is_none() => {
+                Read::Whole
+            }
+            _ => Read::Sizes,
+        };
+        match top_names(archive, selection, &options, job, read) {
+            Ok(survey) => {
+                // A job being continued has written part of that already.
+                if earlier.is_none() {
+                    warn_low_space(destination, survey.bytes, job);
+                }
+                Some(survey)
+            }
+            Err(error) => return failed(error),
+        }
+    } else {
+        None
+    };
     if let Some(placed) = earlier {
         return resume(archive, &placed, selection, options, job);
     }
@@ -99,22 +127,49 @@ pub fn extract(
         Destination::Named { base, folder } => {
             into_named(archive, base, folder, selection, options, job)
         }
-        Destination::Auto { base, folder } => {
-            automatic(archive, base, folder, selection, options, job)
-        }
+        Destination::Auto { base, folder } => match survey {
+            Some(survey) if survey.items.several() => {
+                into_named(archive, base, folder, selection, options, job)
+            }
+            Some(_) => into(archive, base, selection, options, job),
+            None => automatic(archive, base, folder, selection, options, job),
+        },
         Destination::Unused {
             base,
             folder,
             always_folder,
-        } => unused(
-            archive,
-            base,
-            folder,
-            *always_folder,
-            selection,
-            options,
-            job,
-        ),
+        } => {
+            let wanted = (base.as_path(), folder.as_os_str(), *always_folder);
+            let listed = survey.map(|survey| survey.items);
+            unused(archive, wanted, listed, selection, options, job)
+        }
+    }
+}
+
+/// Compares what the archive says it needs with what is free where it goes.
+fn warn_low_space(destination: &Destination, needed: u64, job: &JobContext) {
+    let path = match destination {
+        Destination::Folder(folder) => folder.clone(),
+        Destination::Named { base, folder } => base.join(folder),
+        // A folder made in the base is on the same file system.
+        Destination::Auto { base, .. } | Destination::Unused { base, .. } => base.clone(),
+    };
+    // What does not exist yet will be made on its parent's file system.
+    let free = path
+        .ancestors()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
+        .find(|p| p.is_dir())
+        .and_then(free_space);
+    if let Some(free) = free
+        && needed > free
+    {
+        job.warn(Warning::LowSpace { needed, free });
     }
 }
 
@@ -290,8 +345,8 @@ fn automatic(
         return into_named(archive, base, folder, selection, options, job);
     }
     if !archive.lists_cheaply() {
-        let top = match top_names(archive, selection, &options, job, false) {
-            Ok(items) => items.first().map(|top| top.name.clone()),
+        let top = match top_names(archive, selection, &options, job, Read::First) {
+            Ok(survey) => survey.items.first().map(|top| top.name.clone()),
             Err(error) => return failed(error),
         };
         let Some(top) = top else {
@@ -306,8 +361,10 @@ fn automatic(
             return placing_late(archive, base, late, selection, options, job);
         }
     }
-    match top_names(archive, selection, &options, job, true) {
-        Ok(items) if items.several() => into_named(archive, base, folder, selection, options, job),
+    match top_names(archive, selection, &options, job, Read::Second) {
+        Ok(survey) if survey.items.several() => {
+            into_named(archive, base, folder, selection, options, job)
+        }
         Ok(_) => into(archive, base, selection, options, job),
         Err(error) => failed(error),
     }
@@ -315,9 +372,8 @@ fn automatic(
 
 fn unused(
     archive: &mut dyn Archive,
-    base: &Path,
-    folder: &OsStr,
-    always_folder: bool,
+    (base, folder, always_folder): (&Path, &OsStr, bool),
+    listed: Option<TopItems>,
     selection: &Selection,
     options: SinkOptions,
     job: &JobContext,
@@ -326,16 +382,13 @@ fn unused(
     if archive.path().is_none() {
         return into_new(archive, base, folder, selection, options, job);
     }
-    if !archive.lists_cheaply() {
+    // Not listed beforehand: it can only be read forwards.
+    let Some(items) = listed else {
         let late = LateFolder {
             folder: folder.to_owned(),
             new: Some(always_folder),
         };
         return placing_late(archive, base, late, selection, options, job);
-    }
-    let items = match top_names(archive, selection, &options, job, true) {
-        Ok(items) => items,
-        Err(error) => return failed(error),
     };
     let Some(first) = items.first() else {
         // Nothing to write, and so nothing to make.
@@ -353,8 +406,28 @@ fn unused(
     }
 }
 
-/// The top-level names extraction would write, up to the first one, or with
-/// `until_second` as far as it takes to know whether there are several.
+/// How far to read a listing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// Until the first top-level name.
+    First,
+    /// Until a second name shows there are several.
+    Second,
+    /// All of it, for the names and the sizes.
+    Whole,
+    /// All of it for the sizes alone, with [`Archive::list_sizes`].
+    Sizes,
+}
+
+/// What a listing says extraction would write.
+struct Survey {
+    /// The names at the top, as far as they were read.
+    items: TopItems,
+    /// The declared sizes of the entries read, together.
+    bytes: u64,
+}
+
+/// Reads what extraction would write from the listing.
 ///
 /// A listing that fails still gives what it saw: extraction will run into the
 /// same trouble and report it.
@@ -363,43 +436,54 @@ fn top_names(
     selection: &Selection,
     options: &SinkOptions,
     job: &JobContext,
-    until_second: bool,
-) -> Result<TopItems> {
+    read: Read,
+) -> Result<Survey> {
     let mut items = TopItems::new();
     let mut declared = Declared::new(&options.limits, archive, true);
     let mut exceeded = None;
     let progress = job.progress().clone();
     let cheap = archive.lists_cheaply();
-    let listed = archive.list(job, &mut |entry| {
-        let selected = selection.contains(entry);
-        let read = progress.input_done.load(Ordering::Relaxed);
+    let mut visit = |entry: &Entry| {
+        let selected =
+            selection.contains(entry) && !options.leaves_out(entry) && !options.outside(entry);
+        let input = progress.input_done.load(Ordering::Relaxed);
         // What a stream skips is decoded all the same.
-        if let Err(error) = declared.add(entry, read, selected || !cheap) {
+        if let Err(error) = declared.add(entry, input, selected || !cheap) {
             exceeded = Some(error);
             return ControlFlow::Break(());
         }
         if !selected {
             return ControlFlow::Continue(());
         }
-        if let Plan::Go(planned) = plan_entry(entry, options) {
+        if read != Read::Sizes
+            && let Plan::Go(planned) = plan_entry(entry, options)
+        {
             items.note(&planned.components, planned.is_directory);
         }
-        let done = if until_second {
-            items.several()
-        } else {
-            items.first().is_some()
+        let done = match read {
+            Read::First => items.first().is_some(),
+            Read::Second => items.several(),
+            Read::Whole | Read::Sizes => false,
         };
         if done {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
         }
-    });
+    };
+    let listed = if read == Read::Sizes {
+        archive.list_sizes(job, &mut visit)
+    } else {
+        archive.list(job, &mut visit)
+    };
     match (listed, exceeded) {
         // Declared sizes or counts are over a limit: write nothing.
         (_, Some(error)) => Err(error),
         (Err(Error::Cancelled), None) => Err(Error::Cancelled),
-        _ => Ok(items),
+        _ => Ok(Survey {
+            items,
+            bytes: declared.total,
+        }),
     }
 }
 
