@@ -4,6 +4,7 @@
 //! The ZIP, 7z and RAR modules each belong to one phase, so that they can be
 //! written at the same time.
 
+pub mod damage;
 mod fs;
 pub mod gzip;
 pub mod rar;
