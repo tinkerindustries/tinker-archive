@@ -855,10 +855,10 @@ first step lists what is really missing.
 
 | # | For the owner | Recommendation |
 |---|---|---|
-| 1 | Do you own `tinker-archive.dev`, or want an identifier from another domain? | No domain: `io.github.tinkerindustries.TinkerArchive`. It needs only that the GitHub name stays yours |
-| 2 | May Inno Setup be installed on the Windows PC? | Yes. Without it there is no installer. The Linux packages need nothing installed: Docker is there, and the tools are in the image |
+| 1 | Do you own `tinker-archive.dev`, or want an identifier from another domain? | **Decided 2026-12-30:** `io.github.tinkerindustries.TinkerArchive`, final. It needs only that the GitHub name stays yours |
+| 2 | May Inno Setup be installed on the Windows PC? | **Decided 2026-12-30:** yes, and 7.1.1 is installed, for the one user, beside an older Inno Setup 6, which the script must not use. The Linux image and its volume may be built in Docker there |
 | 3 | Windows Sandbox for the tests? | Yes, once. It keeps most of the trying-out away from your own registry |
-| 4 | Is this commercial work? Inno Setup asks for-profit organisations, and individuals in for-profit work, with over US$5,000 a year to buy a licence. Donations count | It is a request, not a condition. Buy one if that is you |
+| 4 | Is this commercial work? Inno Setup asks for-profit organisations, and individuals in for-profit work, with over US$5,000 a year to buy a licence. Donations count | **Decided 2026-12-30:** not commercial, so no Inno Setup licence is needed |
 | 5 | Certificates, later? | Not for the first release. Apple's is US$99 a year and ends the warnings there. Microsoft's Artifact Signing starts at US$9.99 a month, for organisations in some countries and individuals in the US and Canada; SmartScreen still warns until the app has a reputation. SignPath's free signing for open source does not allow proprietary parts, so UnRAR probably rules it out |
 | 6 | Intel Macs? | No, as in section 1. A Rust target and `lipo` would add them, untested |
 
