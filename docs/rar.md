@@ -211,6 +211,7 @@ by both `tka t` and 7-Zip 19.00, 41 by neither, 10 only by `tka`, 2 only by 7-Zi
 | With encrypted headers the stored bytes of such a name cannot be had, so on Linux and macOS UnRAR's reading is used, which can cut the name short | The shim reads them from the file, where they are encrypted | Leave. It takes a very old archive with `-hp` |
 | `:` in a name, and `\` in a RAR 5 name, become `_` on Windows | UnRAR's rule; Windows cannot hold them | Keep |
 | RAR 3 and 4 with a different password on some files: one password is found per run, and the others report `wrong_password` | Only decoding can try a password there | Keep. It is rare |
+| A RAR 3 or 4 password with characters beyond U+FFFF (emoji, mathematical letters) is taken as WinRAR takes it, in UTF-16. An archive made with such a password by RAR on Linux or macOS would not open; this is inferred from UnRAR's code, with no sample | UnRAR makes these keys from 16 bits of each unit, and its wide characters are 32 bits there | Keep. WinRAR is where such archives are likelier to come from |
 | `d.txt` in libarchive's `rar4_encrypted` sample fails | It has a password of its own that is not known; 7-Zip agrees | None |
 | Old versions of files (`name;1`) are extracted beside the newest. UnRAR's program leaves them out unless asked | They are listed as entries, and what is listed is extracted | Keep, and revisit if it surprises |
 | A junction with an absolute target is refused | It would point outside the destination | Keep |
