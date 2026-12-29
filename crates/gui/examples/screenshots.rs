@@ -1,21 +1,25 @@
 //! Draws the app's main states, in light and dark, and saves each as a PNG.
 //!
-//!     cargo run --release -p tinker-archive-gui --example screenshots -- <folder>
+//!     cargo run --release -p tinker-archive-gui --example screenshots -- <folder> [name...]
 //!
+//! With names, only those pictures are taken.
 //! The real app with the real engine, on the software renderer, which draws into memory: no screen or pointer is
 //! needed. The pickers are never opened. Exits with an error if a state is not reached.
 
 use std::cell::RefCell;
 use std::error::Error;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use tinker_archive_gui::app::{App, Config, Pickers};
+use tinker_archive_gui::integrate::{FileManager, Integration, Note, Status, Switch};
 use tinker_archive_gui::single::{Command, Request};
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
 use tinker_archive_gui::text::Places;
@@ -39,6 +43,49 @@ impl Pickers for Nothing {
         _: Option<PathBuf>,
         _: Box<dyn FnOnce(Option<PathBuf>)>,
     ) {
+    }
+}
+
+/// The file manager's part of Settings, as a system like this one might have it. Nothing of the system's is read or
+/// written. macOS has no such part.
+struct Shown;
+
+impl Integration for Shown {
+    fn has(&self, _: Switch) -> bool {
+        true
+    }
+
+    fn status(&self) -> Status {
+        if cfg!(windows) {
+            Status {
+                open: Some(true),
+                here: Some(true),
+                folder: Some(false),
+                default_apps: true,
+                explorer: true,
+                note: Note::Windows11,
+            }
+        } else {
+            Status {
+                open: Some(false),
+                here: Some(true),
+                folder: Some(true),
+                note: Note::Added(vec![FileManager::Files, FileManager::Dolphin]),
+                ..Status::default()
+            }
+        }
+    }
+
+    fn set(&self, _: Switch, _: bool) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn refresh(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn stale(&self) -> bool {
+        false
     }
 }
 
@@ -421,6 +468,9 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
             vec![
                 when(browsing(), normal),
                 when(browsing(), |w| w.invoke_open_settings()),
+                after(Duration::from_millis(500)),
+                // As above: the height the window grows to where the screen allows it.
+                when(browsing(), |w| resize(w, 720.0, 720.0)),
             ],
         ),
         scene(
@@ -577,6 +627,7 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
             .ok_or("give the folder to write the pictures to")?,
     );
     fs::create_dir_all(&out)?;
+    let only: Vec<String> = std::env::args().skip(2).collect();
     let work = tempfile::tempdir()?;
     let samples = samples(work.path())?;
 
@@ -585,7 +636,7 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         .renderer_name("software".into())
         .select()?;
     let app = Rc::new(App::new(Config {
-        opener: std::sync::Arc::new(tinker_archive_core::open),
+        opener: Arc::new(tinker_archive_core::open),
         pickers: Rc::new(Nothing),
         reveal: Box::new(|_| {}),
         places: Places {
@@ -603,8 +654,17 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         temporary: std::env::temp_dir(),
     }));
 
+    if !cfg!(target_os = "macos") {
+        app.offer_switches(Arc::new(Shown));
+    }
+    let mut scenes = scenes(&samples);
+    if let Some(unknown) = only.iter().find(|n| !scenes.iter().any(|s| s.name == **n)) {
+        return Err(format!("there is no picture called {unknown}").into());
+    }
+    scenes.retain(|s| only.is_empty() || only.iter().any(|n| n == s.name));
+
     let shoot = Rc::new(RefCell::new(Shoot {
-        scenes: scenes(&samples),
+        scenes,
         out,
         scene: 0,
         step: 0,
