@@ -131,8 +131,8 @@ On macOS the Clang runtimes have to be named as files, with an rpath to the fold
       UBSAN_OPTIONS=print_stacktrace=1 TKA_FUZZ_CASES=200 \
       cargo test -p tinker-archive-core --test rar --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
 
-Under `cargo test` the reports came without stacks. Running the built test program directly, with the same variables,
-gave them.
+On Linux the reports came without stacks under `cargo test`; running the built test program directly, with the same
+variables, gave them. On macOS they came with stacks under `cargo test` too.
 
 `TKA_FUZZ_TRACE=1` prints each case before it runs, so that a crash names its input.
 

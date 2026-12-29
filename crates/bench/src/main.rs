@@ -355,6 +355,17 @@ impl Runner<'_> {
     }
 }
 
+/// The order of the tools in one round. Every other round is the one before it
+/// backwards, and each such pair starts with another tool.
+fn order(round: usize, tools: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..tools).collect();
+    order.rotate_left(round / 2 % tools.max(1));
+    if round % 2 == 1 {
+        order.reverse();
+    }
+    order
+}
+
 fn case(
     archive: &Archive,
     op: Op,
@@ -411,14 +422,7 @@ fn case(
         true => 7,
     });
     for round in 0..runs {
-        // Each round starts with another tool, and every other one goes
-        // backwards, so that no tool always follows the same one.
-        let mut order: Vec<usize> = (0..used.len()).collect();
-        order.rotate_left(round % used.len().max(1));
-        if round % 2 == 1 {
-            order.reverse();
-        }
-        for i in order {
+        for i in order(round, used.len()) {
             if results[i].failed.is_some() {
                 continue;
             }
@@ -608,5 +612,24 @@ fn main() -> ExitCode {
             eprintln!("tka-bench: {why}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_of_two_tools_goes_first_as_often_as_the_other() {
+        let first: Vec<usize> = (0..8).map(|round| order(round, 2)[0]).collect();
+        assert_eq!(first, [0, 1, 1, 0, 0, 1, 1, 0]);
+    }
+
+    #[test]
+    fn three_tools_come_in_every_order() {
+        let mut orders: Vec<Vec<usize>> = (0..6).map(|round| order(round, 3)).collect();
+        orders.sort();
+        orders.dedup();
+        assert_eq!(orders.len(), 6);
     }
 }
