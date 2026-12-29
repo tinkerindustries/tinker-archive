@@ -19,30 +19,44 @@ fn tar_is_missing() -> bool {
 }
 
 /// Runs the system's tar, with names as they are and no macOS `._` files.
-fn system_tar(args: &[&std::ffi::OsStr]) -> Result<(), String> {
+/// Returns what it complained about, if it failed.
+fn system_tar(args: &[&std::ffi::OsStr]) -> Result<String, String> {
     let done = Command::new("tar")
         .args(args)
         .env("COPYFILE_DISABLE", "1")
         .output()
         .map_err(|e| e.to_string())?;
+    let complaints = String::from_utf8_lossy(&done.stderr).trim().to_owned();
     if done.status.success() {
-        Ok(())
+        Ok(complaints)
     } else {
-        Err(String::from_utf8_lossy(&done.stderr).into_owned())
+        Err(complaints)
     }
+}
+
+/// Longer than a ustar header can hold.
+fn long_name() -> String {
+    "f".repeat(120)
 }
 
 /// Things tars handle specially.
 fn odd_tree(root: &Path) {
     let long = "a-rather-long-directory-name/".repeat(5);
     fs::create_dir_all(root.join("odd").join(&long)).unwrap();
-    fs::write(root.join("odd").join(&long).join("f".repeat(120)), "long").unwrap();
+    fs::write(root.join("odd").join(&long).join(long_name()), "long").unwrap();
     fs::create_dir(root.join("odd/empty-folder")).unwrap();
     fs::write(root.join("odd/empty-file"), "").unwrap();
     fs::write(root.join("odd/with space"), "x").unwrap();
     for (name, size) in [("block", 512), ("block+1", 513), ("large", 3_000_000)] {
         let data: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         fs::write(root.join("odd").join(name), data).unwrap();
+    }
+    #[cfg(unix)]
+    for (name, mode) in [("run", 0o755), ("secret", 0o600), ("fixed", 0o444)] {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join("odd").join(name);
+        fs::write(&path, name).unwrap();
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
     }
     fs::write(root.join("odd/linked"), "same").unwrap();
     fs::hard_link(root.join("odd/linked"), root.join("odd/linked-too")).unwrap();
@@ -90,24 +104,35 @@ fn compare(source: &Path, members: &[&str]) {
             let archive = work
                 .path()
                 .join(if compressed { "a.tar.gz" } else { "a.tar" });
-            let create = |format: Option<&str>| {
+            let create = |format: Option<&str>, without: Option<&str>| {
                 let flag = format.map(|f| format!("--format={f}"));
+                let exclude = without.map(|name| format!("--exclude={name}"));
                 let mut args: Vec<&std::ffi::OsStr> = Vec::new();
                 args.extend(flag.as_deref().map(std::ffi::OsStr::new));
+                args.extend(exclude.as_deref().map(std::ffi::OsStr::new));
                 args.push(if compressed { "-czf" } else { "-cf" }.as_ref());
                 args.extend([archive.as_os_str(), "-C".as_ref(), source.as_os_str()]);
                 args.extend(members.iter().map(std::ffi::OsStr::new));
-                system_tar(&args)
+                // bsdtar leaves a file it cannot store out of the archive, says
+                // so, and still exits successfully.
+                match system_tar(&args) {
+                    Ok(complaints) if complaints.is_empty() => Ok(()),
+                    Ok(complaints) | Err(complaints) => Err(complaints),
+                }
             };
             // libarchive and GNU tar name the GNU format differently.
-            let created = create(format).or_else(|e| match format {
-                Some("gnu") => create(Some("gnutar")),
+            let mut created = create(format, None).or_else(|e| match format {
+                Some("gnu") => create(Some("gnutar"), None),
                 _ => Err(e),
             });
             let label = format!("{} {compressed}", format.unwrap_or("default"));
+            if let (Err(why), Some("ustar")) = (&created, format) {
+                // ustar cannot hold a name this long: compare all the rest.
+                skip(&format!("{label}: without the long name, tar said: {why}"));
+                created = create(format, Some(&long_name()));
+            }
             if let Err(why) = created {
-                // ustar cannot hold long names; that is tar's limit.
-                skip(&format!("tar cannot write {label}: {}", why.trim()));
+                skip(&format!("tar cannot write {label}: {why}"));
                 continue;
             }
 
