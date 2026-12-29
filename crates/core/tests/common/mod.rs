@@ -7,7 +7,9 @@ pub mod formats;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub use tinker_archive_core as engine;
 pub use tinker_archive_testkit::tar::{self, Member, Tar};
@@ -101,6 +103,17 @@ impl Fixture {
     pub fn read(&self, name: &str) -> String {
         fs::read_to_string(self.out().join(name)).unwrap()
     }
+}
+
+/// Runs `command` with `input` arriving on its stdin through a pipe.
+pub fn pipe_into(command: &mut Command, input: &[u8]) {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    assert!(child.wait().unwrap().success(), "{command:?}");
 }
 
 pub fn file(data: &str) -> Node {

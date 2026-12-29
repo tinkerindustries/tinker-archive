@@ -890,6 +890,10 @@ left out only if `name` comes before it.
 **Over 4 GB without ZIP64.** macOS, current versions included, writes such ZIPs, with offsets and sizes cut modulo 2^32.
 tka reads them where every number can be recovered, and refuses an entry that stays in doubt.
 
+**Data from a pipe in ZIP and 7z.** `zip -` and `7zz a -si` mark what they store with the mode of the pipe they read.
+So an entry marked as a pipe, socket or device that has data is a file, with the permission bits it records. One without
+data is refused as `unsupported_entry`.
+
 **Not restored.** Extended attributes, from any format, as with unzip. The quarantine mark, which is passed on from the
 archive, is the exception.
 
