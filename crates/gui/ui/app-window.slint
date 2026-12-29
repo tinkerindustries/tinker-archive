@@ -1,0 +1,517 @@
+import { Palette } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Words } from "words.slint";
+import { Label, Rule } from "label.slint";
+import { Contents, ArchiveList, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag } from "contents.slint";
+import { PasswordSheet, ConflictSheet, NoticeSheet, SettingsSheet, AboutSheet } from "sheets.slint";
+import { PushButton, ButtonKind, Icon } from "controls.slint";
+
+export { Theme, Words, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag }
+
+export enum View { empty, archive, batch, message, job }
+export enum SheetKind { none, password, conflict, notice, settings, about }
+
+export struct LabelText {
+    title-stem: string,
+    title-ext: string,
+    facts: string,
+    mark: int,
+    dest-lead: string,
+    dest-parent: string,
+    dest-leaf: string,
+    dest-full: string,
+    dest-note: string,
+    note-action: string,
+    change-text: string,
+    primary: string,
+    primary-quiet: bool,
+    primary-enabled: bool,
+    secondary: string,
+    clear-text: string,
+    progress: float,
+    unknown: bool,
+    spoken: string,
+}
+
+component EmptyMat inherits Rectangle {
+    in property <bool> dropping;
+    in property <string> drop-text;
+    in property <bool> can-drop: true;
+    // A folder was dropped, and why nothing happened.
+    in property <string> notice;
+    in property <int> focus-request;
+    callback open();
+    background: Theme.mat;
+    // The whole mat opens the picker.
+    TouchArea { clicked => { root.open(); } }
+    Rectangle {
+        visible: root.dropping;
+        x: 14px; y: 14px;
+        width: parent.width - 28px;
+        height: parent.height - 28px;
+        border-width: 2px;
+        border-color: Theme.signal;
+        border-radius: 6px;
+        background: Theme.mat-raised;
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding: 32px;
+        Text {
+            text: root.dropping ? root.drop-text : root.can-drop ? Words.drop-here : Words.open-an-archive-heading;
+            font-size: 28px;
+            font-weight: 600;
+            color: Theme.on-mat;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if !root.dropping: Text {
+            text: Words.formats;
+            font-size: Theme.body-size;
+            color: Theme.on-mat-muted;
+            horizontal-alignment: center;
+        }
+        if !root.dropping: HorizontalLayout {
+            alignment: center;
+            padding-top: 14px;
+            PushButton {
+                // The button is only there when nothing is being dropped, so it takes the focus itself.
+                property <int> request: root.focus-request;
+                changed request => { self.take-focus(); }
+                init => { self.take-focus(); }
+                height: 40px;
+                kind: ButtonKind.signal;
+                text: Words.open-an-archive;
+                clicked => { root.open(); }
+            }
+        }
+        if !root.dropping && root.notice != "": Text {
+            text: root.notice;
+            accessible-live-region: polite;
+            font-size: Theme.body-size;
+            color: Theme.on-mat;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+    Rule { y: parent.height - self.height; }
+}
+
+component MessagePane inherits Rectangle {
+    in property <string> heading;
+    in property <string> body;
+    in property <string> hint;
+    background: Theme.surface;
+    VerticalLayout {
+        padding: Theme.gutter;
+        padding-top: 24px;
+        spacing: 8px;
+        alignment: start;
+        Text { text: root.heading; font-size: Theme.heading-size; font-weight: 600; color: Theme.ink; wrap: word-wrap; }
+        Text { text: root.body; font-size: Theme.body-size; color: Theme.ink; wrap: word-wrap; max-width: 520px; }
+        if root.hint != "": Text { text: root.hint; font-size: Theme.body-size; color: Theme.ink-muted; wrap: word-wrap; max-width: 520px; }
+    }
+}
+
+export component AppWindow inherits Window {
+    in-out property <bool> dark <=> Theme.dark;
+    in property <View> view: View.empty;
+    in property <LabelText> label;
+    in property <[EntryRow]> rows;
+    in property <int> current: -1;
+    in property <bool> ticks-on;
+    in property <bool> dates: true;
+    in property <bool> list-dimmed;
+    in-out property <string> query;
+    in property <string> found-text;
+    in property <string> empty-text;
+    in property <SortColumn> sort-by;
+    in property <bool> descending;
+    in property <[ArchiveRow]> archives;
+    in property <SheetKind> sheet: SheetKind.none;
+    in property <string> sheet-heading;
+    in property <string> sheet-body;
+    in property <string> sheet-example;
+    in property <string> sheet-confirm;
+    in property <string> sheet-other;
+    in property <string> sheet-cancel;
+    in property <string> sheet-wrong-text;
+    in property <bool> sheet-several;
+    in property <string> message-heading;
+    in property <string> message-body;
+    in property <string> message-hint;
+    in property <bool> dropping;
+    in property <string> drop-text;
+    in property <bool> can-drop: true;
+    in property <string> fixed-folder;
+    in-out property <int> setting-where;
+    in-out property <int> setting-after;
+    // What a screen reader is told as it happens.
+    in property <string> announce;
+    in property <string> notice;
+    in property <string> clipboard-text;
+
+    property <bool> asking: root.sheet != SheetKind.none;
+    property <bool> mac: Platform.os == OperatingSystemType.macos;
+    property <bool> system-dark: Palette.color-scheme == ColorScheme.dark;
+
+    in property <bool> can-extract;
+    in property <bool> has-selection;
+    in property <bool> menus-enabled: true;
+
+    // Which area had focus last: 0 the label, 1 Find, 2 the list.
+    property <int> area;
+    property <int> main-request;
+    property <int> list-request;
+    property <int> find-request;
+    property <int> reveal-request;
+    property <int> reveal-row;
+    property <int> menu-request;
+
+    callback open();
+    callback extract-all();
+    callback extract-selected();
+    callback select-all();
+    callback open-settings();
+    callback open-about();
+    callback close-requested();
+    callback quit-requested();
+    callback primary();
+    callback secondary();
+    callback change-destination();
+    callback use-existing-folder();
+    callback clear-selection();
+    callback find(string);
+    callback sort(SortColumn);
+    callback row-pressed(int, bool, bool);
+    callback row-toggled(int);
+    callback row-expanded(int);
+    callback row-activated(int);
+    callback row-menu(int);
+    callback row-command(int);
+    // Text, control, shift, alt, rows on screen. `true` if the key was used.
+    callback list-key(string, bool, bool, bool, int) -> bool;
+    callback archive-opened(int);
+    callback archive-removed(int);
+    callback password-given(string, bool);
+    callback archive-skipped();
+    callback conflict-answered(int);        // 0 keep both, 1 replace, 2 skip
+    callback sheet-confirmed();
+    callback sheet-other-clicked();
+    callback sheet-dismissed();
+    // The height the window needs for a sheet not to scroll.
+    callback sheet-wants(length);
+    callback setting-changed(int, int);
+    callback choose-fixed-folder();
+    callback show-licences();
+
+    public function focus-main() { root.main-request += 1; }
+    public function focus-list() { root.list-request += 1; }
+    public function focus-find() { root.find-request += 1; }
+    public function reveal(row: int) { root.reveal-row = row; root.reveal-request += 1; }
+    public function show-row-menu() { root.menu-request += 1; }
+    public function show-app-menu() { app-menu.show({ x: root.width - 240px, y: 44px }); }
+    public function copy-clipboard() { clip.select-all(); clip.copy(); }
+    function next-area() {
+        if root.area == 0 && root.view == View.archive { root.focus-find(); }
+        else if root.area != 2 && (root.view == View.archive || root.view == View.batch) { root.focus-list(); }
+        else { root.focus-main(); }
+    }
+
+    title: root.label.title-stem == "" ? Words.app
+        : root.label.title-stem + root.label.title-ext + (root.mac ? "" : " - " + Words.app);
+    icon: @image-url("../app-icon.svg");
+    background: Theme.surface;
+    default-font-family: Theme.family;
+    default-font-size: Theme.body-size;
+    min-width: 400px;
+    min-height: root.view == View.job ? 150px : 300px;
+    preferred-width: 720px;
+    preferred-height: 540px;
+    forward-focus: keys;
+
+    init => { Theme.dark = root.system-dark; }
+    changed system-dark => { Theme.dark = root.system-dark; }
+    // Focus goes back to where it was when a sheet closes; to the list while a job runs, where `Enter` cannot stop it.
+    changed sheet => {
+        if root.sheet == SheetKind.none {
+            if root.label.primary-quiet || root.area == 2 {
+                root.focus-list();
+            } else if root.area == 1 {
+                root.focus-find();
+            } else {
+                root.focus-main();
+            }
+        }
+    }
+
+    // The system menu bar on macOS. Hidden elsewhere, where only its shortcuts are used.
+    MenuBar {
+        visible: root.mac;
+        Menu {
+            title: Words.file-menu;
+            MenuItem { title: Words.open; enabled: root.menus-enabled; shortcut: @keys(Control + O); activated => { root.open(); } }
+            MenuSeparator {}
+            MenuItem { title: Words.extract-all; enabled: root.menus-enabled && root.can-extract; shortcut: @keys(Control + Shift + E); activated => { root.extract-all(); } }
+            MenuItem { title: Words.extract-selected; enabled: root.menus-enabled && root.can-extract && root.has-selection; shortcut: @keys(Control + E); activated => { root.extract-selected(); } }
+            MenuItem { title: Words.change-folder; enabled: root.menus-enabled && root.can-extract; shortcut: @keys(Control + D); activated => { root.change-destination(); } }
+            MenuSeparator {}
+            MenuItem { title: Words.close-window; enabled: root.menus-enabled; shortcut: @keys(Control + W); activated => { root.close-requested(); } }
+            MenuItem { title: Words.settings-item; enabled: root.menus-enabled; role: preferences; shortcut: @keys(Control + Comma); activated => { root.open-settings(); } }
+            MenuItem { title: Words.quit; enabled: root.menus-enabled; role: quit; shortcut: @keys(Control + Q); activated => { root.quit-requested(); } }
+        }
+        Menu {
+            title: Words.edit-menu;
+            // `Ctrl+A` belongs to the list, so that it still selects text in a field.
+            MenuItem { title: Words.select-all; enabled: root.menus-enabled; activated => { root.select-all(); } }
+            MenuItem { title: Words.find; enabled: root.menus-enabled; shortcut: @keys(Control + F); activated => { root.focus-find(); } }
+        }
+        Menu {
+            title: Words.help-menu;
+            MenuItem { title: Words.about; enabled: root.menus-enabled; role: about; activated => { root.open-about(); } }
+        }
+    }
+    // The menu behind the three-dot button on Windows and Linux.
+    app-menu := ContextMenuArea {
+        enabled: !root.mac;
+        width: 0px;
+        height: 0px;
+        Menu {
+            MenuItem { title: Words.open; activated => { root.open(); } }
+            MenuSeparator {}
+            MenuItem { title: Words.extract-all; enabled: root.can-extract; activated => { root.extract-all(); } }
+            MenuItem { title: Words.extract-selected; enabled: root.can-extract && root.has-selection; activated => { root.extract-selected(); } }
+            MenuItem { title: Words.change-folder; enabled: root.can-extract; activated => { root.change-destination(); } }
+            MenuSeparator {}
+            MenuItem { title: Words.settings-item; activated => { root.open-settings(); } }
+            MenuItem { title: Words.about; activated => { root.open-about(); } }
+        }
+    }
+
+    // Only for copying: Slint's clipboard is reached through a text input.
+    clip := TextInput {
+        visible: false;
+        enabled: false;
+        read-only: true;
+        width: 0px;
+        height: 0px;
+        text: root.clipboard-text;
+    }
+
+    keys := FocusScope {
+        property <bool> alt-alone;
+        focus-on-click: false;
+        focus-on-tab-navigation: false;
+        capture-key-pressed(e) => {
+            self.alt-alone = e.text == Key.Alt;
+            if !self.alt-alone && e.text != Key.Control && e.text != Key.Shift { Theme.keyboard = true; }
+            return reject;
+        }
+        // `Alt` on its own opens the menu.
+        capture-key-released(e) => {
+            if self.alt-alone && e.text == Key.Alt && !root.mac && !root.asking {
+                Theme.keyboard = true;
+                root.show-app-menu();
+            }
+            self.alt-alone = false;
+            return reject;
+        }
+        key-pressed(e) => {
+            // The first that applies: close the sheet, clear the search, clear the selection. Never a job.
+            if e.text == Key.Escape {
+                if root.asking {
+                    root.sheet-dismissed();
+                } else if root.query != "" {
+                    root.query = "";
+                    root.find("");
+                } else {
+                    root.clear-selection();
+                }
+                return accept;
+            }
+            if e.text == Key.F6 && !root.asking { root.next-area(); return accept; }
+            if e.text == Key.F10 && !e.modifiers.shift && !root.mac && !root.asking {
+                root.show-app-menu();
+                return accept;
+            }
+            return reject;
+        }
+
+        if root.view == View.empty: EmptyMat {
+            dropping: root.dropping;
+            drop-text: root.drop-text;
+            can-drop: root.can-drop;
+            notice: root.notice;
+            focus-request: root.main-request;
+            open => { root.open(); }
+        }
+        if root.view != View.empty: VerticalLayout {
+            // Explicit geometry keeps the contents out of the window's minimum size, which is set above.
+            // Without it, anything that depends on root.width is a binding loop.
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            mat := Label {
+                title-stem: root.label.title-stem;
+                title-ext: root.label.title-ext;
+                facts: root.label.facts;
+                mark: root.label.mark;
+                dest-lead: root.label.dest-lead;
+                dest-parent: root.label.dest-parent;
+                dest-leaf: root.label.dest-leaf;
+                dest-full: root.label.dest-full;
+                dest-note: root.label.dest-note;
+                note-action: root.asking ? "" : root.label.note-action;
+                change-text: root.asking ? "" : root.label.change-text;
+                // While a sheet asks something, the only button left on the mat is Cancel for a running job.
+                primary: root.asking && !root.label.primary-quiet ? "" : root.label.primary;
+                primary-is-signal: !root.label.primary-quiet;
+                primary-enabled: root.label.primary-enabled;
+                secondary: root.asking ? "" : root.label.secondary;
+                clear-text: root.asking ? "" : root.label.clear-text;
+                progress: root.label.progress;
+                unknown: root.label.unknown;
+                spoken: root.label.spoken;
+                show-menu: !root.mac && root.view != View.job;
+                inert: root.asking;
+                narrow: root.width < 560px;
+                focus-request: root.main-request;
+                focused => { root.area = 0; }
+                primary-clicked => { root.primary(); }
+                secondary-clicked => { root.secondary(); }
+                change-clicked => { root.change-destination(); }
+                note-clicked => { root.use-existing-folder(); }
+                clear-clicked => { root.clear-selection(); }
+                menu-clicked => { root.show-app-menu(); }
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                if root.view == View.archive: Contents {
+                    rows: root.rows;
+                    current: root.current;
+                    ticks-on: root.ticks-on;
+                    dates: root.dates;
+                    problems: !root.dates;
+                    dimmed: root.list-dimmed;
+                    inert: root.asking;
+                    query <=> root.query;
+                    found-text: root.found-text;
+                    empty-text: root.empty-text;
+                    sort-by: root.sort-by;
+                    descending: root.descending;
+                    // The main button's text, when it is about the selection.
+                    extract-text: root.label.clear-text != "" ? root.label.primary : Words.extract-selected;
+                    can-extract: root.can-extract;
+                    list-label: Words.contents-of + root.label.title-stem + root.label.title-ext;
+                    list-request: root.list-request;
+                    find-request: root.find-request;
+                    reveal-request: root.reveal-request;
+                    reveal-row: root.reveal-row;
+                    menu-request: root.menu-request;
+                    list-focused => { root.area = 2; }
+                    find-focused => { root.area = 1; }
+                    find(t) => { root.find(t); }
+                    find-down => {
+                        root.focus-list();
+                        root.list-key(Key.Home, false, false, false, self.rows-shown);
+                    }
+                    sort(c) => { root.sort(c); }
+                    row-pressed(i, c, s) => { root.row-pressed(i, c, s); }
+                    row-toggled(i) => { root.row-toggled(i); }
+                    row-expanded(i) => { root.row-expanded(i); }
+                    row-activated(i) => { root.row-activated(i); }
+                    row-menu(i) => { root.row-menu(i); }
+                    row-command(c) => { root.row-command(c); }
+                    key(e) => {
+                        root.list-key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt, self.rows-shown)
+                            ? accept : reject
+                    }
+                }
+                if root.view == View.batch: ArchiveList {
+                    rows: root.archives;
+                    inert: root.asking;
+                    list-request: root.list-request;
+                    list-focused => { root.area = 2; }
+                    opened(id) => { root.archive-opened(id); }
+                    removed(id) => { root.archive-removed(id); }
+                }
+                if root.view == View.message: MessagePane {
+                    heading: root.message-heading;
+                    body: root.message-body;
+                    hint: root.message-hint;
+                }
+                if root.sheet == SheetKind.password: PasswordSheet {
+                    heading: root.sheet-heading;
+                    body: root.sheet-body;
+                    wrong: root.sheet-wrong-text;
+                    several: root.sheet-several;
+                    wants(h) => { root.sheet-wants(mat.height + h); }
+                    unlocked(p) => { root.password-given(p, self.use-for-all); }
+                    skipped => { root.archive-skipped(); }
+                    dismissed => { root.sheet-dismissed(); }
+                }
+                if root.sheet == SheetKind.conflict: ConflictSheet {
+                    heading: root.sheet-heading;
+                    body: root.sheet-body;
+                    example: root.sheet-example;
+                    cancel: root.sheet-cancel;
+                    wants(h) => { root.sheet-wants(mat.height + h); }
+                    keep-both => { root.conflict-answered(0); }
+                    replace => { root.conflict-answered(1); }
+                    skip => { root.conflict-answered(2); }
+                    dismissed => { root.sheet-dismissed(); }
+                }
+                if root.sheet == SheetKind.notice: NoticeSheet {
+                    heading: root.sheet-heading;
+                    body: root.sheet-body;
+                    confirm: root.sheet-confirm;
+                    other: root.sheet-other;
+                    cancel: root.sheet-cancel;
+                    wants(h) => { root.sheet-wants(mat.height + h); }
+                    confirmed => { root.sheet-confirmed(); }
+                    other-clicked => { root.sheet-other-clicked(); }
+                    dismissed => { root.sheet-dismissed(); }
+                }
+                if root.sheet == SheetKind.settings: SettingsSheet {
+                    where <=> root.setting-where;
+                    after <=> root.setting-after;
+                    fixed-folder: root.fixed-folder;
+                    wants(h) => { root.sheet-wants(mat.height + h); }
+                    changed-settings => { root.setting-changed(root.setting-where, root.setting-after); }
+                    choose-folder => { root.choose-fixed-folder(); }
+                    dismissed => { root.sheet-dismissed(); }
+                }
+                if root.sheet == SheetKind.about: AboutSheet {
+                    wants(h) => { root.sheet-wants(mat.height + h); }
+                    show-licences => { root.show-licences(); }
+                    dismissed => { root.sheet-dismissed(); }
+                }
+            }
+        }
+        if root.dropping && root.view != View.empty: Rectangle {
+            background: Theme.mat;
+            opacity: 0.96;
+            Text {
+                text: root.drop-text;
+                font-size: 24px;
+                font-weight: 600;
+                color: Theme.on-mat;
+                wrap: word-wrap;
+                width: parent.width - 64px;
+                horizontal-alignment: center;
+            }
+        }
+        // Spoken, not seen. `visible: false` would silence it.
+        Text {
+            x: 0;
+            y: 0;
+            width: 1px;
+            height: 1px;
+            opacity: 0;
+            text: root.announce;
+            accessible-live-region: polite;
+        }
+    }
+}

@@ -32,6 +32,9 @@ And the same without RAR support:
 `--workspace` compiles `crates/unrar` even then. On a machine without a C++ compiler, put these in its place:
 `-p tinker-archive-core -p tinker-archive-cli -p tinker-archive-testkit`. ZIP and zstd still need a C compiler.
 
+`crates/gui` needs Rust 1.95 and, on Linux, `pkg-config` and `libfontconfig-dev`. It is not a default member, so a plain
+`cargo build` leaves it out.
+
 There is no CI, by choice. Do not add GitHub Actions. See "Validation" in `docs/PLAN.md`.
 
 ## Workflow

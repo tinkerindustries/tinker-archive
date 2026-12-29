@@ -1,0 +1,283 @@
+// Small controls shared by every screen. Each one is keyboard operable and named for screen readers.
+import { Theme } from "theme.slint";
+import { Words } from "words.slint";
+
+export enum ButtonKind { signal, on-mat, plain, quiet }
+
+export component Icon inherits Image {
+    in property <length> size: 16px;
+    width: root.size;
+    height: root.size;
+    accessible-role: none;
+}
+
+// Place as the last child. Fills its parent and draws the ring 3px outside it.
+export component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    in property <color> ring: Theme.ink;
+    if root.shown && Theme.keyboard: Rectangle {
+        x: -3px;
+        y: -3px;
+        width: root.width + 6px;
+        height: root.height + 6px;
+        border-radius: Theme.radius + 3px;
+        border-width: 2px;
+        border-color: root.ring;
+    }
+}
+
+export component PushButton inherits Rectangle {
+    in property <string> text;
+    in property <ButtonKind> kind: ButtonKind.plain;
+    in property <bool> enabled: true;
+    // The first control of a sheet takes focus as the sheet opens.
+    in property <bool> autofocus;
+    in property <string> label: root.text;
+    callback clicked();
+    callback focused();
+    public function take-focus() { fs.focus(); }
+    init => { if root.autofocus { fs.focus(); } }
+
+    property <bool> ring: false;
+    property <bool> on-dark: root.kind == ButtonKind.on-mat || root.kind == ButtonKind.signal;
+
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+
+    // Never narrower than the text.
+    in property <length> least-width: 76px;
+    height: Theme.control-height;
+    min-width: root.text == "" ? 0px : max(root.least-width, words.preferred-width);
+    horizontal-stretch: 0;
+    border-radius: Theme.radius;
+    opacity: root.enabled ? 1 : 0.5;
+    background: root.kind == ButtonKind.signal ? (touch.pressed ? Theme.signal-press : touch.has-hover ? Theme.signal-hover : Theme.signal)
+        : root.kind == ButtonKind.on-mat ? (touch.has-hover ? Theme.mat-raised.brighter(12%) : Theme.mat-raised)
+        : root.kind == ButtonKind.plain ? (touch.has-hover ? Theme.row-hover : Theme.surface)
+        : (touch.has-hover ? Theme.row-hover : transparent);
+    border-width: root.kind == ButtonKind.plain ? 1px : 0px;
+    border-color: Theme.control-border;
+    animate background { duration: Theme.quick; }
+
+    words := HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        Text {
+            accessible-role: none;
+            text: root.text;
+            font-size: Theme.body-size;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: root.kind == ButtonKind.signal ? Theme.on-signal
+                : root.kind == ButtonKind.on-mat ? Theme.on-mat
+                : root.kind == ButtonKind.quiet ? Theme.accent-ink : Theme.ink;
+        }
+    }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; root.focused(); }
+        focus-lost(reason) => { root.ring = false; }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+        touch := TouchArea { enabled: root.enabled; clicked => { Theme.keyboard = false; root.clicked(); } }
+    }
+    FocusRing { shown: root.ring; ring: root.on-dark ? Theme.on-mat : Theme.ink; }
+}
+
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <color> tint: Theme.ink-muted;
+    in property <color> hover-tint: Theme.row-hover;
+    in property <color> ring-color: Theme.ink;
+    in property <bool> enabled: true;
+    callback clicked();
+    callback focused();
+    property <bool> ring: false;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { if root.enabled { root.clicked(); } }
+    width: 32px;
+    height: 32px;
+    border-radius: Theme.radius;
+    background: touch.has-hover ? root.hover-tint : transparent;
+    Icon { source: root.icon; colorize: root.tint; size: 20px; }
+    fs := FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; root.focused(); }
+        focus-lost(reason) => { root.ring = false; }
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+        touch := TouchArea { enabled: root.enabled; clicked => { Theme.keyboard = false; root.clicked(); } }
+    }
+    FocusRing { shown: root.ring; ring: root.ring-color; }
+    Tooltip { text: @markdown("\{root.label}"); }
+}
+
+export component TickBox inherits Rectangle {
+    // 0 none, 1 some, 2 all
+    in property <int> state;
+    width: 16px;
+    height: 16px;
+    border-radius: 3px;
+    border-width: root.state == 0 ? 1.5px : 0px;
+    border-color: Theme.control-border;
+    background: root.state == 0 ? Theme.surface : Theme.accent-ink;
+    if root.state > 0: Icon {
+        size: 12px;
+        source: root.state == 2 ? @image-url("icons/check-bold.svg") : @image-url("icons/minus-bold.svg");
+        colorize: Theme.surface;
+    }
+}
+
+export component CheckRow inherits HorizontalLayout {
+    in property <string> text;
+    in-out property <bool> checked;
+    accessible-role: checkbox;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.checked = !root.checked; }
+    spacing: 9px;
+    fs := FocusScope {
+        width: 16px;
+        key-pressed(event) => {
+            if event.text == Key.Space { root.checked = !root.checked; return accept; }
+            return reject;
+        }
+        TickBox { state: root.checked ? 2 : 0; }
+        FocusRing { shown: fs.has-focus; }
+        TouchArea { clicked => { root.checked = !root.checked; } }
+    }
+    Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
+}
+
+export component RadioRow inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> checked;
+    in property <bool> autofocus;
+    callback chosen();
+    init => { if root.autofocus { fs.focus(); } }
+    accessible-role: radio-button;
+    accessible-label: root.text;
+    accessible-checkable: true;
+    accessible-checked: root.checked;
+    accessible-action-default => { root.chosen(); }
+    spacing: 9px;
+    fs := FocusScope {
+        width: 16px;
+        key-pressed(event) => {
+            if event.text == Key.Space { root.chosen(); return accept; }
+            return reject;
+        }
+        Rectangle {
+            width: 16px;
+            height: 16px;
+            border-radius: 8px;
+            border-width: root.checked ? 5px : 1.5px;
+            border-color: root.checked ? Theme.accent-ink : Theme.control-border;
+            background: Theme.surface;
+        }
+        FocusRing { shown: fs.has-focus; }
+        TouchArea { clicked => { root.chosen(); } }
+    }
+    Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <string> label;
+    in property <bool> secret: false;
+    in property <bool> invalid: false;
+    in property <bool> framed: true;
+    in property <bool> enabled: true;
+    out property <bool> has-focus: input.has-focus;
+    callback accepted();
+    callback edited(string);
+    // `↓`, for a field that has a list under it.
+    callback down();
+    callback focused();
+    public function take-focus() { input.focus(); }
+
+    height: Theme.control-height;
+    horizontal-stretch: 1;
+    border-radius: Theme.radius;
+    background: root.framed ? Theme.surface : transparent;
+    border-width: !root.framed ? 0px : input.has-focus ? 2px : 1px;
+    border-color: root.invalid ? Theme.danger-ink : input.has-focus ? Theme.accent-ink : Theme.control-border;
+
+    accessible-role: text-input;
+    accessible-label: root.label;
+    accessible-placeholder-text: root.placeholder;
+    accessible-value: root.secret ? "" : input.text;
+    accessible-action-set-value(v) => { input.text = v; root.edited(v); }
+
+    HorizontalLayout {
+        padding-left: root.framed ? 10px : 0px;
+        padding-right: root.secret ? 34px : 8px;
+        Rectangle {
+            clip: true;
+            if input.text == "": Text {
+                accessible-role: none;
+                x: 0;
+                text: root.placeholder;
+                font-size: Theme.body-size;
+                color: Theme.ink-muted;
+                vertical-alignment: center;
+            }
+            // Sees the keys the input would take for itself.
+            FocusScope {
+                focus-on-click: false;
+                focus-on-tab-navigation: false;
+                capture-key-pressed(e) => {
+                    if !root.framed && e.text == Key.DownArrow { root.down(); return accept; }
+                    if !root.framed && e.text == Key.Escape && input.text != "" {
+                        input.text = "";
+                        root.edited("");
+                        return accept;
+                    }
+                    return reject;
+                }
+                input := TextInput {
+                    accessible-role: none;
+                    width: 100%;
+                    height: 100%;
+                    enabled: root.enabled;
+                    font-size: Theme.body-size;
+                    color: Theme.ink;
+                    selection-background-color: Theme.accent-ink;
+                    selection-foreground-color: Theme.surface;
+                    vertical-alignment: center;
+                    input-type: root.secret && !reveal.on ? InputType.password : InputType.text;
+                    accepted => { root.accepted(); }
+                    edited => { root.edited(self.text); }
+                    changed has-focus => { if self.has-focus { root.focused(); } }
+                }
+            }
+        }
+    }
+    reveal := Rectangle {
+        property <bool> on: false;
+        x: parent.width - 33px;
+        width: 32px;
+        visible: root.secret;
+        IconButton {
+            // Not a tab stop where there is no password.
+            enabled: root.secret;
+            label: reveal.on ? Words.hide-password : Words.show-password;
+            icon: reveal.on ? @image-url("icons/eye-slash.svg") : @image-url("icons/eye.svg");
+            clicked => { reveal.on = !reveal.on; }
+        }
+    }
+}

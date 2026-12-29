@@ -477,6 +477,8 @@ leaves it with `Needs a password`, and `Enter` on that row asks again. If severa
 | [Selection](gui/png/04-selection-light.png) | `2 items selected, 663 MB.` `Clear` | `Extract 2 items` | | List |
 | [Search](gui/png/05-search-light.png) | Unchanged | Unchanged | | Flat results |
 | Archive with nothing in it | `ZIP, empty` | none | | `This archive is empty` |
+| Locked: the file names are locked and no password was given | `7z, locked` | `Enter password…` | | `The file names are locked. Enter the password to see them.` |
+| Listing stopped at a limit | `Stopped reading after 40,000 files. This unpacks to far more than expected.` | `Extract all` | | What was read |
 | [Extracting](gui/png/07-extracting-light.png) | Count and time left | `Cancel` | | List |
 | Cancelling, over 300ms | `Stopping…` | `Cancel`, disabled | | List |
 | [Finished](gui/png/08-finished-light.png) | `Extracted 1,284 files`, full ruler | `Show in Explorer` | | List |
@@ -491,7 +493,7 @@ leaves it with `Needs a password`, and `Enter` on that row asks again. If severa
 | [Unsafe entries](gui/png/18-unsafe-light.png) | `2 unsafe items won’t be extracted.` | `Extract 7 files` | | Marked rows that cannot be selected |
 | [Limit reached](gui/png/19-limit-light.png) | `Stopped after 3 files` | none | | Sheet |
 | [Not enough space](gui/png/20-disk-space-light.png), before starting | Unchanged | none | | Sheet |
-| [Disk full](gui/png/21-disk-full-light.png), during | `Stopped: Data (D:) is full.` | `Try again` | `Delete those files` | List |
+| [Disk full](gui/png/21-disk-full-light.png), during | `Stopped: Data (D:) is full. 412 of 1,284 files extracted.` | `Try again` | `Delete those files` | List |
 | Archive removed while open | `This archive has been moved or deleted` | `Open another…` | | List stays, dimmed |
 
 Rules that go with the table:
@@ -505,6 +507,8 @@ Rules that go with the table:
   `This would unpack to far more than expected`, and the buttons are `Cancel` and `Continue anyway`.
 - **Unsafe entries cannot be forced.** There is no override.
 - If only one file was asked for and it failed, the facts give its reason directly.
+- An archive found to be damaged only while it is extracted is partly failed too, and the facts say
+  `Extracted 812 files. The archive is damaged, so the rest couldn’t be read.`
 - **Problem list:** each file has one row. Over 1,000 problems, show 1,000 and `and 312 more`. The row menu has
   `Copy details`.
 - No size limit is set by default, so a large archive is never treated as an attack. The 1000:1 ratio catches those.
@@ -512,7 +516,11 @@ Rules that go with the table:
 ## 13. Wording
 
 Plain words and short sentences. Say what happened, then what to do. Never "error", "invalid", "failed to", "please" or
-"sorry". No exclamation marks. Every string is in `@tr()`. Numbers use the system's separators.
+"sorry". No exclamation marks. Numbers use the system's separators.
+
+Every string is in one module, `crates/gui/src/strings.rs`; the fixed words of the Slint files get them through the
+`Words` global. *Why not `@tr()`:* most sentences are built in Rust from numbers and names, and `@tr()` reaches only the
+Slint files. Translating the app means giving that module a second language.
 
 `{explorer}` is `Explorer` on Windows and `Finder` on macOS. On Linux, `Show in {explorer}` becomes `Show in folder`.
 
@@ -696,7 +704,9 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 - **Targets** are at least 24 x 24px. Rows are 30px, buttons 34px or more. Links on the mat have a taller hit area than
   their text.
 - **Known gaps in the first version:** no roles for heading, dialog or tree; no Windows high-contrast theme; the
-  background is still visible to a screen reader's browse mode while a sheet is open. Record these in the README.
+  background is still visible to a screen reader's browse mode while a sheet is open; a typed password is held in a
+  Slint string, which is freed but not wiped (the app empties the field as soon as the sheet closes, and its own copy is
+  wiped). Record these in the README.
 - **Checked so far:** the tree was read through Windows UI Automation and macOS NSAccessibility. No screen reader has
   been run.
 
