@@ -113,7 +113,7 @@ impl Options {
 /// of the work, so that the disk does not hide it.
 fn ops(dataset: &str, format: Format) -> &'static [Op] {
     match dataset {
-        "large" | "parts" => &[Op::Extract, Op::Test],
+        "large" | "parts" | "medium" => &[Op::Extract, Op::Test],
         "ppmd" => &[Op::Test],
         _ if format == Format::Rar => &[Op::Extract, Op::Test],
         _ => &[Op::Extract],

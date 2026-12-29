@@ -111,13 +111,14 @@ impl Archive {
     }
 }
 
-pub const DATASETS: [(&str, &str); 6] = [
+pub const DATASETS: [(&str, &str); 7] = [
     ("small", "many small text files"),
     ("large", "one large compressible file"),
     ("random", "one large incompressible file"),
     ("mixed", "a tree of text, records and random bytes"),
     ("parts", "40 text files of one size"),
     ("ppmd", "8 text files, for PPMd"),
+    ("medium", "text files of a few to tens of MB"),
 ];
 
 /// The archives made of a dataset. Quick mode has a few, so that it is quick.
@@ -130,6 +131,7 @@ fn formats(dataset: &str, mode: Mode) -> &'static [Format] {
             "random" => &[ZipStored],
             "mixed" => &[Tar, ZipDeflate, SevenZBlocks],
             "parts" => &[SevenZBlocks],
+            "medium" => &[ZipDeflate],
             _ => &[],
         };
     }
@@ -140,6 +142,7 @@ fn formats(dataset: &str, mode: Mode) -> &'static [Format] {
         "mixed" => &[Tar, TarGz, ZipDeflate, ZipStored, SevenZSolid, SevenZBlocks],
         "parts" => &[SevenZSolid, SevenZBlocks, SevenZBigDictionary],
         "ppmd" => &[SevenZPpmd],
+        "medium" => &[ZipDeflate],
         _ => &[],
     }
 }
@@ -319,6 +322,20 @@ fn dataset(name: &str, mode: Mode, seed: u64) -> Files {
             let pool = text(&mut random, pick(4, 32) * MIB);
             let size = pool.len() / 8;
             cut(&pool, &[size; 8], |i| format!("ppmd/part{i}.txt"))
+        }
+        // Too large to be decoded in a worker's own buffers, and many enough to
+        // be decoded side by side.
+        "medium" => {
+            let sizes: &[usize] = if quick {
+                &[8, 2, 16, 4, 12]
+            } else {
+                &[
+                    8, 24, 2, 48, 12, 5, 32, 10, 16, 3, 40, 8, 20, 4, 12, 24, 6, 16,
+                ]
+            };
+            let sizes: Vec<usize> = sizes.iter().map(|size| size * MIB).collect();
+            let pool = text(&mut random, sizes.iter().sum());
+            cut(&pool, &sizes, |i| format!("medium/f{i:02}.txt"))
         }
         _ => Vec::new(),
     }
