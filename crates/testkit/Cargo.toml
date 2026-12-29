@@ -13,6 +13,14 @@ flate2.workspace = true
 tempfile.workspace = true
 
 # Phase 2 (ZIP): add ZIP fixture dependencies directly below this line.
+aes = "0.9"
+bzip2 = "0.6"
+ctr = "0.10"
+hmac = "0.13"
+lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha1 = "0.11"
+zstd = { version = "0.13", default-features = false }
 
 # Phase 3 (7z): add 7z fixture dependencies directly below this line.
 

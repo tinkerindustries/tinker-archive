@@ -10,9 +10,11 @@ use std::sync::atomic::Ordering;
 use crate::archive::{Archive, Outcome, Selection, run};
 use crate::entry::Entry;
 use crate::error::{Error, Limit, Result, UnsafeReason};
-use crate::job::JobContext;
+use crate::job::{JobContext, Warning};
 use crate::safety;
-use crate::sink::{Limits, Plan, Report, Sink, SinkOptions, check_size, plan, same_name_key};
+use crate::sink::{
+    Limits, Plan, Report, Sink, SinkOptions, check_size, free_space, plan, same_name_key,
+};
 
 /// Where an archive is extracted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -98,6 +100,10 @@ fn volume_number(name: &[u8]) -> Option<usize> {
 ///
 /// Links are made and folder metadata applied at the end. Everything that
 /// happened is in the [`Outcome`].
+///
+/// An archive that [lists cheaply](Archive::lists_cheaply) is listed first: if
+/// what it declares is over a limit nothing is written, and if it declares more
+/// than the free space there is a [`Warning::LowSpace`].
 pub fn extract(
     archive: &mut dyn Archive,
     destination: &Destination,
@@ -105,14 +111,56 @@ pub fn extract(
     options: SinkOptions,
     job: &JobContext,
 ) -> Outcome {
+    let survey = if archive.lists_cheaply() && archive.path().is_some() {
+        match top_names(archive, selection, &options, job, Read::Whole) {
+            Ok(survey) => {
+                warn_low_space(destination, survey.bytes, job);
+                Some(survey)
+            }
+            Err(error) => return failed(error),
+        }
+    } else {
+        None
+    };
     match destination {
         Destination::Folder(folder) => into(archive, folder, selection, options, job),
         Destination::Named { base, folder } => {
             into_named(archive, base, folder, selection, options, job)
         }
-        Destination::Auto { base, folder } => {
-            automatic(archive, base, folder, selection, options, job)
-        }
+        Destination::Auto { base, folder } => match survey {
+            Some(survey) if survey.names.len() > 1 => {
+                into_named(archive, base, folder, selection, options, job)
+            }
+            Some(_) => into(archive, base, selection, options, job),
+            None => automatic(archive, base, folder, selection, options, job),
+        },
+    }
+}
+
+/// Compares what the archive says it needs with what is free where it goes.
+fn warn_low_space(destination: &Destination, needed: u64, job: &JobContext) {
+    let path = match destination {
+        Destination::Folder(folder) => folder.clone(),
+        Destination::Named { base, folder } => base.join(folder),
+        // A folder made in the base is on the same file system.
+        Destination::Auto { base, .. } => base.clone(),
+    };
+    // What does not exist yet will be made on its parent's file system.
+    let free = path
+        .ancestors()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
+        .find(|p| p.is_dir())
+        .and_then(free_space);
+    if let Some(free) = free
+        && needed > free
+    {
+        job.warn(Warning::LowSpace { needed, free });
     }
 }
 
@@ -243,8 +291,8 @@ fn automatic(
         return into_named(archive, base, folder, selection, options, job);
     }
     if !archive.lists_cheaply() {
-        let top = match top_names(archive, selection, &options, job, 1) {
-            Ok(names) => names.into_iter().next(),
+        let top = match top_names(archive, selection, &options, job, Read::Until(1)) {
+            Ok(survey) => survey.names.into_iter().next(),
             Err(error) => return failed(error),
         };
         let Some(top) = top else {
@@ -255,14 +303,33 @@ fn automatic(
             return placing_late(archive, base, folder, selection, options, job);
         }
     }
-    match top_names(archive, selection, &options, job, 2) {
-        Ok(names) if names.len() > 1 => into_named(archive, base, folder, selection, options, job),
+    match top_names(archive, selection, &options, job, Read::Until(2)) {
+        Ok(survey) if survey.names.len() > 1 => {
+            into_named(archive, base, folder, selection, options, job)
+        }
         Ok(_) => into(archive, base, selection, options, job),
         Err(error) => failed(error),
     }
 }
 
-/// The first `wanted` distinct top-level names that extraction would write.
+/// How far to read a listing.
+#[derive(Clone, Copy)]
+enum Read {
+    /// Until this many top-level names have turned up.
+    Until(usize),
+    /// All of it, to add up the sizes. Two names are kept.
+    Whole,
+}
+
+/// What a listing says extraction would write.
+struct Survey {
+    /// The first distinct top-level names.
+    names: Vec<OsString>,
+    /// The declared sizes of the entries read, together.
+    bytes: u64,
+}
+
+/// Reads what extraction would write from the listing.
 ///
 /// A listing that fails still gives what it saw: extraction will run into the
 /// same trouble and report it.
@@ -271,21 +338,26 @@ fn top_names(
     selection: &Selection,
     options: &SinkOptions,
     job: &JobContext,
-    wanted: usize,
-) -> Result<Vec<OsString>> {
+    read: Read,
+) -> Result<Survey> {
+    let wanted = match read {
+        Read::Until(wanted) => wanted,
+        Read::Whole => 2,
+    };
     let mut names: Vec<(Vec<u8>, OsString)> = Vec::new();
     let mut declared = Declared::new(&options.limits, archive, true);
     let mut exceeded = None;
     let progress = job.progress().clone();
     let listed = archive.list(job, &mut |entry| {
-        if !selection.contains(entry) {
+        if !selection.contains(entry) || options.leaves_out(entry) {
             return ControlFlow::Continue(());
         }
         if let Err(error) = declared.add(entry, progress.input_done.load(Ordering::Relaxed)) {
             exceeded = Some(error);
             return ControlFlow::Break(());
         }
-        if let Plan::Go(planned) = plan(entry, options.strip_components)
+        if names.len() < wanted
+            && let Plan::Go(planned) = plan(entry, options.strip_components)
             && let Some(name) = planned.components.first()
         {
             let key = same_name_key(name);
@@ -293,7 +365,7 @@ fn top_names(
                 names.push((key, name.clone()));
             }
         }
-        if names.len() < wanted {
+        if names.len() < wanted || matches!(read, Read::Whole) {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())
@@ -303,7 +375,10 @@ fn top_names(
         // Declared sizes or counts are over a limit: write nothing.
         (_, Some(error)) => Err(error),
         (Err(Error::Cancelled), None) => Err(Error::Cancelled),
-        _ => Ok(names.into_iter().map(|(_, name)| name).collect()),
+        _ => Ok(Survey {
+            names: names.into_iter().map(|(_, name)| name).collect(),
+            bytes: declared.total,
+        }),
     }
 }
 

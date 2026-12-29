@@ -15,13 +15,23 @@ unicode-normalization.workspace = true
 zeroize.workspace = true
 
 # Phase 2 (ZIP): add ZIP dependencies directly below this line.
+aes = "0.9"
+bzip2 = "0.6"
+ctr = "0.10"
+deflate64 = "0.1.12"
+hmac = "0.13"
+libdeflater = "1.25"
+lzma-rust2 = { version = "0.16", default-features = false, features = ["std", "optimization"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha1 = "0.11"
+zstd = { version = "0.13", default-features = false }
 
 # Phase 3 (7z): add 7z dependencies directly below this line.
 
 # Phase 4 (RAR): add RAR dependencies directly below this line.
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true

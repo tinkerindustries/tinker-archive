@@ -12,6 +12,54 @@ mod win {
     pub(super) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 }
 
+/// Bytes this user can still write on the file system that holds `directory`,
+/// if the system says.
+#[allow(unsafe_code)]
+pub(crate) fn free_space(directory: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let name: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: `name` ends in NUL and outlives the call, `free` is a valid
+        // place for the answer, and the other two may be null. The standard
+        // library has no way to ask.
+        let done = unsafe {
+            GetDiskFreeSpaceExW(
+                name.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (done != 0).then_some(free)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let name = std::ffi::CString::new(directory.as_os_str().as_bytes()).ok()?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+        // SAFETY: `name` ends in NUL and `stat` is valid to write one result
+        // to. The standard library has no way to ask.
+        if unsafe { libc::statvfs(name.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded, and zero is a value for every field.
+        let stat = unsafe { stat.assume_init() };
+        // The field types differ between systems.
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = directory;
+        None
+    }
+}
+
 /// Creates a new file for writing. Fails if anything, including a link, is
 /// already at `path`.
 pub(super) fn create_new_file(path: &Path, mode: Option<u32>) -> io::Result<File> {
