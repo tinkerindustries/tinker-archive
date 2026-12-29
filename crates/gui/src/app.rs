@@ -18,9 +18,11 @@ use tinker_archive_core::{JobPool, default_memory_budget};
 
 use crate::dragout::{self, DragOut};
 use crate::drop::DropEvent;
+use crate::integrate::Integration;
 use crate::settings::Settings;
 use crate::single::{Command, Primary, Request};
 use crate::state::WindowState;
+use crate::switcher::Switcher;
 use crate::text::Places;
 use crate::window::Window;
 use crate::work::{Opener, Waker};
@@ -214,6 +216,8 @@ pub(crate) struct Inner {
     last: Cell<u64>,
     /// The first error of making a window, for the program to report.
     failed: RefCell<Option<slint::PlatformError>>,
+    /// The file manager's switches, where Settings offers them.
+    pub switches: RefCell<Option<Switcher>>,
 }
 
 impl Inner {
@@ -582,9 +586,16 @@ impl App {
             serials: Cell::new(0),
             last: Cell::new(0),
             failed: RefCell::new(None),
+            switches: RefCell::new(None),
         });
         CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&inner));
         Self(inner)
+    }
+
+    /// Gives Settings its tick boxes for the file manager: see [`crate::integrate::system`]. Without this there are
+    /// none, as on macOS.
+    pub fn offer_switches(&self, entries: Arc<dyn Integration>) {
+        *self.0.switches.borrow_mut() = Some(Switcher::new(entries));
     }
 
     /// Keeps the pipe or socket for as long as there is something to do.
@@ -750,6 +761,9 @@ impl App {
         self.0.running.set(true);
         // What arrived before there was an event loop to tell.
         later(Duration::ZERO, |app| app.take_requests());
-        slint::run_event_loop_until_quit()
+        let ran = slint::run_event_loop_until_quit();
+        // A change to the file manager's entries that is under way is finished first.
+        self.0.switches.borrow_mut().take();
+        ran
     }
 }

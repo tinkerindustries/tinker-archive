@@ -52,6 +52,8 @@ pub enum Message {
         folder: PathBuf,
     },
     Discarded(Option<Discarded>),
+    /// How ticking or unticking a box of the file manager went.
+    Switched(std::io::Result<()>),
 }
 
 /// News about one archive.

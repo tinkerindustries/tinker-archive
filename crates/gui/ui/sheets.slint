@@ -284,6 +284,19 @@ export component SettingsSheet inherits Sheet {
     in property <string> fixed-folder;
     callback changed-settings();
     callback choose-folder();
+    // The file manager's part. The heading is empty where there is nothing to switch, as on macOS.
+    in property <string> shell-heading;
+    in property <bool> shell-offer;       // whether the first row is shown
+    in property <bool> shell-commands;    // whether the two menu rows are
+    in-out property <bool> shell-open;
+    in-out property <bool> shell-here;
+    in-out property <bool> shell-folder;
+    in property <bool> shell-defaults;    // Windows: the button beside the first row
+    in property <string> shell-note;      // where the commands are, or what went wrong
+    callback shell-changed();
+    callback open-default-apps();
+    // A note that comes or goes changes the height the sheet needs.
+    changed shell-note => { root.ask-again(); }
     label: Words.settings;
     SheetHeading { text: Words.settings; }
     VerticalLayout {
@@ -313,6 +326,22 @@ export component SettingsSheet inherits Sheet {
         Section { text: Words.when-finished; }
         RadioRow { text: Words.keep-open; checked: root.after == 0; chosen => { root.after = 0; root.changed-settings(); } }
         RadioRow { text: Words.show-and-close; checked: root.after == 1; chosen => { root.after = 1; root.changed-settings(); } }
+    }
+    if root.shell-heading != "": VerticalLayout {
+        spacing: 9px;
+        padding-top: 6px;
+        Section { text: root.shell-heading; }
+        if root.shell-offer: HorizontalLayout {
+            spacing: 10px;
+            CheckRow { horizontal-stretch: 1; text: Words.offer-opening; checked <=> root.shell-open; toggled => { root.shell-changed(); } }
+            if root.shell-defaults && root.shell-open: PushButton { height: 28px; text: Words.default-apps; clicked => { root.open-default-apps(); } }
+        }
+        if root.shell-commands: VerticalLayout {
+            spacing: 9px;
+            CheckRow { text: Words.here-in-menu; checked <=> root.shell-here; toggled => { root.shell-changed(); } }
+            CheckRow { text: Words.folder-in-menu; checked <=> root.shell-folder; toggled => { root.shell-changed(); } }
+        }
+        if root.shell-note != "": Text { text: root.shell-note; font-size: Theme.small-size; color: Theme.ink-muted; wrap: word-wrap; }
     }
     cancel: Words.close;
     cancelled => { root.dismissed(); }

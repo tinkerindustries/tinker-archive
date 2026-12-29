@@ -17,7 +17,9 @@ pub mod ui {
 
 pub mod app;
 pub mod backend;
+pub mod integrate;
 pub mod label;
+pub mod launch;
 pub mod licences;
 #[cfg(target_os = "macos")]
 mod macos;
@@ -35,6 +37,7 @@ pub mod dragout;
 mod drop;
 mod errors;
 mod estimate;
+mod switcher;
 mod window;
 mod work;
 

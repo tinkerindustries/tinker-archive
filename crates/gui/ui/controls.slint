@@ -143,21 +143,27 @@ export component TickBox inherits Rectangle {
 export component CheckRow inherits HorizontalLayout {
     in property <string> text;
     in-out property <bool> checked;
+    // The person ticked or unticked it. A change made by the program does not call this.
+    callback toggled();
+    function toggle() {
+        root.checked = !root.checked;
+        root.toggled();
+    }
     accessible-role: checkbox;
     accessible-label: root.text;
     accessible-checkable: true;
     accessible-checked: root.checked;
-    accessible-action-default => { root.checked = !root.checked; }
+    accessible-action-default => { root.toggle(); }
     spacing: 9px;
     fs := FocusScope {
         width: 16px;
         key-pressed(event) => {
-            if event.text == Key.Space { root.checked = !root.checked; return accept; }
+            if event.text == Key.Space { root.toggle(); return accept; }
             return reject;
         }
         TickBox { state: root.checked ? 2 : 0; }
         FocusRing { shown: fs.has-focus; }
-        TouchArea { clicked => { root.checked = !root.checked; } }
+        TouchArea { clicked => { root.toggle(); } }
     }
     Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
 }
