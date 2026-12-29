@@ -168,6 +168,10 @@ fn work_folder(folder: &Path) -> Result<PathBuf, String> {
             let _ = Command::new("attrib").arg("+I").arg(marked).status();
         }
     }
+    // GNOME's indexer reads what is in the home folder unless it finds this.
+    if cfg!(target_os = "linux") {
+        fs::write(folder.join(".nomedia"), "").map_err(fail)?;
+    }
     Ok(folder)
 }
 
