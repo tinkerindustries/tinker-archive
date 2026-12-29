@@ -113,6 +113,8 @@ Usage errors (exit 2, nothing done), besides unknown options and bad values:
 - `--overwrite ask` when not interactive, or with `--json` or `--no-input`.
 - `-` (stdin) together with another archive, with `--password-stdin`, or when stdin is a terminal.
 - `--password-stdin` when stdin is a terminal.
+- `-` (stdin) with `--folder auto` or `--folder always`, because there is no name for the folder:
+  `hint: choose the folder with -o DIR`.
 
 **Interactive** means stdin and stderr are both terminals, and neither `--json` nor `--no-input` was given. Only then
 does tka ask questions. If the terminal cannot be opened for a password, as in some Git Bash windows, treat the run as
@@ -236,7 +238,7 @@ The base is `-o DIR`, or the current folder. It is never the archive's own folde
 - One name: extract it straight into the base. `project-1.0/` appears as `project-1.0/`, not `project-1.0/project-1.0/`.
 - More than one: create a folder named after the archive in the base, and extract into that.
 
-- **`--folder never`** (the default with `-o`, and for stdin): extract straight into the base.
+- **`--folder never`** (the default with `-o`, and the only choice for stdin): extract straight into the base.
 - **`--folder always`**: always use the folder named after the archive.
 
 | Command | Result for an archive with several top-level items |
@@ -272,15 +274,33 @@ make an unsafe name acceptable.
 ### Archives that can only be read forwards
 
 For tar, tar.gz and gzip the top-level names are not known until the end. The final layout must still be exactly what
-the rule says. Decoding the archive twice every time is not acceptable. The intended method, for the engine to refine:
+the rule says. Decoding the archive twice every time is not acceptable. The intended method, for the engine to refine, is below.
 
-1. Take the first top-level name `T`. If `T` does not exist in the base, write to `base/T` directly. Everything in it is
-   then ours.
-2. If a second top-level name appears, finish the writes in flight, create the archive-named folder, move `T` into it,
-   and carry on there. This usually happens early, because a `LICENSE` next to a `README.md` shows up in the first few
-   entries. The engine may also look ahead within its buffer budget.
-3. If `T` already exists, read the archive once without writing to learn the names, then extract. Never move a file that
-   tka did not create in this run.
+This applies to `--folder auto` only; otherwise the place is known from the start. `NAME` is the archive-named folder,
+chosen by the rules above before anything is written. `T` is the first top-level name. Names are compared the way the
+base's file system compares them, so on Windows and macOS `Photos` and `photos` are equal.
+
+1. **Neither `base/T` nor `base/NAME` exists:** write to `base/T` directly. Everything in it is then ours. If no second
+   top-level name appears, that is the result.
+2. **Either of them exists:** read the archive once without writing to learn the layout, then extract to the final
+   place. The overwrite policy then applies to the real paths, and nothing is moved. Plain gzip has one item, so it
+   never needs this extra read.
+3. **A second top-level name appears after step 1:** finish the writes in flight and close the files, then:
+   - if `T` and `NAME` differ, create `NAME` and move `T` into it;
+   - if they are equal, move `base/T` to an unused temporary name in the base, create `NAME`, and move the temporary
+     item to `NAME/T`. So `photos.tar` with `photos/` and `LICENSE` ends as `photos/photos/` and `photos/LICENSE`.
+
+   Then carry on in `NAME`. Creating `NAME` must fail if it has appeared in the meantime; treat that as a failed move.
+   The second name usually comes early, because a `LICENSE` next to a `README.md` shows up in the first few entries. The
+   engine may also look ahead within its buffer budget to avoid the move.
+4. **A move fails,** as it can on Windows while a virus scanner has a file open: retry for up to 2 seconds, with short
+   pauses. If it still fails, delete what was written for this archive and start it again, now extracting straight into
+   `NAME`. The layout is still right and only time is lost. Counts, limits and progress start again too, and a password
+   that worked is not asked for again. If something cannot be deleted either, stop this archive with an `io` error that
+   names what is left behind, `{path}: cannot remove ({system message})`, exit 3. Later archives still run.
+
+Ctrl+C ends the retries at once. An item that has its temporary name is first moved back if possible. Never move or
+delete anything that tka did not create for this archive.
 
 ## 5. Files that already exist
 
@@ -736,7 +756,7 @@ it ends the archive or only the entry. If both, the exit code is given for each.
 | `exists` | entry | 1 | `already exists`; `a folder with that name already exists`; `a file is in the way` | `choose with --overwrite replace, skip or rename`; for the other two `move it away, or choose another folder with -o` |
 | `no_match` | run, archive | 1 | `no entry matches {pattern}`; `nothing is left after removing {n} leading folders` | `run: tka l {archive}`, see [Selecting entries](#selecting-entries); `use a smaller --strip-components` |
 | `no_space` | archive | 3 | `the disk is full` | `free some space, or choose another disk with -o` |
-| `io` | entry, archive | 1, 3 | `{path}: cannot {read, write, create} ({system message})` | `check that you have access`, `choose another folder with -o`, or none |
+| `io` | entry, archive | 1, 3 | `{path}: cannot {read, write, create, remove} ({system message})` | `check that you have access`, `choose another folder with -o`, or none |
 
 Reasons for unsafe names: `it points outside the folder`, `it is an absolute path`, `it names a drive or device`,
 `it contains a colon`, `it is a name Windows reserves`, `it ends in a dot or space`,
@@ -1188,6 +1208,10 @@ interactive code through its interface and check by hand. P is the phase.
 | 68 | 4 | a RAR named `.zip` | extracted; note with `-v` |
 | 69 | 1 | archive that contains a file with the archive's own name, `-y -o .` | archive intact, `exists`, 1 |
 | 70 | 2 | unit: declared size above the free space | `low_space` warning, extraction continues |
+| 71 | 1 | `photos.tar` with `photos/a.jpg`, then `LICENSE`; again with `Photos/` on Windows and macOS | `photos/photos/a.jpg` (or `photos/Photos/a.jpg`) and `photos/LICENSE`; no temporary item left; 0 |
+| 72 | 1 | `many.tar` with `src/a.txt`, then `LICENSE`; `many/src/a.txt` exists, `src` does not | user's file unchanged, `exists` for `many/src/a.txt`, `many/LICENSE` extracted, no `src` in the current folder; 1. With `-y`: replaced, 0 |
+| 73 | 1 | Windows: as 2, with a file in the first item held open without delete sharing, released after 0.5 s; then never released | the layout of 2, 0; then an `io` error that names that file, 3 |
+| 74 | 1 | unit: every move fails, deleting works | archive read again, the layout of 2, counts not doubled, 0 |
 
 ## 18. Rejected
 
