@@ -95,11 +95,17 @@ Run by hand on Windows with MSVC's AddressSanitizer over the shim and all of UnR
 
 - 600 further cases on each of 53 samples, about 32,000, 28 minutes: no report. This was before the gate and the
   old-header changes.
-- On the final code, the whole of `tests/rar.rs` with 200 cases on each of 56 samples, about 11,000: all pass, no
+- After those changes, the whole of `tests/rar.rs` with 200 cases on each of 56 samples, about 11,000: all pass, no
   report.
 
-It has not been run under a sanitiser on Linux or macOS, and UndefinedBehaviorSanitizer has not been run at all. To
-run it on Windows (Git Bash), with the Visual Studio 2022 tools:
+Run by hand on Linux at commit `00f5bcc`, with AddressSanitizer, its leak checker and UndefinedBehaviorSanitizer, using
+g++ 15.2.0 on Ubuntu 26.04.1 and an i7-13700H:
+
+- 200 cases per sample, 393 s: no report from AddressSanitizer or the leak checker.
+- UndefinedBehaviorSanitizer reported 13 places, all in `vendor/unrar` (below).
+
+It has not been run under a sanitiser on macOS, nor on Linux since that commit. To run it on Windows (Git Bash), with
+the Visual Studio 2022 tools:
 
     TKA_UNRAR_SANITIZE=address RUSTFLAGS="-Clink-arg=-INFERASANLIBS" \
       cargo test -p tinker-archive-core --test rar --target x86_64-pc-windows-msvc --no-run
@@ -107,12 +113,48 @@ run it on Windows (Git Bash), with the Visual Studio 2022 tools:
     # (another version's copy does not work), next to the test program, then:
     TKA_FUZZ_CASES=600 TKA_FUZZ_FIRST=30 path/to/rar-*.exe damaged_archives --nocapture
 
-On Linux the equivalent should be the following, untried:
+On Linux, where the runtimes have to be named because `rustc` passes `-nodefaultlibs`:
 
-    TKA_UNRAR_SANITIZE=address,undefined RUSTFLAGS="-Clink-arg=-fsanitize=address,undefined" \
-      TKA_FUZZ_CASES=600 cargo test -p tinker-archive-core --test rar --target x86_64-unknown-linux-gnu
+    TKA_UNRAR_SANITIZE=address,undefined \
+      RUSTFLAGS="-Clink-arg=-fsanitize=address,undefined -Clink-arg=-lasan -Clink-arg=-lubsan" \
+      ASAN_OPTIONS=verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1 TKA_FUZZ_CASES=200 \
+      cargo test -p tinker-archive-core --test rar --locked --target x86_64-unknown-linux-gnu
+
+Under `cargo test` the reports came without stacks. Running the built test program directly, with the same variables,
+gave them.
 
 `TKA_FUZZ_TRACE=1` prints each case before it runs, so that a crash names its input.
+
+### What UndefinedBehaviorSanitizer reports
+
+All 13 places are in UnRAR, whose files stay unchanged.
+
+**A header type outside its enum** (`archive.hpp:87`, `arcread.cpp:53`, `128`, `706`, `743`), from damaged headers.
+`arcread.cpp:700` reads the type in a RAR 5 header as a 64-bit number, casts it to `HEADER_TYPE` and then limits it with
+`Min(..., HEAD_UNKNOWN)`. The cast comes first and the comparison is made as `int`, so a value with bit 31 set counts as
+negative and passes the limit (tried with MSVC; gcc and clang promote the same way). It then equals none of the known
+types, and the block is treated as unknown. C++ does not define the cast of such a value. gcc and clang take it that an
+enum holds only its range when given `-fstrict-enums`, which is not passed.
+
+**Misaligned access** (`rawint.hpp:22`, `33`, `55`, `73`, `88`; `suballoc.cpp:25`, `33`; `unpack50mt.cpp:521`). This is
+deliberate. `os.hpp` defines `ALLOW_MISALIGNED`, which it says "increases speed in some operations", for x86, x86-64
+and AArch64.
+
+- In `rawint.hpp` and `unpack50mt.cpp`, the macro selects reading and writing whole words through a cast pointer. The
+  other branch of each, taken without it, goes byte by byte.
+- The lines in `suballoc.cpp` are not behind the macro themselves. It packs the PPMd structures (`#pragma pack(1)`),
+  which leaves units of 20 bytes, so that a pointer of a free list may be aligned to 4 bytes only.
+
+**arm64, the Mac included, takes the same paths.** `__aarch64__` alone turns the macro on: the `!defined(BIG_ENDIAN)`
+before it binds only to the Windows test. x86-64 and AArch64 both allow unaligned access to ordinary memory, which is why
+this works. The language still leaves it undefined, so a compiler may assume alignment. This is from reading the source;
+nothing has been built on a Mac.
+
+The same casts also break C++'s strict aliasing rule, which the sanitiser does not check and which gcc and clang rely on
+when optimising. UnRAR's own makefile builds with `-O2` and no flag against that.
+
+No compiler flag makes either kind of report well defined. The source defines the macro itself, so `build.rs` cannot
+switch it off, and `-fno-strict-enums` is already the default.
 
 ## 4. Several jobs at once
 
@@ -170,7 +212,7 @@ sandbox. Not in this phase. Until then, keeping UnRAR current matters most.
 The samples are in `crates/core/tests/data/rar`, with sources and licences in its README. All were made by other
 projects with WinRAR or RAR; official UnRAR cannot create archives. `expected.txt` records the names, kinds, sizes,
 times, modes, checksums and SHA-256 of everything in each, and `every_sample_gives_what_is_recorded` compares.
-`seven_zip_decodes_the_same_bytes` compares the data with 7-Zip's own RAR decoder where `7z.exe` is present.
+`seven_zip_decodes_the_same_bytes` compares the data with 7-Zip's own RAR decoder where 7-Zip is installed.
 
 The record was made with the same decoder that is being tested, so it catches change, not an error UnRAR already had.
 7-Zip is the independent check.
@@ -192,8 +234,13 @@ cut-off and oversized-dictionary variants by changing bytes.
 - Volume sets longer than four parts, and recovery volumes (which are not used).
 - Real self-extracting files from WinRAR's modules, except as differences below.
 - NTFS alternate streams and access lists (skipped).
-- Symbolic links being made on disk: the Windows machine used could not create them.
-- macOS and Linux: nothing here has been built or run on them.
+- Symbolic links being made on Windows: the machine used could not create them.
+- macOS: nothing here has been built or run on it.
+- Linux since commit `00f5bcc`.
+
+**Linux** has built and run it at `00f5bcc`: no compiler warnings; the same output under the `C.UTF-8` and `C` locales
+for all 63 archives tried; every multi-part set opens from any part; and 7zz 24.09 decodes the same bytes. One test
+failed there. Its two causes are fixed since, and the fixes have not been run there.
 
 A wider comparison was made by hand with 208 archives from the same three projects, which are not committed: 155 opened
 by both `tka t` and 7-Zip 19.00, 41 by neither, 10 only by `tka`, 2 only by 7-Zip (below).
