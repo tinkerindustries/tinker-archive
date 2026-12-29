@@ -1,0 +1,328 @@
+//! Walks the members of a tar stream.
+
+use std::io::{self, BufRead, BufReader, Read};
+use std::path::PathBuf;
+
+use super::header::{BLOCK, EXTENSION_EXTENDED, Header, Pax};
+use crate::entry::{Entry, EntryKind, EntryPath};
+use crate::error::{Error, Limit, Result};
+use crate::formats::gzip::GzipStream;
+use crate::input::InputReader;
+
+/// Largest long name, or set of pax records, accepted.
+const MAX_METADATA: u64 = 1024 * 1024;
+
+/// How much is read past the end of a tar to check the compressed stream.
+/// Tars are padded to a block or record, far less than this.
+const MAX_AFTER_END: u64 = 1_000_000_000;
+
+/// Where the bytes of a tar come from.
+pub(super) enum Input {
+    /// A file, which can seek past what is not wanted.
+    File(BufReader<InputReader>),
+    Stream(BufReader<InputReader>),
+    Gzip(Box<GzipStream<BufReader<InputReader>>>),
+}
+
+impl Input {
+    fn skip(&mut self, bytes: u64) -> io::Result<()> {
+        match self {
+            Self::File(input) => seek_forward(input, bytes),
+            Self::Stream(input) => read_past(input, bytes),
+            Self::Gzip(input) => read_past(input, bytes),
+        }
+    }
+
+    /// Reads what follows the end of the tar, so that a compressed stream is
+    /// checked all the way to its end. Says whether there was data that does
+    /// not belong.
+    fn verify_end(&mut self) -> io::Result<bool> {
+        let Self::Gzip(input) = self else {
+            return Ok(false);
+        };
+        let after = io::copy(&mut input.take(MAX_AFTER_END), &mut io::sink())?;
+        Ok(input.trailing_data() || after == MAX_AFTER_END)
+    }
+}
+
+impl Read for Input {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        match self {
+            Self::File(input) | Self::Stream(input) => input.read(buffer),
+            Self::Gzip(input) => input.read(buffer),
+        }
+    }
+}
+
+fn seek_forward(input: &mut BufReader<InputReader>, bytes: u64) -> io::Result<()> {
+    let buffered = input.buffer().len() as u64;
+    if bytes <= buffered {
+        input.consume(bytes as usize);
+        return Ok(());
+    }
+    // Read the last byte, so that skipping past the end is noticed.
+    let offset = i64::try_from(bytes - 1).map_err(|_| truncated())?;
+    input.seek_relative(offset)?;
+    input.read_exact(&mut [0])
+}
+
+fn read_past(input: &mut impl Read, bytes: u64) -> io::Result<()> {
+    let skipped = io::copy(&mut input.take(bytes), &mut io::sink())?;
+    if skipped == bytes {
+        Ok(())
+    } else {
+        Err(truncated().into())
+    }
+}
+
+fn truncated() -> Error {
+    Error::Truncated
+}
+
+pub(super) struct TarReader {
+    input: Input,
+    /// What to call the input in an error.
+    name: PathBuf,
+    /// Data of the current member not yet read.
+    remaining: u64,
+    /// Padding after it.
+    padding: u64,
+    index: u64,
+    /// From global extended headers; applies to every later member.
+    global: Pax,
+    ended: bool,
+}
+
+impl TarReader {
+    pub(super) fn new(input: Input, name: PathBuf) -> Self {
+        Self {
+            input,
+            name,
+            remaining: 0,
+            padding: 0,
+            index: 0,
+            global: Pax::default(),
+            ended: false,
+        }
+    }
+
+    /// The data of the entry just returned. Reading past a truncated archive is
+    /// an error, not an early end.
+    pub(super) fn data(&mut self) -> Data<'_> {
+        Data(self)
+    }
+
+    /// The error that reading [`data`](Self::data) ran into.
+    pub(super) fn read_error(&self, error: io::Error) -> Error {
+        Error::from_read(error, &self.name)
+    }
+
+    /// Checks what follows the last entry. Says whether there was data that
+    /// does not belong.
+    pub(super) fn verify_end(&mut self) -> Result<bool> {
+        self.input.verify_end().map_err(|e| self.read_error(e))
+    }
+
+    /// The next block, or `None` if the stream ends cleanly before it.
+    fn block(&mut self) -> Result<Option<[u8; BLOCK]>> {
+        let mut block = [0; BLOCK];
+        let mut filled = 0;
+        while filled < BLOCK {
+            match self.input.read(&mut block[filled..]) {
+                Ok(0) if filled == 0 => return Ok(None),
+                Ok(0) => return Err(truncated()),
+                Ok(read) => filled += read,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) => return Err(self.read_error(e)),
+            }
+        }
+        Ok(Some(block))
+    }
+
+    fn set_data(&mut self, size: u64) {
+        self.remaining = size;
+        self.padding = (BLOCK as u64 - size % BLOCK as u64) % BLOCK as u64;
+    }
+
+    fn skip_data(&mut self) -> Result<()> {
+        let bytes = self
+            .remaining
+            .checked_add(self.padding)
+            .ok_or_else(truncated)?;
+        self.remaining = 0;
+        self.padding = 0;
+        if bytes > 0 {
+            self.input.skip(bytes).map_err(|e| self.read_error(e))?;
+        }
+        Ok(())
+    }
+
+    /// Reads the data of a long name or extended header.
+    fn metadata(&mut self, size: u64) -> Result<Vec<u8>> {
+        if size > MAX_METADATA {
+            return Err(Error::LimitExceeded(Limit::Metadata { max: MAX_METADATA }));
+        }
+        self.set_data(size);
+        let mut data = Vec::new();
+        self.data()
+            .read_to_end(&mut data)
+            .map_err(|e| self.read_error(e))?;
+        self.skip_data()?;
+        Ok(data)
+    }
+
+    pub(super) fn next_entry(&mut self) -> Result<Option<Entry>> {
+        if self.ended {
+            return Ok(None);
+        }
+        self.skip_data()?;
+        // What the headers before the real one say about it.
+        let mut local = self.global.clone();
+        let mut long_name = None;
+        let mut long_link = None;
+        let mut described = false;
+        let (block, size) = loop {
+            let Some(block) = self.block()? else {
+                if described {
+                    return Err(truncated());
+                }
+                self.ended = true;
+                return Ok(None);
+            };
+            // The end marker is two zero blocks; like GNU tar, stop at one.
+            if block.iter().all(|&b| b == 0) {
+                self.ended = true;
+                return Ok(None);
+            }
+            let header = Header(&block);
+            if !header.checksum_matches() {
+                return Err(Error::corrupt("a tar header has a bad checksum"));
+            }
+            let size = header
+                .size()
+                .ok_or_else(|| Error::corrupt("a tar header has a bad size"))?;
+            let bad_pax = || Error::corrupt("a pax header is malformed");
+            match header.type_flag() {
+                b'x' | b'X' => {
+                    let data = self.metadata(size)?;
+                    local.read(&data).ok_or_else(bad_pax)?;
+                }
+                b'g' => {
+                    let data = self.metadata(size)?;
+                    self.global.read(&data).ok_or_else(bad_pax)?;
+                    local.read(&data).ok_or_else(bad_pax)?;
+                    continue;
+                }
+                b'L' => long_name = Some(until_nul(self.metadata(size)?)),
+                b'K' => long_link = Some(until_nul(self.metadata(size)?)),
+                // A volume label.
+                b'V' => {
+                    self.set_data(size);
+                    self.skip_data()?;
+                    continue;
+                }
+                _ => break (block, size),
+            }
+            described = true;
+        };
+
+        let header = Header(&block);
+        let flag = header.type_flag();
+        if flag == b'S' && header.sparse_extends() {
+            // The rest of the sparse map comes before the data.
+            loop {
+                let Some(extension) = self.block()? else {
+                    return Err(truncated());
+                };
+                if extension[EXTENSION_EXTENDED] == 0 {
+                    break;
+                }
+            }
+        }
+
+        let name = local
+            .sparse_name
+            .or(local.path)
+            .or(long_name)
+            .unwrap_or_else(|| header.name());
+        let link = local
+            .link_path
+            .or(long_link)
+            .unwrap_or_else(|| header.link_name().to_vec());
+        let mut size = local.size.unwrap_or(size);
+        let kind = match flag {
+            _ if local.sparse => EntryKind::Other("sparse files"),
+            b'S' => EntryKind::Other("sparse files"),
+            b'1' => {
+                // Only pax may store data with a hard link; the size in a plain
+                // header is that of the target.
+                size = local.size.unwrap_or(0);
+                EntryKind::Hardlink(EntryPath::from_bytes(link))
+            }
+            b'2' => {
+                size = 0;
+                EntryKind::Symlink(EntryPath::from_bytes(link))
+            }
+            b'3' => {
+                size = 0;
+                EntryKind::Other("character devices")
+            }
+            b'4' => {
+                size = 0;
+                EntryKind::Other("block devices")
+            }
+            b'5' => {
+                size = 0;
+                EntryKind::Directory
+            }
+            b'6' => {
+                size = 0;
+                EntryKind::Other("named pipes")
+            }
+            // A directory with its listing, from incremental dumps.
+            b'D' => EntryKind::Directory,
+            b'M' => EntryKind::Other("multi-volume members"),
+            // Old archives mark directories only with a trailing slash.
+            b'0' | 0 if name.ends_with(b"/") => EntryKind::Directory,
+            // POSIX: treat unknown types as regular files.
+            _ => EntryKind::File,
+        };
+        self.set_data(size);
+
+        let is_file = kind == EntryKind::File;
+        let mut entry = Entry::new(self.index, EntryPath::from_bytes(name), kind);
+        self.index += 1;
+        entry.size = is_file.then_some(size);
+        entry.modified = local.modified.or_else(|| header.modified());
+        entry.unix_mode = header.mode();
+        Ok(Some(entry))
+    }
+}
+
+fn until_nul(mut data: Vec<u8>) -> Vec<u8> {
+    if let Some(end) = data.iter().position(|&b| b == 0) {
+        data.truncate(end);
+    }
+    data
+}
+
+/// Reads exactly the current member's data.
+pub(super) struct Data<'a>(&'a mut TarReader);
+
+impl Read for Data<'_> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let reader = &mut *self.0;
+        let wanted = buffer
+            .len()
+            .min(usize::try_from(reader.remaining).unwrap_or(usize::MAX));
+        if wanted == 0 {
+            return Ok(0);
+        }
+        let read = reader.input.read(&mut buffer[..wanted])?;
+        if read == 0 {
+            return Err(truncated().into());
+        }
+        reader.remaining -= read as u64;
+        Ok(read)
+    }
+}
