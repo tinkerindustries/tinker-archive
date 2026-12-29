@@ -69,10 +69,10 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | # | Phase | Depends on | Status |
 |---|---|---|---|
 | 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | done |
-| 2 | ZIP | 1 | in review |
-| 3 | 7z | 1 | in review |
-| 4 | RAR | 1 | in review |
-| 5a | Engine support for the app | 1 | in review |
+| 2 | ZIP | 1 | done (#8) |
+| 3 | 7z | 1 | done (#7) |
+| 4 | RAR | 1 | done (#12) |
+| 5a | Engine support for the app | 1 | done (#11) |
 | 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) done, its hand tests remain |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | todo |
 | 7 | Packaging and shell integration | 5, 6 | todo |

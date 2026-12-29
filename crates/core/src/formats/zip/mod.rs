@@ -460,6 +460,13 @@ const DIRECTORY: u32 = 0o040_000;
 const LINK: u32 = 0o120_000;
 const SPECIAL: [u32; 4] = [0o010_000, 0o020_000, 0o060_000, 0o140_000];
 
+/// Whether there is something to extract. A device, pipe or socket has no data
+/// of its own, so an entry marked as one that has some is a file: `zip -` and
+/// `7zz a -si` record the mode of the pipe they read.
+fn has_data(member: &Member) -> bool {
+    member.uncompressed > 0 || member.unknown || member.wraps
+}
+
 /// Whether the entry is part of the `__MACOSX` folder that Finder adds at the
 /// top of the archives it makes.
 fn in_macosx(entry: &Entry) -> bool {
@@ -582,7 +589,7 @@ impl ZipArchive {
             EntryKind::Directory
         } else if mode & TYPE == LINK {
             EntryKind::Symlink(EntryPath::from(UNREAD_TARGET))
-        } else if SPECIAL.contains(&(mode & TYPE)) {
+        } else if SPECIAL.contains(&(mode & TYPE)) && !has_data(member) {
             EntryKind::Other("device files, pipes and sockets")
         } else {
             EntryKind::File

@@ -7,7 +7,9 @@ pub mod formats;
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
 
 pub use tinker_archive_core as engine;
 pub use tinker_archive_testkit::tar::{self, Member, Tar};
@@ -100,6 +102,53 @@ impl Fixture {
 
     pub fn read(&self, name: &str) -> String {
         fs::read_to_string(self.out().join(name)).unwrap()
+    }
+}
+
+/// Runs `command` with `input` arriving on its stdin through a pipe.
+pub fn pipe_into(command: &mut Command, input: &[u8]) {
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input).unwrap();
+    assert!(child.wait().unwrap().success(), "{command:?}");
+}
+
+/// Makes `folder` tell upper from lower case, where one folder can be made to.
+/// Elsewhere it stays as its disk is.
+pub fn tell_case_apart(folder: &Path) -> bool {
+    fs::create_dir_all(folder).unwrap();
+    cfg!(windows)
+        && Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(folder)
+            .arg("enable")
+            .output()
+            .is_ok_and(|output| output.status.success())
+}
+
+/// Whether the disk takes two cases of a name in `folder` for one, going by
+/// what it does rather than by the platform. The folder is left as it was.
+pub fn ignores_case(folder: &Path) -> bool {
+    fs::create_dir_all(folder).unwrap();
+    let probe = folder.join("case-probe");
+    fs::write(&probe, "").unwrap();
+    let ignores = folder.join("CASE-PROBE").exists();
+    fs::remove_file(probe).unwrap();
+    ignores
+}
+
+/// Runs `check` with `out/` as the disk has it, and again with `out/` telling
+/// case apart, where that can be arranged. It is told whether case is ignored.
+pub fn on_each_disk(check: impl Fn(&Fixture, bool)) {
+    let fixture = Fixture::new();
+    let folds = ignores_case(&fixture.out());
+    check(&fixture, folds);
+    let fixture = Fixture::new();
+    if tell_case_apart(&fixture.out()) {
+        check(&fixture, false);
     }
 }
 

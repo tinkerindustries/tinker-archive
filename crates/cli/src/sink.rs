@@ -6,8 +6,8 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 
 use tinker_archive_core::{
-    self as engine, Archive, Destination, EntryEvent, EntryStatus, Error, ErrorKind, Observer,
-    Outcome, Report, Sink, SinkOptions,
+    self as engine, Archive, Destination, EntryEvent, EntryStatus, Error, ErrorKind, Merged,
+    Observer, Outcome, Report, Sink, SinkOptions,
 };
 
 use crate::args::Folder;
@@ -94,6 +94,23 @@ impl Observer for Events {
 
     fn wants_all(&self) -> bool {
         self.verbose
+    }
+
+    fn merged(&self, merged: &Merged<'_>) {
+        let shown = self.seen.shown(merged.index, merged.path);
+        let path = json_path(merged.path);
+        let about = About {
+            index: Some(merged.index),
+            shown: &shown,
+            path: &path,
+        };
+        let earlier = merged.earlier.map(|earlier| {
+            let names: Vec<_> = earlier.iter().map(|name| name.to_string_lossy()).collect();
+            names.join("/")
+        });
+        let earlier = earlier.as_deref().unwrap_or("an entry spelled differently");
+        let message = format!("replaced {earlier}: this disk takes the two names for one");
+        self.log.entry_warning("merged_names", &message, &about);
     }
 
     fn restarted(&self) {

@@ -835,6 +835,71 @@ fn special_files_and_unreadable_links_fail_alone() {
     assert_eq!(fixture.names(), ["fine"]);
 }
 
+/// What `zip -` writes is marked with the mode of the pipe it read. A device or
+/// socket mark on an entry with data means no more than that.
+#[test]
+fn data_marked_as_a_pipe_or_device_is_a_file() {
+    let marked = [
+        ("pipe", 0o010_600),
+        ("character", 0o020_640),
+        ("block", 0o060_660),
+        ("socket", 0o140_700),
+    ];
+    let data = text(500);
+    let mut zip = Zip::new();
+    for (name, mode) in marked {
+        for method in [zip::STORED, zip::DEFLATE] {
+            let member = |name: String| Member::new(name).mode(mode).method(method);
+            zip = zip
+                .member(member(format!("{name}-{method}")).data(&data))
+                // Deflated, nothing still takes two bytes.
+                .member(member(format!("{name}-{method}-empty")));
+        }
+    }
+    let fixture = Fixture::new();
+    let path = fixture.archive("a.zip", &zip.finish());
+
+    let listed = entries(&path);
+    assert_eq!(listed.len(), 16);
+    for (entry, (_, mode)) in listed.chunks(4).zip(marked) {
+        for pair in entry.chunks(2) {
+            assert_eq!(pair[0].kind, EntryKind::File, "{}", pair[0].path.as_str());
+            assert_eq!(pair[0].size, Some(500));
+            assert_eq!(pair[0].unix_mode, Some(mode & 0o777));
+            assert!(matches!(pair[1].kind, EntryKind::Other(_)), "{:?}", pair[1]);
+        }
+    }
+    let empties: Vec<(&str, ErrorKind)> = listed
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .map(|entry| (entry.path.as_str(), ErrorKind::UnsupportedEntry))
+        .collect();
+
+    let job = JobContext::new();
+    let mut archive = engine::open(&path, &job).unwrap();
+    let options = SinkOptions::for_archive(archive.as_ref());
+    let tested = engine::test(archive.as_mut(), &Selection::All, options, &job);
+    assert_eq!(failures(&tested), empties);
+    assert_eq!(tested.report.files, 8);
+
+    let outcome = fixture.run(&path);
+    assert_eq!(failures(&outcome), empties);
+    assert_eq!(outcome.report.files, 8);
+    assert_eq!(fixture.names().len(), 8);
+    for entry in listed.iter().step_by(2) {
+        let out = fixture.out().join(entry.path.as_str());
+        assert_eq!(fs::read(&out).unwrap(), data, "{}", out.display());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&out).unwrap().permissions().mode();
+            // The umask may take from the group and others.
+            assert_eq!(Some(mode & 0o700), entry.unix_mode.map(|m| m & 0o700));
+        }
+    }
+}
+
 #[test]
 fn data_in_front_is_skipped_over() {
     let zip = Zip::new().deflated("a", text(3000)).file("b", "b");

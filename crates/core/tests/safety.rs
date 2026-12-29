@@ -469,11 +469,6 @@ fn rule4_huge_claims_allocate_nothing() {
 
 // Rule 5: two entries on one path follow the policy and never race.
 
-/// Whether this file system takes `a` and `A` for one name.
-fn folds_case() -> bool {
-    cfg!(any(windows, target_os = "macos"))
-}
-
 fn clashing_pairs() -> Tar {
     let mut tar = Tar::new();
     for i in 0..200 {
@@ -496,10 +491,11 @@ fn rule5_names_differing_in_case_follow_the_policy() {
             Overwrite::Rename,
         ] {
             let fixture = Fixture::new();
+            let folds_case = ignores_case(&fixture.out());
             let archive = fixture.archive("a.tar", &bytes);
             let outcome = fixture.run_with(&archive, &job, |o| o.overwrite = overwrite.clone());
             assert!(outcome.error.is_none(), "{:?}", outcome.error);
-            if !folds_case() {
+            if !folds_case {
                 assert_eq!(outcome.report.files, 400);
                 continue;
             }
