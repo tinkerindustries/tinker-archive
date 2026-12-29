@@ -195,8 +195,6 @@ struct Context<'a> {
     job: &'a JobContext,
     /// Passwords of the old cipher that have decoded an entry, as keys.
     proven: Mutex<Vec<ZipCrypto>>,
-    /// Set once a password has been turned down: whether for certain.
-    rejected: Mutex<Option<bool>>,
 }
 
 impl<'a> Context<'a> {
@@ -205,7 +203,6 @@ impl<'a> Context<'a> {
             archive,
             job,
             proven: Mutex::default(),
-            rejected: Mutex::default(),
         }
     }
 
@@ -388,26 +385,15 @@ impl<'a> Context<'a> {
     fn unlock<T>(
         &self,
         name: &str,
-        mut try_password: impl FnMut(&Password) -> Result<Trial<T>>,
+        try_password: impl FnMut(&Password) -> Result<Trial<T>>,
     ) -> Result<T, Stop> {
         let Some(path) = self.archive.paths.first() else {
             return Err(Stop::Entry(Error::PasswordRequired));
         };
         self.job
-            .unlock(path, Some(name), |password| {
-                let trial = try_password(password)?;
-                if let Trial::Rejected(rejection) = &trial {
-                    *lock(&self.rejected) = Some(*rejection == Rejection::Wrong);
-                }
-                Ok(trial)
-            })
+            .unlock(path, Some(name), try_password)
             .map_err(|error| match error {
-                // Once the user has given up, later entries are not asked for.
-                // Which worker did the asking is chance, so say the same of all.
-                Error::PasswordRequired => Stop::Entry(
-                    lock(&self.rejected).map_or(error, |certain| Error::WrongPassword { certain }),
-                ),
-                Error::WrongPassword { .. } => Stop::Entry(error),
+                Error::PasswordRequired | Error::WrongPassword { .. } => Stop::Entry(error),
                 other => Stop::Job(other),
             })
     }

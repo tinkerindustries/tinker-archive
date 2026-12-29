@@ -29,7 +29,7 @@ fn text(seed: u32, length: usize) -> Vec<u8> {
         state ^= state >> 17;
         state ^= state << 5;
         out.extend_from_slice(WORDS[(state >> 7) as usize % 16].as_bytes());
-        if state % 7 == 0 {
+        if state.is_multiple_of(7) {
             out.extend_from_slice(&(state >> 16).to_le_bytes());
         }
     }

@@ -1346,3 +1346,51 @@ fn declared_sizes_over_a_limit_write_nothing() {
         assert!(fixture.names().is_empty());
     }
 }
+
+/// The same, aimed at the compressed data, where the decoders are.
+#[test]
+fn no_damaged_data_makes_a_decoder_panic() {
+    let data = text(3000);
+    let rounds = if cfg!(debug_assertions) { 150 } else { 20_000 };
+    let fixture = Fixture::new();
+    let path = fixture.root().join("in/a.zip");
+    let mut state = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % below as u64) as usize
+    };
+    for method in METHODS {
+        let original = Zip::new()
+            .member(Member::new("f").data(&data).method(method))
+            .finish();
+        let start = 30 + "f".len();
+        let length = zip::compress(method, &data).len();
+        for round in 0..rounds {
+            let mut bytes = original.clone();
+            for _ in 0..1 + round % 6 {
+                // Half of the damage to the first bytes, where the headers of
+                // the compressed formats are.
+                let within = if random(2) == 0 {
+                    length.min(32)
+                } else {
+                    length
+                };
+                let at = start + random(within);
+                match random(3) {
+                    0 => bytes[at] ^= 1 << random(8),
+                    1 => bytes[at] = 0xff,
+                    _ => bytes[at] = random(256) as u8,
+                }
+            }
+            fs::write(&path, &bytes).unwrap();
+            let job = JobContext::new()
+                .with_threads(1)
+                .with_memory_budget(64 << 20);
+            let mut archive = engine::open(&path, &job).unwrap();
+            let options = SinkOptions::for_archive(archive.as_ref());
+            let _ = engine::test(archive.as_mut(), &Selection::All, options, &job);
+        }
+    }
+}

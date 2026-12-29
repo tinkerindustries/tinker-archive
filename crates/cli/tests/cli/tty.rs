@@ -193,3 +193,34 @@ fn row47_colour_on_a_terminal() {
     assert!(!printed("l a.tar --color never", &[]).contains('\x1b'));
     assert!(printed("l a.tar --color always", &[("NO_COLOR", "1")]).contains('\x1b'));
 }
+
+#[test]
+fn row59_a_password_is_asked_for_three_times() {
+    use tinker_archive_testkit::zip::{Member, Zip};
+
+    let archive = Zip::new()
+        .member(Member::new("secret.txt").data("s").aes("right", 3, 2))
+        .finish();
+    for (answers, code) in [
+        (["wrong", "worse", "right"], 0),
+        (["wrong", "worse", "worst"], 4),
+    ] {
+        let mut work = Work::new();
+        work.archive("a.zip", &archive);
+        let mut session = Session::start(&work, "a.zip", &[]);
+        for (asked, answer) in answers.iter().enumerate() {
+            match asked {
+                0 => session.wait_for("Password for a.zip: ", 1),
+                _ => session.wait_for(&format!("Try again ({} of 3): ", asked + 1), 1),
+            }
+            session.answer(answer);
+        }
+        let (ended, seen) = session.end();
+        assert_eq!(ended, code, "{seen}");
+        assert!(
+            !seen.contains("wrong\r\n"),
+            "the password was echoed: {seen}"
+        );
+        assert_eq!(work.path("secret.txt").exists(), code == 0);
+    }
+}

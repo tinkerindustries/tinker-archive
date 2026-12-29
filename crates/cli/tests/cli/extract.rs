@@ -453,8 +453,7 @@ fn row36_content_decides_what_a_file_is() {
     }
     // Recognised, and not supported yet.
     for (name, bytes, format) in [
-        ("a.zip", &b"PK\x03\x04more"[..], "zip"),
-        ("a.7z", b"7z\xbc\xaf\x27\x1c\0\x04more", "7z"),
+        ("a.7z", &b"7z\xbc\xaf\x27\x1c\0\x04more"[..], "7z"),
         ("a.rar", b"Rar!\x1a\x07\x01\0more", "rar"),
     ] {
         work.archive(name, bytes);

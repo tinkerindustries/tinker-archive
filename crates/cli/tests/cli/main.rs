@@ -9,3 +9,4 @@ mod interrupt;
 mod output;
 #[cfg(unix)]
 mod tty;
+mod zip;

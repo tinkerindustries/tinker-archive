@@ -172,10 +172,15 @@ pub(super) fn open<'a>(
         Method::Zstd => {
             let window = zstd_window(input.fill_buf()?);
             // Room for what an ordinary frame uses, in case there are more.
-            let log = window.max(1 << 23).next_power_of_two().trailing_zeros();
-            if log > 31 {
+            // The frame can claim anything up to the largest number there is.
+            let Some(log) = window
+                .max(1 << 23)
+                .checked_next_power_of_two()
+                .map(u64::trailing_zeros)
+                .filter(|&log| log <= 31)
+            else {
                 return Err(invalid("the zstd window is larger than the format allows").into());
-            }
+            };
             let memory = memory.reserve(1 << log).map_err(Failure::Job)?;
             let mut reader = zstd::stream::read::Decoder::with_buffer(input)?;
             reader.window_log_max(log)?;
@@ -406,6 +411,16 @@ mod tests {
         assert_eq!(zstd_window(&frame(&[0x60, 0, 1])), 512);
         assert_eq!(zstd_window(b"junk"), 0);
         assert_eq!(zstd_window(&frame(&[0x20])), 0);
+    }
+
+    #[test]
+    fn a_window_of_any_size_is_refused_not_overflowed() {
+        // A single segment whose eight-byte size is all ones.
+        let frame = [&[0x28, 0xb5, 0x2f, 0xfd, 0xe0][..], &[0xff; 8]].concat();
+        let job = JobContext::new();
+        let memory = Memory { job: &job, held: 0 };
+        let opened = open(Method::Zstd, Box::new(&frame[..]), 1, &memory);
+        assert!(matches!(opened, Err(Failure::Data(_))));
     }
 
     #[test]
