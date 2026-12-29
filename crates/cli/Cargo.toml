@@ -37,6 +37,8 @@ libc.workspace = true
 winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
+# Writes the man page, in examples/man.rs. MIT or Apache-2.0.
+clap_mangen = "0.3"
 serde_json = "1"
 tempfile.workspace = true
 tinker-archive-testkit.workspace = true
