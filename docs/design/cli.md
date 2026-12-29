@@ -872,18 +872,26 @@ break the single-folder rule for almost every ZIP made on a Mac. So for ZIP, `x`
 says so: `; 12 macOS metadata files left out`. `l` and `t` still include it. Any `-i` pattern that matches it brings it
 back, such as `-i "**"`.
 
-**macOS metadata in tar.** The tar of macOS keeps a file's extended attributes in an AppleDouble file of its own,
-`._name`, just before `name`. These are left out in the same way, with the same words and the same ways back. To be taken
-for one, an entry must be all of this:
+**AppleDouble files in tar and ZIP.** The tar of macOS, and `ditto` when it makes a ZIP without `--sequesterRsrc`, keep a
+file's extended attributes in an AppleDouble file of its own, `._name`, beside `name`. These are left out in the same way,
+with the same words and the same ways back. To be taken for one, an entry must be all of this:
 
 - a file named `._name`,
-- starting with the AppleDouble magic number and version 2, `00 05 16 07 00 02 00 00`,
-- next to `name` in the archive: the entry just before it or just after it is `name`, in the same folder. `._.` is the
-  companion of its folder.
+- starting with the AppleDouble magic number and version 2, `00 05 16 07 00 02 00 00` (in a ZIP, stored or deflated, the
+  two ways the Mac's tools write it),
+- with its companion: `name` in the same folder. `._.` is the companion of its folder. In a tar, which is a stream, the
+  companion is the entry just before or just after; in a ZIP it has an entry anywhere in the archive.
 
 A file that only starts with `._` is extracted like any other. So is a real AppleDouble file with nothing beside it,
-such as one archived on its own, because it may be all there is of that file. A tar is a stream, so tka reads such an
-entry before it decides, up to 4 MiB of it. A larger one is left out only if `name` comes before it.
+such as one archived on its own, because it may be all there is of that file, and an encrypted one in a ZIP, because
+telling would take the password. tka reads such an entry of a tar before it decides, up to 4 MiB of it. A larger one is
+left out only if `name` comes before it.
+
+**Over 4 GB without ZIP64.** macOS, current versions included, writes such ZIPs, with offsets and sizes cut modulo 2^32.
+tka reads them where every number can be recovered, and refuses an entry that stays in doubt.
+
+**Not restored.** Extended attributes, from any format, as with unzip. The quarantine mark, which is passed on from the
+archive, is the exception.
 
 **Links on Windows** need Developer Mode or administrator rights. Without them each link is a `link_not_permitted` error
 and the files are still extracted. tka does not copy the target instead, because the result would silently differ from

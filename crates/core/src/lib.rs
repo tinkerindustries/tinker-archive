@@ -30,6 +30,7 @@
 //! A front end that wants to drive the output itself builds a [`Sink`] and
 //! calls [`run`]. `docs/architecture.md` explains how to add a format.
 
+mod appledouble;
 mod archive;
 mod cp437;
 mod detect;

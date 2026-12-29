@@ -205,6 +205,36 @@ fn a_tar_made_on_a_mac_gives_its_files_without_their_companions() {
     );
 }
 
+/// What `ditto -c -k` makes without `--sequesterRsrc`.
+#[test]
+fn a_zip_made_by_ditto_gives_its_files_without_their_companions() {
+    let apple = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x00";
+    let mut work = Work::new();
+    work.archive(
+        "ditto.zip",
+        Zip::new()
+            .file("big.bin", "bbbb")
+            .deflated("._big.bin", apple)
+            .file("._mine", "not metadata, though it starts so")
+            .finish(),
+    );
+    let run = work.run("ditto.zip -o out");
+    assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
+    assert!(
+        run.out.contains("1 macOS metadata file left out"),
+        "{run:?}"
+    );
+    assert_eq!(work.made(), ["out", "out/._mine", "out/big.bin"]);
+
+    assert!(work.run("l ditto.zip").out.contains("._big.bin"));
+    let run = work.run("x ditto.zip -i ** -o all");
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        std::fs::read(work.path("all/._big.bin")).unwrap(),
+        apple.as_slice()
+    );
+}
+
 #[test]
 fn row62_one_damaged_entry_does_not_stop_the_others() {
     let mut work = Work::new();

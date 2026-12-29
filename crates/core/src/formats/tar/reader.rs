@@ -9,6 +9,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use std::path::PathBuf;
 
 use super::header::{BLOCK, EXTENSION_EXTENDED, Header, Pax};
+use crate::appledouble::{self, companion_of, name_of};
 use crate::entry::{Entry, EntryKind, EntryPath};
 use crate::error::{Error, Limit, Result};
 use crate::formats::gzip::GzipStream;
@@ -21,10 +22,6 @@ const MAX_HEADERS_PER_ENTRY: u32 = 1000;
 /// The largest AppleDouble file read whole to see what follows it. A larger one
 /// is taken for a companion only of the entry before it.
 const MAX_APPLE_DOUBLE: u64 = 4 << 20;
-/// How an AppleDouble file starts: its magic number and version 2.
-const APPLE_DOUBLE: [u8; 8] = [0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00];
-/// The shortest an AppleDouble file can be: its header.
-const APPLE_DOUBLE_HEADER: u64 = 26;
 
 /// How much is read past the end of a tar to check the compressed stream.
 /// Tars are padded to a block or record, far less than this.
@@ -140,31 +137,6 @@ enum Rest {
     Nothing,
     /// Reading failed there.
     Broken(Option<io::Error>),
-}
-
-/// The components of a path, without those that change nothing.
-fn parts(path: &[u8]) -> impl Iterator<Item = &[u8]> {
-    path.split(|&b| b == b'/')
-        .filter(|part| !part.is_empty() && *part != b".")
-}
-
-/// A path as two entries for one file both have it.
-fn name_of(path: &[u8]) -> Vec<u8> {
-    parts(path).collect::<Vec<_>>().join(&b'/')
-}
-
-/// The name of the file that `path`, a `._name`, would be the companion of.
-fn companion_of(path: &[u8]) -> Option<Vec<u8>> {
-    let mut parts: Vec<&[u8]> = parts(path).collect();
-    let name = parts
-        .pop()?
-        .strip_prefix(b"._")
-        .filter(|name| !name.is_empty())?;
-    // `._.` is the companion of the folder it is in.
-    if name != b"." {
-        parts.push(name);
-    }
-    Some(parts.join(&b'/'))
 }
 
 impl TarReader {
@@ -294,18 +266,18 @@ impl TarReader {
     /// see is kept, so that the entry's data is still all there.
     fn is_apple_double(&mut self, entry: &Entry) -> bool {
         let size = match entry.size {
-            Some(size) if entry.kind == EntryKind::File && size >= APPLE_DOUBLE_HEADER => size,
+            Some(size) if entry.kind == EntryKind::File && size >= appledouble::HEADER => size,
             _ => return false,
         };
         let Some(companion) = companion_of(entry.path.raw()) else {
             return false;
         };
         let mut data = Vec::new();
-        let start = APPLE_DOUBLE.len() as u64;
+        let start = appledouble::START.len() as u64;
         let mut failed = self.data().take(start).read_to_end(&mut data).err();
         let mut rest = Rest::Input;
         let mut found = false;
-        if failed.is_none() && data == APPLE_DOUBLE {
+        if failed.is_none() && data == appledouble::START {
             found = self.previous.as_ref() == Some(&companion);
             if !found && size <= MAX_APPLE_DOUBLE {
                 failed = self.data().read_to_end(&mut data).err();
