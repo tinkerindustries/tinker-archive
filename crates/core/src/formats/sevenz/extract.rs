@@ -487,6 +487,10 @@ impl<'a> Output<'a, '_> {
     }
 }
 
+/// The most files a block may have for the thread that reads it to decode its
+/// first LZMA2 unit.
+const READS_FIRST: usize = 1000;
+
 /// A block with files to decode.
 struct Wanted {
     index: usize,
@@ -719,6 +723,9 @@ impl Reading<'_> {
                 threads: share,
                 memory: allowance,
                 stop_at: block.size,
+                // With many files to claim, the threads get on with the first
+                // unit in the meantime.
+                reads_first: self.model.blocks[block.index].files.len() <= READS_FIRST,
             };
             inside.insert(block.index, parallel);
         }

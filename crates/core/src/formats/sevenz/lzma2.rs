@@ -12,8 +12,12 @@
 //! the archive makes it, so it is not used. Here every unit is paid for out of
 //! a fixed allowance before it is handed out, and a stream that does not fit
 //! is decoded in order by one thread.
+//!
+//! A unit handed to another thread needs a buffer for its output as well as a
+//! dictionary. The first one is wanted at once, so the reading thread can
+//! decode it as it reads, which needs no such buffer.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Cursor, Read};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +38,12 @@ const UNIT_MIN: u64 = 1024 * 1024;
 
 const STEP: usize = 64 * 1024;
 
+/// The pieces that packed data is kept in. None is copied to make room, and
+/// each is freed as soon as it has been decoded.
+const PIECE: usize = 1 << 20;
+/// The most one chunk takes of a piece: its header and 64 KiB of data.
+const CHUNK_MOST: usize = (64 << 10) + 6;
+
 const END: u8 = 0;
 const COPY_AND_RESET: u8 = 1;
 const COPY: u8 = 2;
@@ -50,21 +60,118 @@ pub(super) struct Parallel {
     pub(super) memory: u64,
     /// Nothing past this much output is decoded before it is asked for.
     pub(super) stop_at: u64,
+    /// Whether the reading thread decodes the first unit. It saves that unit's
+    /// buffer, but its decoding then waits for the first read.
+    pub(super) reads_first: bool,
+}
+
+/// Chunks of the stream, in pieces.
+#[derive(Default)]
+struct Packed {
+    pieces: VecDeque<Vec<u8>>,
+    /// How much of the front piece has been read.
+    read: usize,
+}
+
+impl Packed {
+    /// The piece to add a chunk to.
+    fn piece(&mut self) -> &mut Vec<u8> {
+        let full = self
+            .pieces
+            .back()
+            .is_none_or(|piece| piece.capacity() - piece.len() < CHUNK_MOST);
+        if full {
+            self.pieces.push_back(Vec::with_capacity(PIECE));
+        }
+        let last = self.pieces.len() - 1;
+        &mut self.pieces[last]
+    }
+
+    fn len(&self) -> u64 {
+        self.pieces.iter().map(|piece| piece.len() as u64).sum()
+    }
+
+    fn is_empty(&self) -> bool {
+        self.pieces.is_empty()
+    }
+}
+
+impl Read for Packed {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        while let Some(piece) = self.pieces.front() {
+            let n = (&piece[self.read..]).read(buf)?;
+            if n > 0 || buf.is_empty() {
+                self.read += n;
+                return Ok(n);
+            }
+            self.pieces.pop_front();
+            self.read = 0;
+        }
+        Ok(0)
+    }
 }
 
 struct Unit {
     /// Chunks, without the end marker.
-    packed: Vec<u8>,
+    packed: Packed,
     size: u64,
 }
 
 impl Unit {
     fn cost(&self, dictionary: u32) -> u64 {
         let used = used_dictionary(dictionary, self.size);
-        (self.packed.len() as u64)
+        self.packed
+            .len()
             .saturating_add(self.size)
             .saturating_add(u64::from(lzma2_get_memory_usage(used)) * 1024)
     }
+
+    /// A reader of what the unit decodes to.
+    fn reader(mut self, dictionary: u32) -> Exact {
+        self.packed.piece().push(END);
+        let used = used_dictionary(dictionary, self.size);
+        Exact {
+            reader: Lzma2Reader::new(self.packed, used, None),
+            left: self.size,
+        }
+    }
+}
+
+/// The output of a unit, which has to be of the size its chunks say.
+struct Exact {
+    reader: Lzma2Reader<Packed>,
+    left: u64,
+}
+
+impl Read for Exact {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let wrong = || bad("an LZMA2 chunk is not the size it says");
+        if self.left == 0 {
+            // Nothing more may come once it is all out.
+            return match self.reader.read(&mut [0])? {
+                0 => Ok(0),
+                _ => Err(wrong()),
+            };
+        }
+        // A read that fails gives nothing, so ask for little at a time.
+        let most = usize::try_from(self.left)
+            .unwrap_or(STEP)
+            .min(STEP)
+            .min(buf.len());
+        match self.reader.read(&mut buf[..most])? {
+            0 if most > 0 => Err(wrong()),
+            n => {
+                self.left -= n as u64;
+                Ok(n)
+            }
+        }
+    }
+}
+
+/// The first unit, when the reading thread decodes it.
+struct First {
+    output: Box<Exact>,
+    cost: u64,
 }
 
 struct Task {
@@ -128,7 +235,7 @@ impl Drop for Pool {
 }
 
 /// What the stream is read with once it cannot be, or need not be, cut up.
-type InOrder = Lzma2Reader<io::Chain<Cursor<Vec<u8>>, Stream>>;
+type InOrder = Lzma2Reader<io::Chain<Packed, Stream>>;
 
 pub(super) struct ParallelLzma2 {
     input: Option<Stream>,
@@ -136,6 +243,7 @@ pub(super) struct ParallelLzma2 {
     parallel: Parallel,
     cancel: CancelToken,
     pool: Pool,
+    first: Option<First>,
     /// A unit read but not yet paid for.
     waiting: Option<Unit>,
     /// The control byte of the chunk after the last unit.
@@ -143,7 +251,7 @@ pub(super) struct ParallelLzma2 {
     ended: bool,
     /// Chunks to be decoded in order, followed by the rest of the input, once
     /// the units before them are out.
-    rest: Option<Vec<u8>>,
+    rest: Option<Packed>,
     in_order: Option<Box<InOrder>>,
     finished: BTreeMap<u64, Output>,
     handed_out: u64,
@@ -173,6 +281,7 @@ impl ParallelLzma2 {
             parallel,
             cancel,
             pool: Pool::new(),
+            first: None,
             waiting: None,
             control: None,
             ended: false,
@@ -202,7 +311,7 @@ impl ParallelLzma2 {
             return Ok(None);
         };
         let mut unit = Unit {
-            packed: Vec::new(),
+            packed: Packed::default(),
             size: 0,
         };
         loop {
@@ -224,11 +333,12 @@ impl ParallelLzma2 {
                 self.control = Some(control);
                 return Ok(Some(unit));
             }
-            unit.packed.push(control);
-            let Some((size, packed)) = read_header(input, control, &mut unit.packed)? else {
+            let piece = unit.packed.piece();
+            piece.push(control);
+            let Some((size, packed)) = read_header(input, control, piece)? else {
                 break;
             };
-            if input.by_ref().take(packed).read_to_end(&mut unit.packed)? as u64 != packed {
+            if input.by_ref().take(packed).read_to_end(piece)? as u64 != packed {
                 break;
             }
             unit.size += size;
@@ -250,6 +360,8 @@ impl ParallelLzma2 {
         let most = self.parallel.threads as u64 + 2;
         while self.rest.is_none() {
             let out = self.handed_out - self.taken;
+            // Units that hold memory and have not been read to their end.
+            let held = out > 0 || self.first.is_some();
             if out >= most || (out > 0 && self.planned >= self.parallel.stop_at) {
                 break;
             }
@@ -268,12 +380,16 @@ impl ParallelLzma2 {
             // A stream that is all one unit is simply read in order.
             if self.handed_out == 0 && self.ended {
                 let mut packed = unit.packed;
-                packed.push(END);
+                packed.piece().push(END);
                 self.rest = Some(packed);
                 break;
             }
+            if self.handed_out == 0 && self.parallel.reads_first {
+                self.keep_first(unit);
+                continue;
+            }
             let cost = unit.cost(self.dictionary);
-            if out > 0 && self.spent.saturating_add(cost) > self.parallel.memory {
+            if held && self.spent.saturating_add(cost) > self.parallel.memory {
                 self.waiting = Some(unit);
                 break;
             }
@@ -282,9 +398,26 @@ impl ParallelLzma2 {
         Ok(())
     }
 
+    /// Takes the first unit for the reading thread. It counts as handed out
+    /// and as taken.
+    fn keep_first(&mut self, unit: Unit) {
+        // Its output goes straight to the caller.
+        let cost = unit.cost(self.dictionary).saturating_sub(unit.size);
+        self.spent += cost;
+        self.planned = self.planned.saturating_add(unit.size);
+        self.handed_out += 1;
+        self.taken += 1;
+        self.first = Some(First {
+            output: Box::new(unit.reader(self.dictionary)),
+            cost,
+        });
+    }
+
     fn dispatch(&mut self, unit: Unit, cost: u64) -> io::Result<()> {
         let out = (self.handed_out - self.taken) as usize;
-        if self.pool.workers.len() <= out && self.pool.workers.len() < self.parallel.threads {
+        // The reading thread is one of the threads while it decodes.
+        let most = self.parallel.threads - usize::from(self.first.is_some());
+        if self.pool.workers.len() <= out && self.pool.workers.len() < most.max(1) {
             let queue = Arc::clone(&self.pool.queue);
             let results = self.pool.sender.clone();
             let abandoned = Arc::clone(&self.pool.abandoned);
@@ -330,6 +463,15 @@ impl ParallelLzma2 {
             if let Some(reader) = &mut self.in_order {
                 return reader.read(buf);
             }
+            if let Some(first) = &mut self.first {
+                let n = catch_unwind(AssertUnwindSafe(|| first.output.read(buf)))
+                    .unwrap_or_else(|_| Err(bad("the LZMA2 decoder failed")))?;
+                if n > 0 || buf.is_empty() {
+                    return Ok(n);
+                }
+                self.spent -= first.cost.min(self.spent);
+                self.first = None;
+            }
             let n = self.current.read(buf)?;
             if n > 0 {
                 return Ok(n);
@@ -351,7 +493,7 @@ impl ParallelLzma2 {
             }
             match (self.rest.take(), self.input.take()) {
                 (Some(rest), Some(input)) => {
-                    let input = Cursor::new(rest).chain(input);
+                    let input = rest.chain(input);
                     self.in_order = Some(Box::new(Lzma2Reader::new(input, self.dictionary, None)));
                 }
                 _ => return Ok(0),
@@ -401,28 +543,19 @@ fn work(
     }
 }
 
-fn decode(mut unit: Unit, dictionary: u32) -> Output {
-    unit.packed.push(END);
+fn decode(unit: Unit, dictionary: u32) -> Output {
     let size = usize::try_from(unit.size).unwrap_or(usize::MAX);
     let mut bytes = Vec::new();
     if bytes.try_reserve_exact(size).is_err() {
         return Output::failed(io::ErrorKind::OutOfMemory.into());
     }
     bytes.resize(size, 0);
-    let used = used_dictionary(dictionary, unit.size);
-    let mut reader = Lzma2Reader::new(unit.packed.as_slice(), used, None);
+    let mut output = unit.reader(dictionary);
     let mut filled = 0;
     let error = loop {
-        // A read that fails gives nothing, so ask for little at a time.
-        let end = size.min(filled + STEP);
-        match reader.read(&mut bytes[filled..end]) {
-            // Nothing more may come once it is full.
-            Ok(0) if filled == size => match reader.read(&mut [0]) {
-                Ok(0) => break None,
-                Ok(_) => break Some(bad("an LZMA2 chunk is not the size it says")),
-                Err(error) => break Some(error),
-            },
-            Ok(0) => break Some(bad("an LZMA2 chunk is not the size it says")),
+        match output.read(&mut bytes[filled..]) {
+            // Given only once it is full and nothing more comes.
+            Ok(0) => break None,
             Ok(n) => filled += n,
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => break Some(error),
