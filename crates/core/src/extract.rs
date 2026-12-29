@@ -14,7 +14,7 @@ use crate::job::JobContext;
 use crate::names;
 use crate::placement::TopItems;
 use crate::sink::{
-    LateFolder, Limits, Placed, Plan, Report, Sink, SinkOptions, check_size, plan_entry,
+    LateFolder, Limits, Placed, Plan, Report, Sink, SinkOptions, Source, check_size, plan_entry,
 };
 
 /// Where an archive is extracted.
@@ -90,7 +90,7 @@ pub fn extract(
     let earlier = options
         .journal
         .as_ref()
-        .and_then(|journal| journal.placed(archive.path()));
+        .and_then(|journal| journal.placed(&Source::of(&*archive)));
     if let Some(placed) = earlier {
         return resume(archive, &placed, selection, options, job);
     }
@@ -223,7 +223,7 @@ fn sink_for(
     job: &JobContext,
 ) -> Result<Sink> {
     let mut sink = Sink::extract(folder, options, job)?;
-    sink.reading(archive.path());
+    sink.reading(archive);
     Ok(sink)
 }
 

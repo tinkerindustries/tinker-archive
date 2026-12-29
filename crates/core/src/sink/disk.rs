@@ -237,7 +237,6 @@ impl Disk {
         let root = read(&self.root);
         root.real.as_ref()?;
         Some(Placed {
-            archive: None,
             destination: root.given.clone(),
             new_folder: root.wanted.clone(),
             top: match &root.top {

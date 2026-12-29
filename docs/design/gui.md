@@ -827,7 +827,7 @@ new or stronger, and is what phase 5a delivers.
 | Selection | 3 | **By entry index, up to 100,000 at once**, not only by pattern |
 | **Base inside the archive** | 3 | Extract relative to a given folder path, not only a number of components |
 | Placement | 4 | **Also: use the next free name if the item's name is taken, with the decision made late for forward-only formats** |
-| **Placement preview** | | A pure function: these top-level names, complete or not, and this base folder, give this item name, and whether it was taken. The same code as the sink |
+| **Placement preview** | | A function that writes nothing: these top-level names, complete or not, and this base folder, give this item name, and whether it was taken. It reads the base folder to find a free name. The same code as the sink |
 | **Clash check** | 5 | Before starting, for a complete listing: how many targets exist, and the first. Reads metadata only |
 | Clash callback | 5 | An answer for all. Other entries go on while it waits |
 | Password provider | 6 | May wait a long time. **Only that archive waits, not other jobs** |

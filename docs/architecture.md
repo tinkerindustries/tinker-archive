@@ -170,7 +170,7 @@ are easy to miss. `list` must still work after an `extract` or an earlier `list`
 | Never merge with what is there | `Destination::Unused` |
 | Count clashes, check the destination | `clashes`, `check_destination` |
 | Extract from one folder of the archive | `SinkOptions::relative_to` |
-| Undo, or continue after a stop | `Journal`, in `SinkOptions::journal`; then `discard` |
+| Undo, or continue after a stop | `Journal`, in `SinkOptions::journal`; then `discard`, on a worker thread. `created` never waits for it |
 | Lift one limit for one run | `Limits::lifted` |
 | Run several jobs | `JobPool::admit`; `JobContext::again` for a retry that keeps the passwords |
 | Drag out | extract into `Staging::path` |
@@ -184,7 +184,8 @@ appears. The top name is claimed by creating it, so two jobs cannot both take it
 **The journal** holds a record of each file, link and folder the job made, with the file system's identity for it and,
 for files, a CRC-32. `discard` deletes a record's path only if what is there now is what was recorded, was made rather
 than replaced, and is listed by its folder under exactly that name. Folders go only when empty. Anything else is kept and
-reported. Without a journal the sink keeps nothing for each file.
+reported. Without a journal the sink keeps nothing for each file. A job is continued only while the archive's files are
+the same ones, of the same size and modification time.
 
 **Pooled jobs** share a `MemoryBudget` and divide the threads. A job waiting for a password or a conflict answer gives up
 its place and stops counting against the budget, so it cannot hold up another.

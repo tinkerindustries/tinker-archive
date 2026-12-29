@@ -35,6 +35,12 @@ impl Identity {
         self == other
     }
 
+    /// Whether a file holds what it held: the same one by number, of the same
+    /// size and not written to since. Its mode does not matter.
+    pub(super) fn same_contents(&self, other: &Self) -> bool {
+        self.id == other.id && self.size == other.size && self.modified == other.modified
+    }
+
     /// Whether both describe one folder. What is in it changes its size and
     /// time, so only what it is counts, and it has to be known.
     pub(super) fn same_folder(&self, other: &Self) -> bool {

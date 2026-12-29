@@ -26,7 +26,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use crate::archive::Outcome;
+use crate::archive::{Archive, Outcome};
 use crate::entry::{Entry, EntryKind};
 use crate::error::{Error, IoOp, Limit, Result};
 use crate::job::{CancelToken, JobContext, MemoryBudget, Progress};
@@ -44,7 +44,7 @@ use plan::Action;
 #[cfg(test)]
 pub(crate) use disk::FAIL_MOVES;
 pub use journal::{Discarded, Journal, Kept, KeptReason};
-pub(crate) use journal::{LateFolder, Placed};
+pub(crate) use journal::{LateFolder, Placed, Source};
 pub use options::{
     Conflict, ConflictResolver, EntryEvent, EntryStatus, Failure, Limits, Observer, Overwrite,
     Report, Resolution, SinkOptions, TopLevel,
@@ -131,8 +131,6 @@ pub struct Sink {
     late_folder: Mutex<Option<LateFolder>>,
     /// Marks the journal as being written to.
     writing: Option<Writing>,
-    /// The archive being read, for the journal to know it again by.
-    archive: Option<PathBuf>,
     /// The job's place in a pool, given up while it asks a question.
     seat: Option<Arc<Seat>>,
     restart: AtomicBool,
@@ -193,7 +191,6 @@ impl Sink {
             tops: Mutex::default(),
             late_folder: Mutex::default(),
             writing: None,
-            archive: None,
             seat: job.seat().cloned(),
             restart: AtomicBool::new(false),
             abandoned: Mutex::default(),
@@ -226,10 +223,9 @@ impl Sink {
     }
 
     /// Notes which archive is being read, for the journal.
-    pub(crate) fn reading(&mut self, archive: Option<&Path>) {
-        self.archive = archive.map(Path::to_owned);
+    pub(crate) fn reading(&mut self, archive: &dyn Archive) {
         if let Some(writing) = &self.writing {
-            writing.journal().reading(archive);
+            writing.journal().reading(Source::of(archive));
         }
     }
 
@@ -685,7 +681,6 @@ impl Sink {
         if let Some(writing) = &self.writing
             && let Some(mut placed) = self.disk().and_then(Disk::placed)
         {
-            placed.archive = self.archive.clone();
             placed.late = lock(&self.late_folder).clone();
             writing.journal().remember(placed);
         }

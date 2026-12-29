@@ -670,6 +670,48 @@ fn another_archive_in_the_same_journal_is_written_in_full() {
     assert!(fixture.names().is_empty());
 }
 
+#[test]
+fn an_archive_replaced_between_runs_is_written_in_full() {
+    let packed = |data: &str| Tar::new().file("d/a", data).file("d/b", data).finish();
+    // Written again in place, and another file of the same size and time put
+    // there.
+    for renamed_over in [false, true] {
+        let fixture = Fixture::new();
+        fs::create_dir(fixture.out()).unwrap();
+        let path = fixture.archive("p.tar", &packed("1"));
+        let destination = Destination::Unused {
+            base: fixture.out(),
+            folder: "p".into(),
+            always_folder: false,
+        };
+        let journal = Journal::new();
+        assert!(extract(&path, &destination, &journal, |_| {}).is_success());
+
+        let before = fs::metadata(&path).unwrap().modified().unwrap();
+        let time = if renamed_over {
+            let other = fixture.archive("other.tar", &packed("2"));
+            fs::rename(other, &path).unwrap();
+            before
+        } else {
+            fs::write(&path, packed("2")).unwrap();
+            before + std::time::Duration::from_secs(10)
+        };
+        let file = OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_times(FileTimes::new().set_modified(time)).unwrap();
+        drop(file);
+
+        let second = extract(&path, &destination, &journal, |_| {});
+        assert!(second.is_success(), "{renamed_over}: {second:?}");
+        assert_eq!(second.report.resumed, 0, "{renamed_over}: {second:?}");
+        assert_eq!(fixture.read("d/a"), "1");
+        assert_eq!(fixture.read("d (1)/a"), "2");
+        assert_eq!(fixture.read("d (1)/b"), "2");
+        // What both runs made is still the job's.
+        assert_eq!(journal.created(), (4, 2));
+        assert_eq!(discard(&journal).files, 4);
+    }
+}
+
 /// Tries to discard while the job is writing.
 struct Early(Arc<Journal>, AtomicBool);
 

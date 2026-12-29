@@ -12,12 +12,14 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use super::identity::{
     Expected, Identity, Removal, is_unchanged, real_parent, remove_if_unchanged,
 };
 use super::plan::same_name_key;
+use crate::archive::Archive;
 use crate::job::CancelToken;
 use crate::util::lock;
 
@@ -30,10 +32,105 @@ use crate::util::lock;
 /// first time, whatever [`Destination`](crate::Destination) is given.
 ///
 /// Use one journal for one archive. It is held in memory, some hundreds of bytes
-/// for each file.
-#[derive(Debug, Default)]
+/// for each file. An archive whose file has been written to or replaced since is
+/// taken for another one, and written in full; so is a stream, which cannot be
+/// recognised.
+///
+/// [`has_created`](Self::has_created) and [`created`](Self::created) never wait.
+/// [`discard`](Self::discard), and an extraction started while it runs, can.
+#[derive(Debug)]
 pub struct Journal {
     state: Mutex<State>,
+    made: Arc<Made>,
+}
+
+impl Default for Journal {
+    fn default() -> Self {
+        let made = Arc::<Made>::default();
+        let state = State {
+            made: made.clone(),
+            ..State::default()
+        };
+        Self {
+            state: Mutex::new(state),
+            made,
+        }
+    }
+}
+
+/// How much the job has made. It is kept apart from the rest, which is locked
+/// for as long as a discard takes, so that asking never waits.
+#[derive(Debug, Default)]
+struct Made {
+    files: AtomicU64,
+    folders: AtomicU64,
+}
+
+impl Made {
+    fn count(&self, record: &Record) -> &AtomicU64 {
+        if record.is_folder() {
+            &self.folders
+        } else {
+            &self.files
+        }
+    }
+
+    fn add(&self, record: &Record) {
+        if record.owned {
+            self.count(record).fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    fn subtract(&self, record: &Record) {
+        if record.owned {
+            self.count(record).fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+}
+
+/// What an archive is known again by from one run to the next: its files, the
+/// first one first, and what each was like.
+#[derive(Debug, Default)]
+pub(crate) struct Source(Vec<(PathBuf, Option<Identity>)>);
+
+impl Source {
+    pub(crate) fn of(archive: &dyn Archive) -> Self {
+        let first = archive.path().map(Path::to_owned);
+        let mut paths: Vec<PathBuf> = first.into_iter().collect();
+        // Without a path it is a stream, whatever else it says.
+        if !paths.is_empty() {
+            for volume in archive.volumes() {
+                if !paths.contains(&volume) {
+                    paths.push(volume);
+                }
+            }
+        }
+        Self::of_paths(paths)
+    }
+
+    fn of_paths(paths: Vec<PathBuf>) -> Self {
+        let look = |path: PathBuf| {
+            let found = fs::canonicalize(&path).and_then(|real| Identity::of(&real));
+            (path, found.ok().map(|(identity, _)| identity))
+        };
+        Self(paths.into_iter().map(look).collect())
+    }
+
+    /// Whether `now` is the archive this was, with its contents as they were.
+    /// A volume found since does not make it another one.
+    fn same_as(&self, now: &Self) -> bool {
+        let (Some((first, _)), Some((other, _))) = (self.0.first(), now.0.first()) else {
+            return false;
+        };
+        first == other
+            && self.0.iter().all(|(path, before)| {
+                let found = now.0.iter().find(|(p, _)| p == path);
+                found.is_none_or(|(_, after)| match (before, after) {
+                    (Some(before), Some(after)) => before.same_contents(after),
+                    _ => false,
+                })
+            })
+    }
 }
 
 #[derive(Debug, Default)]
@@ -44,9 +141,10 @@ struct State {
     by_index: HashMap<u64, Finished>,
     placed: Option<Placed>,
     /// The archive the finished entries are of.
-    archive: Option<PathBuf>,
+    source: Source,
     /// Sinks writing now.
     writers: u32,
+    made: Arc<Made>,
 }
 
 #[derive(Debug)]
@@ -96,8 +194,6 @@ struct Finished {
 /// Where a job put things, so that continuing it puts the rest there too.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Placed {
-    /// The archive the job read.
-    pub(crate) archive: Option<PathBuf>,
     /// The folder paths were relative to, as it was named.
     pub(crate) destination: PathBuf,
     /// The name wanted for it, when it had to be a folder of the job's own.
@@ -215,16 +311,27 @@ impl State {
         let records = self.records.entry(key(&record.path)).or_default();
         // The same name, or another spelling of it that now leads to the same.
         records.retain(|old| {
-            old.path != record.path
-                && !Identity::of(&old.path).is_ok_and(|(now, _)| now.same_object(&record.identity))
+            let stays = old.path != record.path
+                && !Identity::of(&old.path).is_ok_and(|(now, _)| now.same_object(&record.identity));
+            if !stays {
+                self.made.subtract(old);
+            }
+            stays
         });
+        self.made.add(&record);
         records.push(record);
     }
 
     fn remove(&mut self, path: &Path) {
         let key = key(path);
         if let Some(records) = self.records.get_mut(&key) {
-            records.retain(|record| record.path != path);
+            records.retain(|record| {
+                let stays = record.path != path;
+                if !stays {
+                    self.made.subtract(record);
+                }
+                stays
+            });
             if records.is_empty() {
                 self.records.remove(&key);
             }
@@ -241,25 +348,15 @@ impl Journal {
     /// Whether the job has made anything that [`discard`](Self::discard) would
     /// try to delete.
     pub fn has_created(&self) -> bool {
-        lock(&self.state)
-            .records
-            .values()
-            .flatten()
-            .any(|record| record.owned)
+        self.created() != (0, 0)
     }
 
     /// How many files and links, and how many folders, the job has made.
     pub fn created(&self) -> (u64, u64) {
-        let state = lock(&self.state);
-        let mut counts = (0, 0);
-        for record in state.records.values().flatten().filter(|r| r.owned) {
-            if record.is_folder() {
-                counts.1 += 1;
-            } else {
-                counts.0 += 1;
-            }
-        }
-        counts
+        (
+            self.made.files.load(Ordering::Relaxed),
+            self.made.folders.load(Ordering::Relaxed),
+        )
     }
 
     /// Deletes what this job made, and nothing else: no file that was there
@@ -364,7 +461,7 @@ impl Journal {
             state.records.clear();
             state.by_index.clear();
             state.placed = None;
-            state.archive = None;
+            state.source = Source::default();
         }
         Some(done)
     }
@@ -548,25 +645,26 @@ impl Journal {
     /// The archive about to be extracted. Entries finished for another one are
     /// no reason to leave anything of this one out; what was made stays
     /// recorded.
-    pub(super) fn reading(&self, archive: Option<&Path>) {
+    pub(super) fn reading(&self, source: Source) {
         let mut state = lock(&self.state);
-        if state.archive.as_deref() != archive {
+        if !state.source.same_as(&source) {
             state.by_index.clear();
             state.placed = None;
-            state.archive = archive.map(Path::to_owned);
         }
+        state.source = source;
     }
 
     pub(super) fn remember(&self, placed: Placed) {
         lock(&self.state).placed = Some(placed);
     }
 
-    /// Where the job that read `archive` put things, if it made anything.
-    pub(crate) fn placed(&self, archive: Option<&Path>) -> Option<Placed> {
-        lock(&self.state)
+    /// Where the job that read this archive put things, if it made anything.
+    pub(crate) fn placed(&self, source: &Source) -> Option<Placed> {
+        let state = lock(&self.state);
+        state
             .placed
             .clone()
-            .filter(|placed| placed.archive.as_deref() == archive)
+            .filter(|_| state.source.same_as(source))
     }
 }
 
@@ -631,5 +729,60 @@ fn unlock_folders(state: &State, folders: &[PathBuf]) -> Vec<(PathBuf, fs::Permi
 fn relock_folders(locked: Vec<(PathBuf, fs::Permissions)>) {
     for (path, permissions) in locked.into_iter().rev() {
         let _ = fs::set_permissions(path, permissions);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc;
+    use std::thread;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn what_was_made_is_answered_while_the_journal_is_busy() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        let file = folder.join("file");
+        fs::create_dir(&folder).unwrap();
+        fs::write(&file, "x").unwrap();
+        let journal = Journal::new();
+        journal.folder(&folder);
+        // Twice, as when the job replaces its own file.
+        journal.file(0, &file, &file, 0, true);
+        journal.file(0, &file, &file, 0, true);
+
+        // As a discard holds it.
+        let busy = lock(&journal.state);
+        let (send, answer) = mpsc::channel();
+        let asking = journal.clone();
+        thread::spawn(move || send.send((asking.has_created(), asking.created())));
+        let answer = answer.recv_timeout(Duration::from_secs(10));
+        drop(busy);
+        assert_eq!(answer, Ok((true, (1, 1))));
+
+        journal.removed(&file);
+        journal.removed(&folder);
+        assert_eq!(journal.created(), (0, 0));
+        assert!(!journal.has_created());
+    }
+
+    #[test]
+    fn a_volume_found_since_does_not_make_it_another_archive() {
+        let root = tempfile::tempdir().unwrap();
+        let first = root.path().join("a.001");
+        let second = root.path().join("a.002");
+        fs::write(&first, "one").unwrap();
+        fs::write(&second, "two").unwrap();
+        let short = Source::of_paths(vec![first.clone()]);
+        let both = Source::of_paths(vec![first.clone(), second.clone()]);
+        assert!(short.same_as(&both));
+        assert!(both.same_as(&short));
+
+        fs::write(&second, "changed").unwrap();
+        let changed = Source::of_paths(vec![first, second]);
+        assert!(!both.same_as(&changed));
+        assert!(!Source::default().same_as(&Source::default()));
     }
 }
