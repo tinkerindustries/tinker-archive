@@ -2,7 +2,9 @@
 //!
 //! A chunk that resets the dictionary needs nothing from before it, so the
 //! stream is cut at those chunks into units that decode on their own. 7-Zip
-//! makes them when it compresses with several threads.
+//! makes them when it compresses with several threads. The allowance it starts
+//! with goes by the dictionary. Where parts turn out larger, as other packers
+//! make them, more is taken from the budget if it is free.
 //!
 //! It gives what decoding in order would give, damage included: what cannot be
 //! cut up is read in order, and a unit that fails gives what it had before it
@@ -30,13 +32,16 @@ use lzma_rust2::{Lzma2Reader, lzma2_get_memory_usage};
 use super::coders::{Stream, read_full};
 use super::model::used_dictionary;
 use crate::error::Error;
-use crate::job::CancelToken;
+use crate::job::{CancelToken, MemoryBudget, MemoryReservation};
 use crate::util::lock;
 
 /// Units smaller than this are joined, so that handing them out is worth it.
 const UNIT_MIN: u64 = 1024 * 1024;
 
 const STEP: usize = 64 * 1024;
+
+/// No more is asked of the budget for units with more output than this.
+const LARGEST_PART: u64 = 256 << 20;
 
 /// The pieces that packed data is kept in. None is copied to make room, and
 /// each is freed as soon as it has been decoded.
@@ -234,6 +239,38 @@ impl Drop for Pool {
     }
 }
 
+/// Bytes for units: what was planned, and what has been added to it since.
+struct Allowance {
+    bytes: u64,
+    budget: MemoryBudget,
+    added: Vec<MemoryReservation>,
+}
+
+impl Allowance {
+    /// Raises it to `wanted` if the budget has that to spare, without waiting
+    /// and leaving a quarter of the budget to the rest of the job.
+    fn grow(&mut self, wanted: u64) -> bool {
+        let Some(short) = wanted.checked_sub(self.bytes) else {
+            return true;
+        };
+        let spare = self
+            .budget
+            .available()
+            .saturating_sub(self.budget.total() / 4);
+        // In steps, so that it is not asked for a chunk at a time.
+        let step = short.max(self.bytes / 2).min(spare);
+        if step < short {
+            return false;
+        }
+        let Some(more) = self.budget.try_reserve(step) else {
+            return false;
+        };
+        self.added.push(more);
+        self.bytes += step;
+        true
+    }
+}
+
 /// What the stream is read with once it cannot be, or need not be, cut up.
 type InOrder = Lzma2Reader<io::Chain<Packed, Stream>>;
 
@@ -241,6 +278,7 @@ pub(super) struct ParallelLzma2 {
     input: Option<Stream>,
     dictionary: u32,
     parallel: Parallel,
+    allowance: Allowance,
     cancel: CancelToken,
     pool: Pool,
     first: Option<First>,
@@ -273,12 +311,18 @@ impl ParallelLzma2 {
         input: Stream,
         dictionary: u32,
         parallel: Parallel,
+        budget: MemoryBudget,
         cancel: CancelToken,
     ) -> Self {
         let mut reader = Self {
             input: Some(input),
             dictionary,
             parallel,
+            allowance: Allowance {
+                bytes: parallel.memory,
+                budget,
+                added: Vec::new(),
+            },
             cancel,
             pool: Pool::new(),
             first: None,
@@ -345,8 +389,12 @@ impl ParallelLzma2 {
 
             // Two units have to fit for there to be anything to gain, and a
             // first unit with all that is wanted is read no further.
-            if unit.cost(self.dictionary) > self.parallel.memory / 2
-                || (self.handed_out == 0 && unit.size >= self.parallel.stop_at)
+            if self.handed_out == 0 && unit.size >= self.parallel.stop_at {
+                break;
+            }
+            let two = unit.cost(self.dictionary).saturating_mul(2);
+            if two > self.allowance.bytes
+                && !(unit.size <= LARGEST_PART && self.allowance.grow(two))
             {
                 break;
             }
@@ -389,7 +437,9 @@ impl ParallelLzma2 {
                 continue;
             }
             let cost = unit.cost(self.dictionary);
-            if held && self.spent.saturating_add(cost) > self.parallel.memory {
+            let wanted = self.spent.saturating_add(cost);
+            let idle = out < self.parallel.threads as u64;
+            if held && wanted > self.allowance.bytes && !(idle && self.allowance.grow(wanted)) {
                 self.waiting = Some(unit);
                 break;
             }
@@ -606,4 +656,64 @@ fn bad(what: &str) -> io::Error {
 
 fn stopped() -> io::Error {
     io::Error::other(Error::corrupt("the LZMA2 threads stopped"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A stream of stored chunks that can be cut every `unit` bytes.
+    fn stored(units: usize, unit: usize) -> (Vec<u8>, Vec<u8>) {
+        let data: Vec<u8> = (0..units * unit).map(|i| (i / 7 % 251) as u8).collect();
+        let mut stream = Vec::new();
+        for part in data.chunks(unit) {
+            for (i, chunk) in part.chunks(STEP).enumerate() {
+                stream.push(if i == 0 { COPY_AND_RESET } else { COPY });
+                stream.extend_from_slice(&((chunk.len() - 1) as u16).to_be_bytes());
+                stream.extend_from_slice(chunk);
+            }
+        }
+        stream.push(END);
+        (stream, data)
+    }
+
+    /// Reads it with an allowance far smaller than two of its units, and says
+    /// how many units were handed out.
+    fn units_handed_out(budget: u64, reads_first: bool) -> u64 {
+        let (stream, data) = stored(6, 2 << 20);
+        let parallel = Parallel {
+            threads: 4,
+            memory: 1 << 20,
+            stop_at: u64::MAX,
+            reads_first,
+        };
+        let budget = MemoryBudget::new(budget);
+        let mut reader = ParallelLzma2::new(
+            Box::new(Cursor::new(stream)),
+            1 << 16,
+            parallel,
+            budget.clone(),
+            CancelToken::new(),
+        );
+        let mut read = Vec::new();
+        reader.read_to_end(&mut read).unwrap();
+        assert_eq!(read, data);
+        let handed_out = reader.handed_out;
+        drop(reader);
+        assert_eq!(
+            budget.available(),
+            budget.total(),
+            "all of it is given back"
+        );
+        handed_out
+    }
+
+    #[test]
+    fn parts_larger_than_planned_for_are_side_by_side_if_the_budget_allows() {
+        for reads_first in [false, true] {
+            assert_eq!(units_handed_out(1 << 30, reads_first), 6);
+            // Not even two of them fit, so it is read in order.
+            assert_eq!(units_handed_out(4 << 20, reads_first), 0);
+        }
+    }
 }
