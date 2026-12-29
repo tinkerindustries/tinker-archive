@@ -1,0 +1,22 @@
+[package]
+name = "tinker-archive-testkit"
+description = "Test fixtures and hostile-archive builders. Never shipped."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+flate2.workspace = true
+tempfile.workspace = true
+
+# Phase 2 (ZIP): add ZIP fixture dependencies directly below this line.
+
+# Phase 3 (7z): add 7z fixture dependencies directly below this line.
+
+# Phase 4 (RAR): add RAR fixture dependencies directly below this line.
+
+[lints]
+workspace = true
