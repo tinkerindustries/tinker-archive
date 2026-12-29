@@ -74,7 +74,7 @@ PAGES = {
                                "<p style='margin-bottom:16px'>Start it from the Start menu, then open an archive or drop one on its window.</p>"
                                + tick("Start Tinker Archive") + tick("Choose default apps in Windows Settings")
                                + f"</div></div><div class=f>{keys(['Finish'])}</div>"),
-    "setup-5-remove": box("Remove Tinker Archive?<br><br>Your archives and the files you extracted are not touched.", ["Yes", "No"]),
+    "setup-5-remove": box("Remove Tinker Archive?<br><br>Your archives, the files you extracted and your settings are not touched.", ["Yes", "No"]),
     "setup-6-remove-running": box("Tinker Archive or tka is still running.<br><br>Close it or let it finish, then choose Try again. "
                                   "Nothing has been removed yet.", ["Try again", "Cancel"]),
 }

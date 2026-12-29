@@ -35,7 +35,14 @@ APP_16 = svg(16, f"""  <rect width="16" height="16" rx="3" fill="{MAT}"/>
   <rect x="2" y="9" width="12" height="5" rx="1" fill="{SIGNAL}"/>
   <path d="M4 11h1v3H4zM7 11h2v3H7zM11 11h1v3h-1z" fill="{INK}"/>""")
 
-# 24px, for 150% screens: the 16px drawing again, on this grid.
+# 20px, the small icon on 125% screens. Its own drawing: the 16px one would blur.
+APP_20 = svg(20, f"""  <rect width="20" height="20" rx="4" fill="{MAT}"/>
+  <path d="M6 12V3h5l3 3v6z" fill="{PAPER}"/>
+  <path d="M11 3l3 3h-3z" fill="{FOLD}"/>
+  <rect x="2" y="12" width="16" height="6" rx="1" fill="{SIGNAL}"/>
+  <path d="M5 14h1v4H5zM9 14h2v4H9zM14 14h1v4h-1z" fill="{INK}"/>""")
+
+# 24px, for 150% screens: the same again, on this grid.
 APP_24 = svg(24, f"""  <rect width="24" height="24" rx="4" fill="{MAT}"/>
   <path d="M7 14V4a1 1 0 0 1 1-1h5l4 4v7z" fill="{PAPER}"/>
   <path d="M13 3l4 4h-4z" fill="{FOLD}"/>
@@ -99,6 +106,11 @@ FILE_16 = svg(16, f"""  <path d="M2.5 .5h7l4 4v11h-11z" fill="{PAPER}" stroke="{
   <path d="M9.5 .5v4h4" fill="{FOLD}" stroke="{EDGE}"/>
   <path d="M1 7h14v4H1z" fill="{MAT}"/>
   <path d="M1 11h14v2H1z" fill="{SIGNAL}"/>""")
+FILE_20 = svg(20, f"""  <path d="M3.5 .5h9l4 4v15h-13z" fill="{PAPER}" stroke="{EDGE}"/>
+  <path d="M12.5 .5v4h4" fill="{FOLD}" stroke="{EDGE}"/>
+  <path d="M1 8h18v6H1z" fill="{MAT}"/>
+  <path d="M1 14h18v3H1z" fill="{SIGNAL}"/>
+  <path d="M4 15h1v2H4zM8 15h1v2H8zM11 15h1v2h-1zM15 15h1v2h-1z" fill="{INK}"/>""")
 FILE_24 = svg(24, f"""  <path d="M4.5 1.5h10l5 5v16h-15z" fill="{PAPER}" stroke="{EDGE}"/>
   <path d="M14.5 1.5v5h5" fill="{FOLD}" stroke="{EDGE}"/>
   <path d="M2 10h20v7H2z" fill="{MAT}"/>
@@ -107,7 +119,8 @@ FILE_24 = svg(24, f"""  <path d="M4.5 1.5h10l5 5v16h-15z" fill="{PAPER}" stroke=
 
 
 def icons():
-    made = {"app-16": APP_16, "app-24": APP_24, "app-macos": APP_MACOS, "app-macos-16": APP_MACOS_16, "file-16": FILE_16, "file-24": FILE_24}
+    made = {"app-16": APP_16, "app-20": APP_20, "app-24": APP_24, "app-macos": APP_MACOS, "app-macos-16": APP_MACOS_16, "file-16": FILE_16,
+            "file-20": FILE_20, "file-24": FILE_24}
     made |= {f"file-{name}": file_icon(word) for name, word in TYPES.items()}
     for name, text in made.items():
         (HERE / "icons" / f"{name}.svg").write_text(text, encoding="utf-8", newline="\n")
@@ -122,7 +135,7 @@ def shoot(browser, page, out, width, height, scale=1):
 
 def art(name, size):
     """Which drawing is used at which size. This is the table in packaging.md."""
-    small = "16" if size <= 20 else "24" if size <= 24 else None
+    small = size if size in (16, 20, 24) else None
     if name == "app":
         return HERE / "icons" / f"app-{small}.svg" if small else HERE.parent / "gui" / "app-icon.svg"
     if name == "macos":

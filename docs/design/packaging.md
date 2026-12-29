@@ -110,6 +110,31 @@ can also be tested without an installer. **Do not add a `[Registry]` section to 
   `HKCU\Software\TinkerArchive-Test-<pid>`, which they delete, and a temporary folder.
 - In an AppImage "this program" is `$APPIMAGE`, not the current executable, which is in a mount that disappears.
 
+### File names that look like options
+
+Today `request()` in `crates/gui/src/main.rs` takes `--extract-here` and `--extract-to` anywhere, drops everything that
+starts with `-psn_`, and has no `--`. A file named `--extract-to` would change the command, and one named `--integrate`
+could change the switches. The rules, for the build phase to put in:
+
+- **Options come first.** The first argument that is not one of ours ends them. From there on everything is a file.
+- **`--` ends them too** and is not itself a file. Only the first one does that.
+- **`--integrate` counts only as the very first argument**, with exactly one after it. If that is missing or unknown, or
+  more follows, it changes nothing and exits with 1.
+- `-psn_…` is dropped only on macOS, and only before the first file and before `--`.
+- **Every entry we write on Windows and Linux has `--` before the files.** No entry relies on the first rule alone.
+
+All the formats allow it. The desktop entry standard has arguments separated by spaces, with `%F` as one of them, and
+KDE and Nemo split their lines in the same way. Thunar puts quoted names in the place of `%F` and gives the line to
+`/bin/sh`. A Nautilus script is a shell script. In Explorer's commands `--` is an argument like any other. This is from
+the standard and the programs' code; checks 33 and 24 try it.
+
+*Why it matters most in Nautilus:* it passes bare names, and of files of every kind. The others pass full paths, which
+cannot start with `-`.
+
+An AppImage's own start code looks at the first argument that starts with `--`, wherever it is, and obeys it if it is
+one of its `--appimage-…` options. With `--` or our option in front, that is never a file. `AppRun` must pass `"$@"` on
+unchanged. `tka` has had `--` from the start.
+
 ### What is written on Windows
 
 All under `HKEY_CURRENT_USER`. `EXE` is the full path of `tinker-archive.exe`.
@@ -118,14 +143,14 @@ All under `HKEY_CURRENT_USER`. `EXE` is the full path of `tinker-archive.exe`.
 |---|---|---|---|
 | `open` | `Classes\<ProgID>` | (default) | `ZIP archive`, `7z archive`, `RAR archive`, `tar archive`, `gzip file` |
 | | `Classes\<ProgID>\DefaultIcon` | (default) | `"EXE",-<icon id>` |
-| | `Classes\<ProgID>\shell\open\command` | (default) | `"EXE" "%1"` |
+| | `Classes\<ProgID>\shell\open\command` | (default) | `"EXE" -- "%1"` |
 | | `Classes\<extension>\OpenWithProgids` | `<ProgID>` | empty string |
 | | `TinkerArchive\Capabilities` | `ApplicationName`, `ApplicationDescription`, `ApplicationIcon` | `Tinker Archive`, `Opens and extracts ZIP, 7z, RAR, tar and gzip archives`, `"EXE",-1` |
 | | `TinkerArchive\Capabilities\FileAssociations` | `<extension>` | `<ProgID>` |
 | | `RegisteredApplications` | `Tinker Archive` | `Software\TinkerArchive\Capabilities` |
 | `here` | `Classes\SystemFileAssociations\<extension>\shell\TinkerArchive.ExtractHere` | `MUIVerb`, `Icon`, `MultiSelectModel` | `Extract here`, `"EXE",-1`, `Player` |
-| | the same with `\command` | (default) | `"EXE" --extract-here "%1"` |
-| `folder` | as `here`, with `TinkerArchive.ExtractToFolder` | | `Extract to folder`, `--extract-to` |
+| | the same with `\command` | (default) | `"EXE" --extract-here -- "%1"` |
+| `folder` | as `here`, with `TinkerArchive.ExtractToFolder` | | `Extract to folder`, `"EXE" --extract-to -- "%1"` |
 | `path` | `HKCU\Environment` | `Path` | `…\bin` added at the end |
 
 | Extension | ProgID | Icon id |
@@ -257,10 +282,15 @@ what is on. `/LOG=file` and `/DIR=folder` work as usual. Exit code 0 is success.
    it would also make Setup tell people to close the app by hand, before it could offer to do it.
 2. `[UninstallRun]` calls `--integrate none`.
 3. Remove the files, the Start menu shortcut and the uninstall entry.
-4. Delete `settings.json` and `licences.txt` in `%APPDATA%\Tinker Archive`, and the folder if it is then empty.
+4. Delete `licences.txt` in `%APPDATA%\Tinker Archive`, which About writes again when it is opened, and the folder if it
+   is then empty. **Leave `settings.json`.**
 
-**What stays:** Explorer's own notes, such as its list of recently used programs, and `UserChoice` if the user had made
-the app the default. Windows then asks again at the next double-click (**not confirmed**, check 15).
+*Why the settings stay:* a zip copy uses the same file, and removing the installed copy must not reset it. The file
+holds four preferences and nothing about archives, and installing again finds them. The question says that they stay, so
+nobody has to guess. A box to delete them would be one more choice for very little.
+
+**What stays:** `settings.json`, Explorer's own notes, such as its list of recently used programs, and `UserChoice` if
+the user had made the app the default. Windows then asks again at the next double-click (**not confirmed**, check 15).
 
 ### Everything an install writes
 
@@ -363,12 +393,12 @@ and an AppImage has nothing that runs at install. For each file manager found on
     [Desktop Action extractHere]
     Name=Extract here
     Icon=tinker-archive
-    Exec="PROGRAM" --extract-here %F
+    Exec="PROGRAM" --extract-here -- %F
 
     # Nemo
     [Nemo Action]
     Name=Extract here
-    Exec="PROGRAM" --extract-here %F
+    Exec="PROGRAM" --extract-here -- %F
     Icon-Name=tinker-archive
     Selection=notnone
     Extensions=zip;7z;rar;tar;gz;tgz;001;
@@ -376,14 +406,14 @@ and an AppImage has nothing that runs at install. For each file manager found on
 
     # Nautilus. It runs a script in the folder being shown, with the names as arguments.
     #!/bin/sh
-    exec "PROGRAM" --extract-here "$@"
+    exec "PROGRAM" --extract-here -- "$@"
 
     <!-- Thunar -->
     <action>
     	<icon>tinker-archive</icon>
     	<name>Extract here</name>
     	<unique-id>tinker-archive-extract-here</unique-id>
-    	<command>"PROGRAM" --extract-here %F</command>
+    	<command>"PROGRAM" --extract-here -- %F</command>
     	<description>Extract with Tinker Archive</description>
     	<patterns>*.zip;*.7z;*.rar;*.tar;*.gz;*.tgz;*.001</patterns>
     	<other-files/>
@@ -409,7 +439,7 @@ and an AppImage has nothing that runs at install. For each file manager found on
     Name=Tinker Archive
     GenericName=Archive extractor
     Comment=Open and extract ZIP, 7z, RAR, tar and gzip archives
-    Exec=tinker-archive %F
+    Exec=tinker-archive -- %F
     TryExec=tinker-archive
     Icon=tinker-archive
     Terminal=false
@@ -460,18 +490,20 @@ calls `shell-changed` from each.
 
 Drawn by [`packaging/tools/icons.py`](packaging/tools/icons.py), as SVG in [`packaging/icons`](packaging/icons).
 
-**The app.** Up to 24px it has its own drawings on whole pixels, with three ticks.
+**The app.** At 16, 20 and 24px it has its own drawings on whole pixels, with three ticks.
 
 ![App icon](packaging/png/icons-app.png)
 
 | Pixels | Drawing |
 |---|---|
-| 16, 20 | `app-16.svg` |
+| 16 | `app-16.svg` |
+| 20, the small icon at 125% | `app-20.svg` |
 | 24 | `app-24.svg` |
 | 32, 40, 48, 64, 128, 256 | `gui/app-icon.svg` |
 
 **Archives.** A page that wears the app's label: the mat, with the ruler along its edge. The letters are for people
-whose Explorer hides extensions. They start at 32px; below that all five are the same drawing.
+whose Explorer hides extensions. They start at 32px. Below that all five are the same drawing: `file-16.svg`,
+`file-20.svg` and `file-24.svg`, one for each size, on whole pixels.
 
 ![File icons](packaging/png/icons-files.png)
 
@@ -506,7 +538,7 @@ one folder and print what to do next.
 
 | Option (`-Name` in PowerShell) | Does |
 |---|---|
-| `--out DIR` | Where results go. Default: `dist` in cargo's target folder |
+| `--out DIR` | Where results go. Default: `dist` in cargo's target folder; on Linux `target/dist`, as cargo may not be there |
 | `--dry-run` | Allows a changed work tree or a missing tag, and adds `-dev.<commit>` to file names |
 | `--skip-tests` | Leaves out the checks of `CLAUDE.md`. Refused without `--dry-run` |
 | `--sign` | Signs, and stops if it cannot. Without it the script says `NOT SIGNED` at the end |
@@ -514,7 +546,8 @@ one folder and print what to do next.
 
 Each script:
 
-1. Stops if a tool is missing, and lists all that are missing, with links. **It never installs anything.**
+1. Stops if a tool is missing, and lists all that are missing, with links. **It installs nothing on the machine.** The
+   Linux one looks for `docker` or `podman`, and whether it answers; the rest is in its image.
 2. Takes the version from `Cargo.toml`. Stops if the tree is changed or `HEAD` does not have the tag `v<version>`.
 3. Runs the checks of `CLAUDE.md`.
 4. Builds both programs, with `--locked`, in a target folder of their own under cargo's.
@@ -524,7 +557,8 @@ Each script:
 8. Lists each package's contents and stops if `UnRAR-LICENSE.md` or `THIRD-PARTY-NOTICES.txt` is missing.
 9. Writes `SHA256SUMS-<platform>`, keeps the debug symbols in `symbols/`, and prints sizes and what is unsigned.
 
-On the owner's PC the target folder is on F:, which is nearly full, so use `-Out` and `CARGO_TARGET_DIR` on D:.
+On the owner's PC the target folder is on F:, which is nearly full. For Windows use `-Out` and `CARGO_TARGET_DIR` on D:;
+for Linux `--out` is enough.
 
 **Version.** `version` in the workspace's `Cargo.toml` is the only place. A release is a PR that changes it and a new
 `CHANGELOG.md`, then the tag, then the three scripts, then joining the `SHA256SUMS` parts. Nothing else holds a number.
@@ -602,15 +636,73 @@ nothing unsigned. With one: `TKA_SIGN_IDENTITY` (a Developer ID), `--options run
 
 ### Linux: `release-linux.sh`
 
-**Builds in a container of Ubuntu 22.04**, from `packaging/linux/Containerfile`, with `podman` or `docker`. *Why:* a
-program built on the Linux machine's Ubuntu 26.04 would not start on anything older.
+**Everything runs in a container of Ubuntu 22.04**, with `docker` or `podman`, on the owner's Windows PC or on a Linux
+machine. The machine itself needs only bash, git and one of the two. *Why:* a program built on the Linux machine's
+Ubuntu 26.04 would not start on anything older, and nothing has to be installed there.
+
+**The image**, from `packaging/linux/Containerfile`, for `linux/amd64`:
+
+| In it | Pinned by |
+|---|---|
+| `ubuntu:22.04` | Digest, now `sha256:f8094bc50f643efc04935a4bc01e4050c7e117cfaefc6653c8215aa876f7762f` |
+| `build-essential`, `pkg-config`, `libfontconfig-dev`, `git`, `curl` | Ubuntu's own signatures. The versions are the day's |
+| `dpkg-dev`, `lintian`, `appstream`, `desktop-file-utils` | The same |
+| Rust, the version the release is built with, by `rustup-init` 1.29.4 | `sha256:dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13` |
+| `appimagetool-x86_64.AppImage` 1.9.1 | `sha256:ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0` |
+| `runtime-x86_64` of `type2-runtime` 20251108 | `sha256:2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d` |
+
+- A wrong hash stops the build of the image. Changing a version is a change to this file, in a PR.
+- A container has no FUSE, so unpack `appimagetool` in the image with `--appimage-extract` and run its `AppRun`.
+- Rust is in `/opt`, and the work is done by an ordinary user, `build`, who owns `/home/build`. *Why:* tests about file
+  permissions mean nothing as root.
+
+**A run**, the same on both systems:
+
+1. Build the image. After the first time that takes seconds.
+2. Pack the source with `git -c tar.umask=022 archive HEAD` and pipe it into `docker run -i`, where it is unpacked into
+   an emptied `/home/build/src`. The version, commit and commit time go in as environment variables, because there is no
+   `.git` inside.
+3. Check, build and package in the container, with cargo's home and target folder in `/home/build` too.
+4. Bring the finished files out with `docker cp` into `--out`, then remove the container.
+
+- *Why not mount the repository:* on Windows a mounted folder is slow and has no Unix file modes, and the `.git` of a
+  worktree points to a place that does not exist inside. An archive has the modes and line endings that git recorded.
+- **`/home/build` is a named volume, `tinker-archive-build`.** It keeps the crates and the target folder for the next
+  run, and nothing of the build lies in a Windows folder, so none of it on F:. The script ends by printing the command
+  that deletes the volume.
+- With `--dry-run` a changed tree is packed as it is: fill a temporary index (`GIT_INDEX_FILE`) with
+  `git read-tree HEAD` and `git add -A`, and archive what `git write-tree` returns. The real index and the stash are not
+  touched.
+
+**On Windows:**
+
+    # Git Bash
+    packaging/release-linux.sh --out D:/tinker-archive-release
+
+    # PowerShell. Not plain `bash`, which can be WSL's
+    & "C:\Program Files\Git\bin\bash.exe" packaging/release-linux.sh --out D:/tinker-archive-release
+
+- Git Bash rewrites arguments such as `/home/build` into Windows paths. The script sets `MSYS_NO_PATHCONV=1`, and turns
+  `--out` into the form `D:/…` with `cygpath -m`.
+- **Give `--out` on D:.** Its default is in the repository, which is on F:. Only the finished files go there.
+- The scripts keep LF, because `.gitattributes` says so for every text file, whatever `core.autocrlf` is.
+- A file copied to Windows loses its executable mark. That changes nothing: a downloaded AppImage has none either, and
+  the deb and the tarball keep theirs inside.
+- Docker Desktop keeps images and volumes in one file on C:, 22.5 GB today. It grows, and does not shrink by itself when
+  the volume is deleted.
+
+**Tried on the owner's PC**, from Git Bash with an image that was there: the source piped in, its modes and line
+endings, a volume owned by an ordinary user, `docker cp` out, and packing a changed tree. **Not tried:** building this
+image or the programs in it, `podman`, and whether `cargo test` passes without a display. If some tests need one, say
+which in the PR and run them on the Linux machine, as `crates/gui/scripts/check.sh` already is.
 
 - **deb:** `dpkg-deb --build --root-owner-group` on the shared tree. `Depends` comes from `dpkg-shlibdeps`; add the
   libraries that are only loaded while running (`libxkbcommon0`, and the X11, Wayland and OpenGL ones the build phase
   finds with `LD_DEBUG=libs`). `Recommends: xdg-desktop-portal`, for the file pickers. `Section: utils`. RAR support is
   not free software in Debian's sense, so this is a package to download, not one for Debian.
-- **AppImage:** `appimagetool` 1.9.1 with a runtime file given by hand (`--runtime-file`), both checked against hashes
-  in the script. *Why:* otherwise the tool downloads whatever the runtime is that day.
+- **AppImage:** `appimagetool` with the image's runtime file, `--runtime-file`. *Why:* otherwise the tool downloads
+  whatever the runtime is that day.
+- **Checks of the packages:** `lintian`, `appstreamcli validate --no-net` and `desktop-file-validate`, in the container.
 - **tarball:** sorted names, owner 0, the commit's time.
 
 Signing: none. `SHA256SUMS` is what there is.
@@ -639,7 +731,8 @@ For the README, under a new heading `Download`:
 > - Check a download: `certutil -hashfile FILE SHA256`, `shasum -a 256 FILE` or `sha256sum FILE`, against `SHA256SUMS`.
 
 Also in the README: what each download is, how to get `tka` on `PATH`, that Windows 11 has the commands under
-`Show more options` and macOS under `Services`, and how to remove everything.
+`Show more options` and macOS under `Services`, and how to remove everything, with the settings folder
+`%APPDATA%\Tinker Archive` to delete by hand.
 
 **Release notes** come from `packaging/release-notes.md`: what changed, the downloads, the warning above, that RAR
 reading uses UnRAR under its own licence, and the Slint badge with its link, as in the README.
@@ -683,7 +776,7 @@ click. **Install** needs something from [section 10](#10-what-each-machine-needs
 | 7 | `Path` tests: kept type, unexpanded variables, already there, last, only one, missing, unreadable | W | Auto |
 | 8 | Entries of another copy are kept. Entries of a copy that is gone are repaired | W L | Auto |
 | 9 | Installing with nothing ticked adds no association, command or `Path` entry | W | Auto, install |
-| 10 | Install, use, uninstall into a test folder: before and after are the same | W | Auto, install |
+| 10 | Install, use, uninstall into a test folder: before and after are the same, but for `settings.json`, which stays | W | Auto, install |
 | 11 | The choices page: all off the first time, then what is on now, also after a change in Settings | W | Person, install |
 | 12 | A silent upgrade keeps the switches. `/TASKS=""` turns them off | W | Auto, install |
 | 13 | No program's default changed. `.zip` still opens with what it did | W | Person, install |
@@ -697,15 +790,27 @@ click. **Install** needs something from [section 10](#10-what-each-machine-needs
 | 21 | 1, 5, 16 and 100 archives selected: one window, all extracted. All parts of a RAR set: one archive | W | Person |
 | 22 | Both services in Finder's menu, for one and several archives, app running or not, on from the start or not | M | Person |
 | 23 | The dmg, downloaded with a browser: the steps in the README are what happens. `tka` from Terminal then works | M | Person |
-| 24 | Dolphin, Nemo, Nautilus, Thunar: both commands, with spaces, quotes, `$` and `%` in names, one and several files | L | Person, install |
+| 24 | Dolphin, Nemo, Nautilus, Thunar: both commands, with spaces, quotes, `$` and `%` in names, and `--extract-to.zip`, one and several files | L | Person, install |
 | 25 | Files written for each file manager are as in section 4. Thunar's other actions are byte for byte the same | L | Auto |
-| 26 | The deb installs and removes cleanly on Ubuntu 22.04 and 26.04. `lintian` has no errors that are not explained | L | Auto, install |
-| 27 | Icons at 100, 150 and 200%, in Explorer, the taskbar, Finder, the Dock and Linux menus | W M L | Person |
-| 28 | The AppImage and tarball start on the oldest system named. The link named `tka` works | L | Auto, install |
+| 26 | The deb installs and removes cleanly in containers of Ubuntu 22.04 and 26.04. `lintian` has no errors that are not explained | L | Auto |
+| 27 | Icons at 100, 125, 150 and 200%, in Explorer, the taskbar, Finder, the Dock and Linux menus | W M L | Person |
+| 28 | In containers of Ubuntu 22.04 and Debian 12, from the AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`) and the tarball: `tka --version`, also by the link, and `--integrate none`. The window opens on the Linux machine | L | Auto, then person |
 | 29 | `man tka`, and `tka <Tab>` in bash, zsh and fish, after installing the deb | L | Person, install |
 | 30 | `tka-bench` with and without Control Flow Guard, on a quiet machine | W | Auto |
 | 31 | The Settings section: each box, a failure, and the smallest window | W L | Person, partly auto |
-| 32 | No script uploads, tags or changes anything outside its folders | W M L | Read the scripts |
+| 32 | No script uploads, tags or changes anything outside its folders, and its own image, container and volume | W M L | Read the scripts |
+| 33 | Names that look like options, below | W M L | Auto |
+
+**Check 33** is in `cargo test`, with files named `--integrate`, `none`, `--extract-here`, `--extract-to`, `--`,
+`-psn_1.zip` and `--appimage-help`:
+
+- `request()` with each of them after `--`, and after a first ordinary file: the command stays, and every name comes out
+  as a file, in order. `--integrate none` after `--` or after a file is two files and changes nothing. `--integrate`
+  alone, with an unknown word and with a third argument: exit code 1, nothing changed.
+- Every entry the app writes, in the test key or the temporary folder: read the line back, put the names in where the
+  system would, split it as that system does (`CommandLineToArgvW`, the desktop entry rules, `/bin/sh`), and give the
+  result to `request()`. The command and the files must be right. For Nautilus, run the script itself with a
+  stand-in for the program that prints its arguments. An entry without `--` fails the test.
 
 ### Trying the installer on the owner's PC
 
@@ -718,11 +823,12 @@ administrator and a restart, so it is the owner's decision.
 1. Refuse to start if the app is installed, or if any key of section 2 exists.
 2. Save a copy of these, as text: `HKCU\Software\Classes`, `HKCU\Software\RegisteredApplications`,
    `HKCU\Software\TinkerArchive`, `HKCU\Environment`, the user's `Uninstall` key, and file lists of the test folder's
-   parent, the Start menu and `%APPDATA%\Tinker Archive`. Keep the user's settings file aside and put it back.
+   parent, the Start menu and `%APPDATA%\Tinker Archive`. Copy the user's settings file aside, and put it back at the
+   end.
 3. Install silently to `D:\tka-install-test`, first with no choices, then with all four. Compare with the expected list.
 4. Extract an archive with the installed `tka`, and with `--extract-here`.
-5. Uninstall silently, save again and compare. Report every difference, leave out only what Explorer writes itself, by
-   name, and **repair nothing**: print the saved `Path` instead.
+5. Uninstall silently, save again and compare. `settings.json` must still be there. Report every difference, leave out
+   only what Explorer writes itself, by name, and **repair nothing**: print the saved `Path` instead.
 
 It changes the real registry for under a minute, so the owner is asked first. It does not need administrator rights.
 
@@ -737,20 +843,20 @@ of the work: `winresource`, `clap_mangen` and `resvg`, all MIT or MIT and Apache
 | Windows | Windows Sandbox (a Windows feature; administrator and restart) | Checks 5, 13 to 21 | Part of Windows, size not found | Windows' |
 | Windows | Already there: Rust, Visual C++, the Windows SDK with `rc` and `signtool` | | | |
 | Mac | Nothing expected: Rust and Xcode's command line tools are there | | | |
-| Linux | **`podman`**, unless `docker` is there | The Ubuntu 22.04 build | About 100 MB with what it needs, estimate | Apache-2.0 |
-| Linux | The container: `ubuntu:22.04`, `build-essential`, `pkg-config`, `libfontconfig-dev`, `dpkg-dev`, Rust | The same | 1 to 2 GB on disk, estimate | Various free ones; nothing of it is shipped but glibc's and gcc's linked parts |
-| Linux | **`appimagetool` 1.9.1** and its runtime | The AppImage | 15.1 MB and 0.9 MB | MIT |
-| Linux | `lintian`, `appstream`, `desktop-file-utils` | Checking the packages | About 50 MB, estimate | GPL, not shipped |
+| Linux build, on the Windows PC | Nothing: Docker Desktop is there and runs Linux containers (29.10.2) | `release-linux.sh` | The image and volume on C:, 5 to 10 GB, estimate | |
+| Linux build, on the Linux machine | Nothing, if `docker` or `podman` is there. Otherwise build on the Windows PC | The same | The same | |
+| In the image, not on a machine | The table in [section 7](#linux-release-linuxsh) | The same | In the figure above | Various free ones, some GPL. Only `appimagetool`'s runtime (MIT) and the linked parts of glibc and gcc are shipped |
 | Linux | Dolphin, Nemo and Thunar, best in a virtual machine or a container with a display | Check 24 | Several hundred MB, estimate | GPL, not shipped |
 
-I did not look at the Mac or the Linux machine. The scripts' first step lists what is really missing.
+I did not look at the Mac or the Linux machine, so whether the second has `docker` or `podman` is open. The scripts'
+first step lists what is really missing.
 
 ## 11. Open questions
 
 | # | For the owner | Recommendation |
 |---|---|---|
 | 1 | Do you own `tinker-archive.dev`, or want an identifier from another domain? | No domain: `io.github.tinkerindustries.TinkerArchive`. It needs only that the GitHub name stays yours |
-| 2 | May Inno Setup, and on Linux `podman` and `appimagetool`, be installed? | Yes. Without them there is no installer, AppImage or deb for older systems |
+| 2 | May Inno Setup be installed on the Windows PC? | Yes. Without it there is no installer. The Linux packages need nothing installed: Docker is there, and the tools are in the image |
 | 3 | Windows Sandbox for the tests? | Yes, once. It keeps most of the trying-out away from your own registry |
 | 4 | Is this commercial work? Inno Setup asks for-profit organisations, and individuals in for-profit work, with over US$5,000 a year to buy a licence. Donations count | It is a request, not a condition. Buy one if that is you |
 | 5 | Certificates, later? | Not for the first release. Apple's is US$99 a year and ends the warnings there. Microsoft's Artifact Signing starts at US$9.99 a month, for organisations in some countries and individuals in the US and Canada; SmartScreen still warns until the app has a reputation. SignPath's free signing for open source does not allow proprietary parts, so UnRAR probably rules it out |
@@ -835,10 +941,18 @@ Read on 30 December 2026, except where a line says otherwise.
   [their file](https://github.com/xfce-mirror/thunar/blob/master/thunar-uca/thunar-uca-model.c),
   [Thunar's archive plugin](https://docs.xfce.org/xfce/thunar/archive)
 - [AppImage's variables](https://docs.appimage.org/packaging-guide/environment-variables.html),
-  [appimagetool](https://github.com/AppImage/appimagetool), [its runtime](https://github.com/AppImage/type2-runtime),
+  [appimagetool 1.9.1](https://github.com/AppImage/appimagetool/releases/tag/1.9.1),
+  [its runtime](https://github.com/AppImage/type2-runtime/releases/tag/20251108) and
+  [how that reads options](https://github.com/AppImage/type2-runtime/blob/main/src/runtime/runtime.c),
   [Debian policy](https://www.debian.org/doc/debian-policy/ch-files.html),
   [desktop entries](https://specifications.freedesktop.org/desktop-entry/latest/) and
+  [their `Exec` line](https://specifications.freedesktop.org/desktop-entry/latest/exec-variables.html), and
   [default applications](https://specifications.freedesktop.org/mime-apps/latest/)
+- How menu lines become arguments: [KDE](https://github.com/KDE/kio/blob/master/src/core/desktopexecparser.cpp) and
+  [Nemo](https://github.com/linuxmint/nemo/blob/master/libnemo-private/nemo-action.c)
+- The hashes of section 7: GitHub's own for the two AppImage files,
+  [rustup's](https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init.sha256), and Docker
+  Hub's digest for `ubuntu:22.04`
 - [SignPath's terms](https://signpath.org/terms.html)
 
 Not read, because the pages did not load or turned scripts away: Microsoft's questions and answers on Smart App Control,
