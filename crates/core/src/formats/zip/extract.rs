@@ -34,8 +34,10 @@ use crate::util::lock;
 /// worker keeps.
 const SMALL: u64 = 1 << 20;
 /// Larger deflate data is decoded whole if the memory budget has room, up to
-/// this much on each side.
-const WHOLE: u64 = 256 << 20;
+/// this much on each side. Kept low: every thread may hold both sides of an
+/// entry, and for larger ones that costs much memory and gains little over
+/// streaming (docs/benchmarks.md).
+const WHOLE: u64 = 4 << 20;
 /// How much is read ahead for a run of small entries.
 const READ_AHEAD: u64 = 1 << 20;
 /// Read buffer of a streamed entry.
