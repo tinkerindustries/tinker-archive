@@ -487,6 +487,19 @@ impl<'a> Output<'a, '_> {
     }
 }
 
+/// What a part of `unit` bytes holds while it is decoded: its output, a
+/// dictionary and its packed data, taken to have shrunk as the whole stream
+/// did, with an eighth to spare. The decoder keeps to its allowance by what
+/// parts really cost, so a wrong guess costs speed and not memory.
+fn part_memory(unit: u64, dictionary: u64, packed: u64, unpacked: u64) -> u64 {
+    let share = u128::from(unit) * u128::from(packed) / u128::from(unpacked.max(1));
+    let share = u64::try_from(share).unwrap_or(u64::MAX).min(unit);
+    let part = unit
+        .saturating_add(dictionary.min(unit))
+        .saturating_add(share);
+    part.saturating_add(part / 8)
+}
+
 /// The most files a block may have for the thread that reads it to decode its
 /// first LZMA2 unit.
 const READS_FIRST: usize = 1000;
@@ -501,6 +514,8 @@ struct Wanted {
     /// How far apart its LZMA2 stream is likely to be cut, or 0 if it has
     /// none.
     unit: u64,
+    /// What one such part is likely to hold in memory while it is decoded.
+    part: u64,
 }
 
 /// How the threads and memory are shared out.
@@ -642,12 +657,13 @@ impl Reading<'_> {
                 // It is refused when its turn comes, and takes nothing.
                 _ => continue,
             };
-            let mut unit = 0;
+            let (mut unit, mut part) = (0, 0);
             for coder in &block.coders {
                 if coder.method == Method::Lzma2 {
                     let dictionary = u64::from(lzma2_dictionary(coder)?);
                     // What 7-Zip puts between two places a stream can be cut.
                     unit = unit.max((4 * dictionary).clamp(MIB, 256 * MIB));
+                    part = part.max(part_memory(unit, dictionary, block.packed(), coder.size));
                 }
             }
             let mut size = 0_u64;
@@ -662,6 +678,7 @@ impl Reading<'_> {
                 size,
                 memory,
                 unit,
+                part,
             });
         }
         Ok(wanted)
@@ -712,7 +729,7 @@ impl Reading<'_> {
         for (block, share) in shares {
             let fair = spare / sharing as u64 * share as u64;
             let allowance = fair.min((share as u64 + 1) * 3 * block.unit);
-            let parts = usize::try_from(allowance / (3 * block.unit)).unwrap_or(usize::MAX);
+            let parts = usize::try_from(allowance / block.part.max(1)).unwrap_or(usize::MAX);
             let share = share.min(parts);
             if share < 2 {
                 continue;
