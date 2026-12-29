@@ -109,13 +109,12 @@ fn xz_streams_from_the_xz_tool() {
 }
 
 /// 7-Zip, or `None` with the test marked as skipped.
-fn seven_zip(test: &str) -> Option<&'static Path> {
-    let path = Path::new(r"C:\Program Files\7-Zip\7z.exe");
-    if path.is_file() {
-        return Some(path);
+fn seven_zip(test: &str) -> Option<PathBuf> {
+    let found = tinker_archive_testkit::seven_zip();
+    if found.is_none() {
+        skip(&format!("{test}: 7-Zip is not installed"));
     }
-    skip(&format!("{test}: 7-Zip is not installed"));
-    None
+    found
 }
 
 fn run_tool(tool: &Path, current: &Path, arguments: &[&OsStr]) {
@@ -221,6 +220,7 @@ fn what_seven_zip_writes() {
     let Some(tool) = seven_zip("what_seven_zip_writes") else {
         return;
     };
+    let tool = tool.as_path();
     let work = Fixture::new();
     let sources = work.root().join("src");
     write_sources(&sources);
@@ -267,6 +267,7 @@ fn what_the_testkit_writes() {
     let Some(tool) = seven_zip("what_the_testkit_writes") else {
         return;
     };
+    let tool = tool.as_path();
     let text: Vec<u8> = (0..30_000)
         .flat_map(|i| format!("{i} ").into_bytes())
         .collect();

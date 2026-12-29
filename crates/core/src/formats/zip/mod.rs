@@ -18,7 +18,8 @@
 //!   in the end record has to agree with it in the bits it has.
 //! - **Names**: the Info-ZIP Unicode path field if its checksum matches the
 //!   stored name, else UTF-8 if flagged, else code page 437; a name written on
-//!   Unix or macOS that is valid UTF-8 is taken as such without the flag.
+//!   Unix or macOS that is valid UTF-8 is taken as such without the flag, and
+//!   one that is not keeps its bytes where file names may be any bytes (Linux).
 //! - **Times**: NTFS, then the extended timestamp, then the old Unix fields,
 //!   all of which are UTC; else the DOS time, which is local time.
 //!

@@ -280,6 +280,15 @@ impl Archive for SevenZArchive {
     ) -> Result<()> {
         // Listing asks no password for the sake of a link's target.
         self.read_targets(job, 0..self.model.files.len(), None)?;
+        self.list_sizes(job, visit)
+    }
+
+    /// The header has everything but the targets of links.
+    fn list_sizes(
+        &mut self,
+        job: &JobContext,
+        visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
+    ) -> Result<()> {
         for index in 0..self.model.files.len() {
             job.check_cancelled()?;
             if visit(&self.entry(index)).is_break() {

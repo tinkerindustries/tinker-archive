@@ -71,11 +71,7 @@ fn time(fixture: &Fixture, path: &Path, threads: usize, write: bool) -> Duration
 
 /// 7-Zip doing the same, if it is installed.
 fn seven_zip(fixture: &Fixture, path: &Path, write: bool) -> Option<Duration> {
-    let tool = Path::new(r"C:\Program Files\7-Zip\7z.exe");
-    if !tool.is_file() {
-        return None;
-    }
-    let mut command = Command::new(tool);
+    let mut command = Command::new(tinker_archive_testkit::seven_zip()?);
     if write {
         let mut to = std::ffi::OsString::from("-o");
         to.push(fixture.out());

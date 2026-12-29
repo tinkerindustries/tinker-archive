@@ -262,6 +262,51 @@ fn encrypted_names() {
     let job = JobContext::new().with_password_provider(provider.clone());
     extracts(&bytes, &files, &job, "encrypted names");
     assert_eq!(provider.asked.load(Ordering::Relaxed), 1);
+
+    // Nor when a listing comes first, and the folder is chosen from it.
+    let provider = passwords(&["secret"]);
+    let job = JobContext::new().with_password_provider(provider.clone());
+    let mut archive = engine::open(&path, &job).unwrap();
+    let limits = SinkOptions::for_archive(archive.as_ref()).limits;
+    engine::list(archive.as_mut(), &job, &limits, &mut |_| {
+        ControlFlow::Continue(())
+    })
+    .unwrap();
+    let destination = Destination::Auto {
+        base: fixture.out(),
+        folder: "a".into(),
+    };
+    let options = SinkOptions::for_archive(archive.as_ref());
+    let all = Selection::All;
+    let outcome = engine::extract(archive.as_mut(), &destination, &all, options, &job);
+    assert!(outcome.is_success(), "{outcome:?}");
+    assert_eq!(provider.asked.load(Ordering::Relaxed), 1);
+}
+
+/// Extracting into a folder lists first for the sizes, and that must not decode
+/// for a link's target: extraction does, counting it against the limits and only
+/// for a link that is selected.
+#[test]
+fn a_link_is_read_once_and_counts_towards_the_limits() {
+    let files = [("big", sample(4, 100_000)), ("link", b"big".to_vec())];
+    let bytes = SevenZ::new()
+        .solid(&[Coding::Lzma2], &files)
+        .unix_mode(0o120_777)
+        .build();
+    let fixture = Fixture::new();
+    let path = fixture.archive("a.7z", &bytes);
+    let job = JobContext::new();
+    let mut archive = engine::open(&path, &job).unwrap();
+    let mut options = SinkOptions::for_archive(archive.as_ref());
+    options.limits.max_total_bytes = Some(1000);
+    let outcome = engine::extract(
+        archive.as_mut(),
+        &Destination::Folder(fixture.out()),
+        &Selection::Indices(BTreeSet::from([1])),
+        options,
+        &job,
+    );
+    assert_eq!(error_kind(&outcome), Some(ErrorKind::LimitExceeded));
 }
 
 #[test]

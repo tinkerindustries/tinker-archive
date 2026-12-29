@@ -29,6 +29,7 @@ a split set: find the first, and report every part from `volumes()`, so that non
 | `lists_cheaply` | `true` if listing reads an index. Then the layout is planned from a first listing. ZIP, 7z and RAR: `true` |
 | `verifies_content` | `false` only if a successful test proves nothing about contents |
 | `list(job, visit)` | Call `visit` for each entry in archive order until it returns `Break`. It may be called again |
+| `list_sizes(job, visit)` | Optional. As `list`, leaving out what would have to be decoded, such as 7z link targets |
 | `extract(job, selection, sink)` | Claim the selected entries, write them, return `Err` only for what ends the archive |
 
 `list` and `extract` must give the same entries with the same `index`, counted from 0 in archive order. Fill in every

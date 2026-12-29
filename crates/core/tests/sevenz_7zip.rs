@@ -16,6 +16,7 @@ use engine::{
     Entry, ErrorKind, JobContext, Outcome, Password, PasswordProvider, PasswordReply,
     PasswordRequest,
 };
+use tinker_archive_testkit::seven_zip;
 use tinker_archive_testkit::sevenz::{Bcj, Coding, SevenZ};
 
 struct Secret;
@@ -228,22 +229,6 @@ fn write_one(name: &str, coding: &[Coding]) {
         .directory("sub")
         .build();
     fs::write(fixtures().join(format!("{name}.7z")), archive).unwrap();
-}
-
-/// 7-Zip, if there is one.
-fn seven_zip() -> Option<PathBuf> {
-    let candidates = [
-        std::env::var_os("TKA_7Z").map(PathBuf::from),
-        Some(PathBuf::from(r"C:\Program Files\7-Zip\7z.exe")),
-        Some(PathBuf::from("7zz")),
-        Some(PathBuf::from("7z")),
-    ];
-    candidates.into_iter().flatten().find(|path| {
-        Command::new(path)
-            .arg("i")
-            .output()
-            .is_ok_and(|output| output.status.success())
-    })
 }
 
 fn sevenz(program: &Path, folder: &Path, arguments: &[&str]) {

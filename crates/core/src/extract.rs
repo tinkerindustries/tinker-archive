@@ -112,7 +112,13 @@ pub fn extract(
     job: &JobContext,
 ) -> Outcome {
     let survey = if archive.lists_cheaply() && archive.path().is_some() {
-        match top_names(archive, selection, &options, job, Read::Whole) {
+        // Only choosing a folder needs the names, which depend on where links
+        // point.
+        let read = match destination {
+            Destination::Auto { .. } => Read::Whole,
+            _ => Read::Sizes,
+        };
+        match top_names(archive, selection, &options, job, read) {
             Ok(survey) => {
                 warn_low_space(destination, survey.bytes, job);
                 Some(survey)
@@ -333,6 +339,8 @@ enum Read {
     Until(usize),
     /// All of it, to add up the sizes. Two names are kept.
     Whole,
+    /// All of it for the sizes alone, with [`Archive::list_sizes`].
+    Sizes,
 }
 
 /// What a listing says extraction would write.
@@ -357,13 +365,14 @@ fn top_names(
     let wanted = match read {
         Read::Until(wanted) => wanted,
         Read::Whole => 2,
+        Read::Sizes => 0,
     };
     let mut names: Vec<(Vec<u8>, OsString)> = Vec::new();
     let mut declared = Declared::new(&options.limits, archive, true);
     let mut exceeded = None;
     let progress = job.progress().clone();
     let cheap = archive.lists_cheaply();
-    let listed = archive.list(job, &mut |entry| {
+    let mut visit = |entry: &Entry| {
         let selected = selection.contains(entry) && !options.leaves_out(entry);
         let input = progress.input_done.load(Ordering::Relaxed);
         // What a stream skips is decoded all the same.
@@ -383,12 +392,16 @@ fn top_names(
                 names.push((key, name.clone()));
             }
         }
-        if names.len() < wanted || matches!(read, Read::Whole) {
+        if names.len() < wanted || !matches!(read, Read::Until(_)) {
             ControlFlow::Continue(())
         } else {
             ControlFlow::Break(())
         }
-    });
+    };
+    let listed = match read {
+        Read::Sizes => archive.list_sizes(job, &mut visit),
+        Read::Until(_) | Read::Whole => archive.list(job, &mut visit),
+    };
     match (listed, exceeded) {
         // Declared sizes or counts are over a limit: write nothing.
         (_, Some(error)) => Err(error),

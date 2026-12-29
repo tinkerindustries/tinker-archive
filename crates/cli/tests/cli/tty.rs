@@ -224,3 +224,24 @@ fn row59_a_password_is_asked_for_three_times() {
         assert_eq!(work.path("secret.txt").exists(), code == 0);
     }
 }
+
+#[test]
+fn a_7z_with_encrypted_names_is_asked_for_once() {
+    use tinker_archive_testkit::sevenz::{Coding, SevenZ};
+
+    let coding = [Coding::Lzma2, Coding::Aes("right")];
+    let archive = SevenZ::new()
+        .file(&coding, "secret.txt", "s")
+        .header_coding(&coding)
+        .build();
+    let mut work = Work::new();
+    work.archive("a.7z", archive);
+    let mut session = Session::start(&work, "a.7z", &[]);
+    session.wait_for("Password for a.7z: ", 1);
+    session.answer("right");
+    let (code, seen) = session.end();
+    assert_eq!(code, 0, "{seen}");
+    assert_eq!(seen.matches("Password for").count(), 1, "{seen}");
+    assert!(!seen.contains("Try again"), "{seen}");
+    assert_eq!(work.read("secret.txt"), "s");
+}
