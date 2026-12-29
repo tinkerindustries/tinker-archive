@@ -7,6 +7,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use tinker_archive_unrar as unrar;
 
+use crate::cp437;
 use crate::entry::{CivilTime, EntryPath};
 use crate::error::{Damage, Error, IoOp, Limit};
 use crate::job::CancelToken;
@@ -365,10 +366,11 @@ fn legacy_name(
                 };
                 return EntryPath::decoded(raw, name);
             }
-            // APFS takes only UTF-8. UnRAR's reading is no use there: on macOS
-            // it stops at the first byte that is not.
+            // APFS takes only UTF-8, so such bytes are read as code page 437,
+            // as for ZIP. UnRAR's reading is no use there: on macOS it stops at
+            // the first byte that is not UTF-8.
             Err(_) if os == "macos" => {
-                let name = String::from_utf8_lossy(&raw).into_owned();
+                let name = cp437::decode(&raw);
                 return EntryPath::decoded(raw, name);
             }
             // On other Unixes such bytes are written as they are.
@@ -473,9 +475,9 @@ mod tests {
             assert!(!name(os).is_exact(), "{os}");
             assert_eq!(name(os).raw(), b"dir/caf\x82.txt", "{os}");
         }
-        // macOS: a name APFS takes, with all the rest of it kept.
+        // macOS: code page 437, so that the name is one APFS takes.
         assert!(name("macos").is_exact());
-        assert_eq!(name("macos").as_str(), "dir/caf\u{fffd}.txt");
+        assert_eq!(name("macos").as_str(), "dir/café.txt");
     }
 
     #[test]

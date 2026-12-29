@@ -47,6 +47,9 @@ struct Slot {
     solid: bool,
     encrypted: bool,
     password_check: bool,
+    /// Decoding it shows whether a password is right: it has data of its own, or
+    /// is a link that stores where it points.
+    tells: bool,
     /// For a file copy, the entry it repeats.
     copy_of: Option<u64>,
     packed: u64,
@@ -86,6 +89,25 @@ impl Plan {
             }
         }
         start
+    }
+
+    /// The encrypted entries to try a password on, the quickest to decode
+    /// first. An empty file or a directory "opens" with any password, so those
+    /// are tried only when there is nothing else.
+    fn candidates(&self) -> Vec<usize> {
+        let cost = self.decoding_costs();
+        let mut wanted: Vec<usize> = self
+            .unchecked
+            .keys()
+            .map(|&index| index as usize)
+            .filter(|&index| self.slots[index].selected || self.slots[index].decode)
+            .collect();
+        if wanted.iter().any(|&index| self.slots[index].tells) {
+            wanted.retain(|&index| self.slots[index].tells);
+        }
+        wanted.sort_by_key(|&index| (cost[index], index));
+        wanted.truncate(TRIALS);
+        wanted
     }
 
     /// For each entry, the bytes to be decoded to have it, as declared.
@@ -128,7 +150,7 @@ impl Plan {
 fn plan(archive: &RarArchive, job: &JobContext, selection: &Selection) -> Result<Plan> {
     let mut plan = Plan::default();
     let mut copies: Vec<(u64, String)> = Vec::new();
-    let mut scanner = Scanner::new(archive, job)?;
+    let mut scanner = Scanner::new(archive, job, false)?;
     loop {
         let Scanned { index, item } = match scanner.next(job) {
             Ok(Some(scanned)) => scanned,
@@ -160,6 +182,11 @@ fn plan(archive: &RarArchive, job: &JobContext, selection: &Selection) -> Result
             solid: item.solid,
             encrypted: item.encrypted,
             password_check: item.password_check,
+            tells: match item.kind {
+                Kind::File => item.size != Some(0),
+                Kind::StoredSymlink => true,
+                _ => false,
+            },
             packed: item.packed,
             size: item.size,
             ..Slot::default()
@@ -199,7 +226,7 @@ fn find_sources(
         .iter()
         .map(|(_, name)| (name.as_str(), Vec::new()))
         .collect();
-    let mut scanner = Scanner::new(archive, job)?;
+    let mut scanner = Scanner::new(archive, job, false)?;
     loop {
         match scanner.next(job) {
             Ok(Some(Scanned { index, item })) => {
@@ -446,31 +473,20 @@ impl Run<'_> {
 
     /// Settles the password for entries that only decoding can check.
     fn unlock_unchecked(&mut self) -> Result<()> {
-        let cost = self.plan.decoding_costs();
-        let mut wanted: Vec<(usize, &String)> = self
-            .plan
-            .unchecked
-            .iter()
-            .map(|(&index, name)| (index as usize, name))
-            .filter(|&(index, _)| {
-                let slot = &self.plan.slots[index];
-                slot.selected || slot.decode
-            })
-            .collect();
-        wanted.sort_by_key(|&(index, _)| (cost[index], index));
-        wanted.truncate(TRIALS);
-        let Some(&(_, name)) = wanted.first() else {
+        let wanted = self.plan.candidates();
+        let Some(&first) = wanted.first() else {
             return Ok(());
         };
+        let name = self.plan.unchecked.get(&(first as u64));
         let found = self
             .job
-            .unlock(&self.archive.first, Some(name), |password| {
+            .unlock(&self.archive.first, name.map(String::as_str), |password| {
                 // Held for the trial only, not while the next one is asked for.
                 let _decoder = self
                     .job
                     .memory()
                     .reserve(self.plan.memory(), self.job.cancel_token())?;
-                for &(index, _) in &wanted {
+                for &index in &wanted {
                     if self.opens(index, password)? {
                         return Ok(Trial::Opened(password.clone()));
                     }
@@ -804,5 +820,38 @@ pub(super) fn run(
     match plan.error {
         Some(error) => Err(error),
         None => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A plan for encrypted files of these sizes, each on its own.
+    fn plan(sizes: &[u64]) -> Plan {
+        Plan {
+            slots: sizes
+                .iter()
+                .map(|&size| Slot {
+                    selected: true,
+                    size: Some(size),
+                    tells: size != 0,
+                    ..Slot::default()
+                })
+                .collect(),
+            unchecked: (0..sizes.len() as u64)
+                .map(|index| (index, format!("{index}")))
+                .collect(),
+            ..Plan::default()
+        }
+    }
+
+    #[test]
+    fn a_password_is_tried_on_what_can_show_that_it_is_wrong() {
+        assert_eq!(plan(&[0, 900, 5, 40, 7000]).candidates(), [2, 3, 1]);
+        assert_eq!(plan(&[0, 0, 9]).candidates(), [2]);
+        // With nothing but empty files, any password will do for them.
+        assert_eq!(plan(&[0, 0]).candidates(), [0, 1]);
+        assert!(plan(&[]).candidates().is_empty());
     }
 }

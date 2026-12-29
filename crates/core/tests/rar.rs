@@ -11,16 +11,17 @@ mod rar_corpus;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 use rar_corpus::{archives, data, describe, extract, hex, job, list, options, password};
 use tinker_archive_core as engine;
 use tinker_archive_testkit::rar::{Damage, claim_dictionary, self_extracting};
-use tinker_archive_testkit::{Node, skip, symlinks_work, tree};
+use tinker_archive_testkit::{Node, seven_zip, skip, symlinks_work, tree};
 
 use engine::{Destination, EntryKind, Error, ErrorKind, Limit, Outcome, Selection};
 
@@ -130,17 +131,6 @@ fn every_sample_gives_what_is_recorded() {
 }
 
 /// 7-Zip has its own RAR decoder, written without UnRAR's.
-fn seven_zip() -> Option<PathBuf> {
-    let installed = PathBuf::from(r"C:\Program Files\7-Zip\7z.exe");
-    if installed.is_file() {
-        return Some(installed);
-    }
-    ["7z", "7zz"]
-        .iter()
-        .find(|name| Command::new(name).arg("i").output().is_ok())
-        .map(PathBuf::from)
-}
-
 #[test]
 fn seven_zip_decodes_the_same_bytes() {
     let Some(seven) = seven_zip() else {
@@ -244,6 +234,107 @@ fn encrypted_headers_hide_the_list_until_a_password_is_given() {
         list(&sample(name), &job(Some("password"))).unwrap().len(),
         2
     );
+}
+
+/// Answers from a list and counts the questions.
+struct Answers {
+    passwords: Vec<&'static str>,
+    asked: AtomicUsize,
+}
+
+impl engine::PasswordProvider for Answers {
+    fn password(&self, _request: &engine::PasswordRequest<'_>) -> engine::PasswordReply {
+        match self
+            .passwords
+            .get(self.asked.fetch_add(1, Ordering::Relaxed))
+        {
+            Some(&password) => engine::PasswordReply::Password(engine::Password::new(password)),
+            None => engine::PasswordReply::GiveUp,
+        }
+    }
+}
+
+// Extraction reads the headers more than once, and choosing a folder once more.
+#[test]
+fn a_password_for_the_headers_is_asked_for_once() {
+    for name in [
+        "rarfile/rar5-hpsw.rar",
+        "libarchive/test_read_format_rar_encryption_header.rar",
+    ] {
+        let right = password(name).unwrap();
+        for auto in [false, true] {
+            for (passwords, questions) in [(vec![right], 1), (vec!["wrong", right], 2)] {
+                let answers = Arc::new(Answers {
+                    passwords,
+                    asked: AtomicUsize::new(0),
+                });
+                let job = engine::JobContext::new().with_password_provider(answers.clone());
+                let out = tempfile::tempdir().unwrap();
+                let destination = if auto {
+                    Destination::Auto {
+                        base: out.path().to_owned(),
+                        folder: "folder".into(),
+                    }
+                } else {
+                    Destination::Folder(out.path().to_owned())
+                };
+                let mut archive = engine::open(&sample(name), &job).unwrap();
+                let options = options(archive.as_ref());
+                let outcome = engine::extract(
+                    archive.as_mut(),
+                    &destination,
+                    &Selection::All,
+                    options,
+                    &job,
+                );
+                assert!(outcome.error.is_none(), "{name}: {:?}", outcome.error);
+                assert!(outcome.report.files > 0, "{name}");
+                assert_eq!(outcome.report.failed, 0, "{name}");
+                assert_eq!(
+                    answers.asked.load(Ordering::Relaxed),
+                    questions,
+                    "{name}, choosing a folder: {auto}"
+                );
+            }
+        }
+    }
+}
+
+// The size pass leaves out where links point, and nothing else.
+#[test]
+fn the_size_pass_sees_what_listing_sees() {
+    let mut compared = 0;
+    for name in archives() {
+        let job = job(password(&name));
+        let Ok(mut archive) = engine::open(&sample(&name), &job) else {
+            continue;
+        };
+        let seen = |result: Result<(), Error>, entries: Vec<_>| {
+            (entries, result.err().map(|error| error.kind()))
+        };
+        let brief = |entry: &engine::Entry| {
+            (
+                entry.index,
+                entry.path.as_str().to_owned(),
+                std::mem::discriminant(&entry.kind),
+                entry.size,
+            )
+        };
+        let mut listed = Vec::new();
+        let result = archive.list(&job, &mut |entry| {
+            listed.push(brief(entry));
+            ControlFlow::Continue(())
+        });
+        let listed = seen(result, listed);
+        let mut sized = Vec::new();
+        let result = archive.list_sizes(&job, &mut |entry| {
+            sized.push(brief(entry));
+            ControlFlow::Continue(())
+        });
+        assert_eq!(seen(result, sized), listed, "{name}");
+        compared += 1;
+    }
+    assert!(compared > 40, "{compared}");
 }
 
 fn copy_to(directory: &Path, names: &[&str]) {

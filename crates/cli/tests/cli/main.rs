@@ -9,5 +9,7 @@ mod interrupt;
 mod output;
 #[cfg(feature = "rar")]
 mod rar;
+mod sevenz;
 #[cfg(unix)]
 mod tty;
+mod zip;

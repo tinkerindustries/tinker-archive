@@ -44,6 +44,7 @@ pub use options::{
 };
 pub use pipeline::Pipeline;
 pub(crate) use plan::{Plan, plan, refusal, same_name_key};
+pub(crate) use platform::free_space;
 pub use writer::EntryWriter;
 
 /// An entry that has passed the path checks and has its place in the order.
@@ -207,6 +208,19 @@ impl Sink {
         self.restart.load(Ordering::Relaxed)
     }
 
+    /// Whether a file in the way is put to the user. A backend that hands
+    /// several entries to one worker should then hand them out one at a time,
+    /// so that a question holds up only its own entry.
+    pub(crate) fn asks(&self) -> bool {
+        matches!(self.options.overwrite, Overwrite::Ask(_))
+    }
+
+    /// Whether this entry is left out as macOS metadata. A backend need not
+    /// count its bytes as output to come.
+    pub(crate) fn leaves_out(&self, entry: &Entry) -> bool {
+        !self.is_test() && self.options.leaves_out(entry)
+    }
+
     /// Whether nothing will be written.
     pub fn is_test(&self) -> bool {
         matches!(self.output, Output::Test)
@@ -264,6 +278,13 @@ impl Sink {
     /// stop.
     pub fn claim(&self, entry: &Entry) -> Result<Option<Ticket>> {
         self.pass_over()?;
+        if self.leaves_out(entry) {
+            if entry.kind != EntryKind::Directory {
+                self.count(|report| report.metadata_skipped += 1);
+            }
+            self.entry_done();
+            return Ok(None);
+        }
         let (action, keys, is_directory) = match plan(entry, self.options.strip_components) {
             Plan::Go(planned) => {
                 if matches!(self.output, Output::Disk(_)) {

@@ -8,7 +8,7 @@ stream, and the doc comments in `crates/core` give the details.
 
 | Phase | Backend | Test fixtures | Dependencies |
 |---|---|---|---|
-| 2 | `crates/core/src/formats/zip.rs` | `crates/testkit/src/zip.rs` | under the "Phase 2" comment in both `Cargo.toml` |
+| 2 | `crates/core/src/formats/zip/` | `crates/testkit/src/zip.rs` | under the "Phase 2" comment in both `Cargo.toml` |
 | 3 | `crates/core/src/formats/sevenz.rs` | `crates/testkit/src/sevenz.rs` | under "Phase 3" |
 | 4 | `crates/core/src/formats/rar.rs` | `crates/testkit/src/rar.rs` | under "Phase 4" |
 
@@ -29,6 +29,7 @@ a split set: find the first, and report every part from `volumes()`, so that non
 | `lists_cheaply` | `true` if listing reads an index. Then the layout is planned from a first listing. ZIP, 7z and RAR: `true` |
 | `verifies_content` | `false` only if a successful test proves nothing about contents |
 | `list(job, visit)` | Call `visit` for each entry in archive order until it returns `Break`. It may be called again |
+| `list_sizes(job, visit)` | Optional. As `list`, leaving out what would have to be decoded, such as 7z link targets |
 | `extract(job, selection, sink)` | Claim the selected entries, write them, return `Err` only for what ends the archive |
 
 `list` and `extract` must give the same entries with the same `index`, counted from 0 in archive order. Fill in every
@@ -135,8 +136,9 @@ let key = job.unlock(path, Some(entry.path.as_str()), |password| {
 })?;
 ```
 
-Use `None` for the entry when the headers are encrypted (this may be in `open`). Passwords that already worked are tried
-first; then the provider is asked, one question at a time however many workers need it. Report `Rejection::MaybeWrong`
+Use `None` for the entry when the headers are encrypted (this may be in `open`). Passwords already offered in this job
+are tried first, whether or not they worked then; then the provider is asked, one question at a time however many
+workers need it. Report `Rejection::MaybeWrong`
 when the format cannot tell a wrong password from damage. The error is `PasswordRequired` or `WrongPassword`: for one
 entry, `reject` it and carry on; for headers, return it. Never put a password in an error or a log.
 

@@ -69,8 +69,8 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | # | Phase | Depends on | Status |
 |---|---|---|---|
 | 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | in review |
-| 2 | ZIP | 1 | todo |
-| 3 | 7z | 1 | todo |
+| 2 | ZIP | 1 | in review |
+| 3 | 7z | 1 | in review |
 | 4 | RAR | 1 | in review |
 | 5a | Engine support for the app | 1 | todo |
 | 5 | Desktop app | 1 to 4, 5a | todo |
@@ -100,14 +100,15 @@ archive.
 
 ### 2. ZIP
 Own central-directory reader and parallel extraction. `libdeflate` for entries that fit the buffer budget, `zlib-rs`
-streaming for larger ones. Stored, deflate, deflate64, bzip2, zstd and LZMA methods where an MIT-compatible decoder exists. ZIP64,
-AES and ZipCrypto, UTF-8 and CP437 names, data descriptors, prefixed data (self-extracting files), split archives or a
-clear error. Reject overlapping entries (the "better zip bomb").
+streaming for larger ones. Stored, deflate, deflate64, bzip2, zstd, LZMA and xz methods where an MIT-compatible
+decoder exists. ZIP64, AES and ZipCrypto, UTF-8 and CP437 names, data descriptors, prefixed data (self-extracting
+files), split archives or a clear error. Reject overlapping entries (the "better zip bomb").
 By default `tka x` leaves out the `__MACOSX/` folder that Finder adds, and says so in the result line.
 **Done when:** output matches 7-Zip across methods, and extraction time falls as threads are added.
 
 ### 3. 7z
-`sevenz-rust2`, feeding the sink. Parallel across blocks; multithreaded LZMA2 when the archive allows it, without
+`sevenz-rust2` reads the headers; the decoders are chained here (`lzma-rust2` and each method's crate), so that memory,
+threads and errors are ours. Parallel across blocks; multithreaded LZMA2 when the archive allows it, without
 oversubscribing cores. LZMA, LZMA2, PPMd, BZip2, Deflate, Zstd, LZ4, Brotli, BCJ, BCJ2, ARM64 filters, AES with encrypted
 headers, `.001` volumes. Selecting one file decodes only its block.
 **Done when:** output matches 7-Zip across methods, with memory inside the budget.

@@ -173,6 +173,8 @@ struct Scanner {
     /// What ended the reading, to report after the entry it interrupted.
     failed: Option<Error>,
     done: bool,
+    /// Where stored symbolic links point is wanted, which has to be decoded.
+    targets: bool,
 }
 
 /// One entry, with what was learned from all its parts.
@@ -182,7 +184,7 @@ struct Scanned {
 }
 
 impl Scanner {
-    fn new(archive: &RarArchive, job: &JobContext) -> Result<Self> {
+    fn new(archive: &RarArchive, job: &JobContext, targets: bool) -> Result<Self> {
         let reader = Reader::scan(&archive.first, archive.password.as_ref(), &allowance(job))
             .map_err(|failure| failure.error)?;
         Ok(Self {
@@ -192,6 +194,7 @@ impl Scanner {
             open: None,
             failed: None,
             done: false,
+            targets,
         })
     }
 
@@ -214,7 +217,8 @@ impl Scanner {
             };
             // The target of an encrypted link needs the password, which only
             // extraction asks for.
-            if matches!(item.kind, Kind::StoredSymlink)
+            if self.targets
+                && matches!(item.kind, Kind::StoredSymlink)
                 && (!item.encrypted || self.reader.wants_password())
                 && let Ok(target) = self.reader.link_target()
             {
@@ -327,16 +331,37 @@ impl Archive for RarArchive {
         visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
     ) -> Result<()> {
         job.progress().start(self.size);
-        let mut scanner = Scanner::new(self, job)?;
+        self.headers(job, true, visit)
+    }
+
+    /// Where a stored link points has no size, so it is not decoded.
+    fn list_sizes(
+        &mut self,
+        job: &JobContext,
+        visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
+    ) -> Result<()> {
+        self.headers(job, false, visit)
+    }
+
+    fn extract(&mut self, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
+        extract::run(self, job, selection, sink)
+    }
+}
+
+impl RarArchive {
+    /// Visits every entry, reading the headers once.
+    fn headers(
+        &self,
+        job: &JobContext,
+        targets: bool,
+        visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
+    ) -> Result<()> {
+        let mut scanner = Scanner::new(self, job, targets)?;
         while let Some(Scanned { index, item }) = scanner.next(job)? {
             if visit(&entry(index, &item, &item.kind)).is_break() {
                 break;
             }
         }
         Ok(())
-    }
-
-    fn extract(&mut self, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
-        extract::run(self, job, selection, sink)
     }
 }

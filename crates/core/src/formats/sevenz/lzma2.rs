@@ -1,0 +1,476 @@
+//! One LZMA2 stream decoded by several threads.
+//!
+//! A chunk that resets the dictionary needs nothing from before it, so the
+//! stream is cut at those chunks into units that decode on their own. 7-Zip
+//! makes them when it compresses with several threads.
+//!
+//! It gives what decoding in order would give, damage included: what cannot be
+//! cut up is read in order, and a unit that fails gives what it had before it
+//! did.
+//!
+//! `lzma-rust2` has a parallel reader, but it holds as much of the stream as
+//! the archive makes it, so it is not used. Here every unit is paid for out of
+//! a fixed allowance before it is handed out, and a stream that does not fit
+//! is decoded in order by one thread.
+
+use std::collections::BTreeMap;
+use std::io::{self, Cursor, Read};
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use lzma_rust2::{Lzma2Reader, lzma2_get_memory_usage};
+
+use super::coders::{Stream, read_full};
+use super::model::used_dictionary;
+use crate::error::Error;
+use crate::job::CancelToken;
+use crate::util::lock;
+
+/// Units smaller than this are joined, so that handing them out is worth it.
+const UNIT_MIN: u64 = 1024 * 1024;
+
+const STEP: usize = 64 * 1024;
+
+const END: u8 = 0;
+const COPY_AND_RESET: u8 = 1;
+const COPY: u8 = 2;
+const LZMA: u8 = 0x80;
+const LZMA_NEW_PROPERTIES: u8 = 0xC0;
+const LZMA_RESET: u8 = 0xE0;
+
+/// What may be spent on a stream.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Parallel {
+    /// Threads that decode.
+    pub(super) threads: usize,
+    /// Bytes for units, on top of what decoding in order takes.
+    pub(super) memory: u64,
+    /// Nothing past this much output is decoded before it is asked for.
+    pub(super) stop_at: u64,
+}
+
+struct Unit {
+    /// Chunks, without the end marker.
+    packed: Vec<u8>,
+    size: u64,
+}
+
+impl Unit {
+    fn cost(&self, dictionary: u32) -> u64 {
+        let used = used_dictionary(dictionary, self.size);
+        (self.packed.len() as u64)
+            .saturating_add(self.size)
+            .saturating_add(u64::from(lzma2_get_memory_usage(used)) * 1024)
+    }
+}
+
+struct Task {
+    number: u64,
+    unit: Unit,
+}
+
+/// What came out of a unit, and why it is not all of it.
+struct Output {
+    bytes: Vec<u8>,
+    error: Option<io::Error>,
+}
+
+impl Output {
+    fn failed(error: io::Error) -> Self {
+        Self {
+            bytes: Vec::new(),
+            error: Some(error),
+        }
+    }
+}
+
+struct Done {
+    number: u64,
+    output: Output,
+}
+
+struct Pool {
+    tasks: Option<Sender<Task>>,
+    queue: Arc<Mutex<Receiver<Task>>>,
+    results: Receiver<Done>,
+    sender: Sender<Done>,
+    workers: Vec<JoinHandle<()>>,
+    abandoned: Arc<AtomicBool>,
+}
+
+impl Pool {
+    fn new() -> Self {
+        let (tasks, queue) = channel();
+        let (sender, results) = channel();
+        Self {
+            tasks: Some(tasks),
+            queue: Arc::new(Mutex::new(queue)),
+            results,
+            sender,
+            workers: Vec::new(),
+            abandoned: Arc::default(),
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.abandoned.store(true, Ordering::Relaxed);
+        self.tasks = None;
+        for worker in self.workers.drain(..) {
+            // A worker's panic has already become a result.
+            let _ = worker.join();
+        }
+    }
+}
+
+/// What the stream is read with once it cannot be, or need not be, cut up.
+type InOrder = Lzma2Reader<io::Chain<Cursor<Vec<u8>>, Stream>>;
+
+pub(super) struct ParallelLzma2 {
+    input: Option<Stream>,
+    dictionary: u32,
+    parallel: Parallel,
+    cancel: CancelToken,
+    pool: Pool,
+    /// A unit read but not yet paid for.
+    waiting: Option<Unit>,
+    /// The control byte of the chunk after the last unit.
+    control: Option<u8>,
+    ended: bool,
+    /// Chunks to be decoded in order, followed by the rest of the input, once
+    /// the units before them are out.
+    rest: Option<Vec<u8>>,
+    in_order: Option<Box<InOrder>>,
+    finished: BTreeMap<u64, Output>,
+    handed_out: u64,
+    taken: u64,
+    /// What the units out and the one being read cost.
+    spent: u64,
+    /// The cost of each unit out, oldest first.
+    costs: std::collections::VecDeque<u64>,
+    /// Output in the units handed out.
+    planned: u64,
+    current: Cursor<Vec<u8>>,
+    /// What comes after the end of the current unit, if not the next.
+    error: Option<io::Error>,
+    failed: bool,
+}
+
+impl ParallelLzma2 {
+    pub(super) fn new(
+        input: Stream,
+        dictionary: u32,
+        parallel: Parallel,
+        cancel: CancelToken,
+    ) -> Self {
+        let mut reader = Self {
+            input: Some(input),
+            dictionary,
+            parallel,
+            cancel,
+            pool: Pool::new(),
+            waiting: None,
+            control: None,
+            ended: false,
+            rest: None,
+            in_order: None,
+            finished: BTreeMap::new(),
+            handed_out: 0,
+            taken: 0,
+            spent: 0,
+            costs: std::collections::VecDeque::new(),
+            planned: 0,
+            current: Cursor::default(),
+            error: None,
+            failed: false,
+        };
+        // Units are handed out straight away, so that decoding overlaps with
+        // whatever the caller does before its first read.
+        reader.error = reader.fill().err();
+        reader
+    }
+
+    /// Reads chunks up to the next place the stream can be cut. Reading in
+    /// order takes over from a unit that is too large for the allowance, holds
+    /// all that is wanted, or does not make sense.
+    fn next_unit(&mut self) -> io::Result<Option<Unit>> {
+        let Some(input) = self.input.as_mut() else {
+            return Ok(None);
+        };
+        let mut unit = Unit {
+            packed: Vec::new(),
+            size: 0,
+        };
+        loop {
+            self.cancel.check()?;
+            let control = match self.control.take() {
+                Some(control) => control,
+                None => match read_byte(input)? {
+                    Some(control) => control,
+                    // The stream ends early, which reading in order will say.
+                    None => break,
+                },
+            };
+            if control == END {
+                self.ended = true;
+                return Ok((!unit.packed.is_empty()).then_some(unit));
+            }
+            let resets = control == COPY_AND_RESET || control >= LZMA_RESET;
+            if resets && unit.size >= UNIT_MIN {
+                self.control = Some(control);
+                return Ok(Some(unit));
+            }
+            unit.packed.push(control);
+            let Some((size, packed)) = read_header(input, control, &mut unit.packed)? else {
+                break;
+            };
+            if input.by_ref().take(packed).read_to_end(&mut unit.packed)? as u64 != packed {
+                break;
+            }
+            unit.size += size;
+
+            // Two units have to fit for there to be anything to gain, and a
+            // first unit with all that is wanted is read no further.
+            if unit.cost(self.dictionary) > self.parallel.memory / 2
+                || (self.handed_out == 0 && unit.size >= self.parallel.stop_at)
+            {
+                break;
+            }
+        }
+        self.rest = Some(unit.packed);
+        Ok(None)
+    }
+
+    /// Hands out units while there are threads and allowance for them.
+    fn fill(&mut self) -> io::Result<()> {
+        let most = self.parallel.threads as u64 + 2;
+        while self.rest.is_none() {
+            let out = self.handed_out - self.taken;
+            if out >= most || (out > 0 && self.planned >= self.parallel.stop_at) {
+                break;
+            }
+            let unit = match self.waiting.take() {
+                Some(unit) => unit,
+                None => {
+                    if self.ended {
+                        break;
+                    }
+                    match self.next_unit()? {
+                        Some(unit) => unit,
+                        None => break,
+                    }
+                }
+            };
+            // A stream that is all one unit is simply read in order.
+            if self.handed_out == 0 && self.ended {
+                let mut packed = unit.packed;
+                packed.push(END);
+                self.rest = Some(packed);
+                break;
+            }
+            let cost = unit.cost(self.dictionary);
+            if out > 0 && self.spent.saturating_add(cost) > self.parallel.memory {
+                self.waiting = Some(unit);
+                break;
+            }
+            self.dispatch(unit, cost)?;
+        }
+        Ok(())
+    }
+
+    fn dispatch(&mut self, unit: Unit, cost: u64) -> io::Result<()> {
+        let out = (self.handed_out - self.taken) as usize;
+        if self.pool.workers.len() <= out && self.pool.workers.len() < self.parallel.threads {
+            let queue = Arc::clone(&self.pool.queue);
+            let results = self.pool.sender.clone();
+            let abandoned = Arc::clone(&self.pool.abandoned);
+            let cancel = self.cancel.clone();
+            let dictionary = self.dictionary;
+            let worker = thread::Builder::new()
+                .name("lzma2".into())
+                .spawn(move || work(&queue, &results, &abandoned, &cancel, dictionary));
+            match worker {
+                Ok(worker) => self.pool.workers.push(worker),
+                Err(error) if self.pool.workers.is_empty() => return Err(error),
+                Err(_) => {}
+            }
+        }
+        self.spent += cost;
+        self.costs.push_back(cost);
+        self.planned = self.planned.saturating_add(unit.size);
+        let number = self.handed_out;
+        self.handed_out += 1;
+        let sent = self
+            .pool
+            .tasks
+            .as_ref()
+            .is_some_and(|tasks| tasks.send(Task { number, unit }).is_ok());
+        if sent { Ok(()) } else { Err(stopped()) }
+    }
+
+    /// Waits for the next unit in order.
+    fn take_next(&mut self) -> io::Result<Output> {
+        loop {
+            if let Some(output) = self.finished.remove(&self.taken) {
+                self.taken += 1;
+                return Ok(output);
+            }
+            // The pool keeps a sender, so only a result ends the wait.
+            let done = self.pool.results.recv().map_err(|_| stopped())?;
+            self.finished.insert(done.number, done.output);
+        }
+    }
+
+    fn read_some(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if let Some(reader) = &mut self.in_order {
+                return reader.read(buf);
+            }
+            let n = self.current.read(buf)?;
+            if n > 0 {
+                return Ok(n);
+            }
+            if let Some(error) = self.error.take() {
+                return Err(error);
+            }
+            // The unit read before this one has been used up.
+            if self.current.position() > 0 {
+                self.current = Cursor::default();
+                self.spent -= self.costs.pop_front().unwrap_or(0).min(self.spent);
+            }
+            self.fill()?;
+            if self.handed_out > self.taken {
+                let output = self.take_next()?;
+                self.current = Cursor::new(output.bytes);
+                self.error = output.error;
+                continue;
+            }
+            match (self.rest.take(), self.input.take()) {
+                (Some(rest), Some(input)) => {
+                    let input = Cursor::new(rest).chain(input);
+                    self.in_order = Some(Box::new(Lzma2Reader::new(input, self.dictionary, None)));
+                }
+                _ => return Ok(0),
+            }
+        }
+    }
+}
+
+impl Read for ParallelLzma2 {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if self.failed {
+            return Err(bad("the LZMA2 stream could not be read"));
+        }
+        let result = self.read_some(buf);
+        self.failed = result.is_err();
+        result
+    }
+}
+
+fn work(
+    queue: &Mutex<Receiver<Task>>,
+    results: &Sender<Done>,
+    abandoned: &AtomicBool,
+    cancel: &CancelToken,
+    dictionary: u32,
+) {
+    loop {
+        let task = lock(queue).recv();
+        let Ok(Task { number, unit }) = task else {
+            return;
+        };
+        if abandoned.load(Ordering::Relaxed) {
+            return;
+        }
+        let output = if cancel.is_cancelled() {
+            Output::failed(Error::Cancelled.into())
+        } else {
+            catch_unwind(AssertUnwindSafe(|| decode(unit, dictionary)))
+                .unwrap_or_else(|_| Output::failed(bad("the LZMA2 decoder failed")))
+        };
+        if results.send(Done { number, output }).is_err() {
+            return;
+        }
+    }
+}
+
+fn decode(mut unit: Unit, dictionary: u32) -> Output {
+    unit.packed.push(END);
+    let size = usize::try_from(unit.size).unwrap_or(usize::MAX);
+    let mut bytes = Vec::new();
+    if bytes.try_reserve_exact(size).is_err() {
+        return Output::failed(io::ErrorKind::OutOfMemory.into());
+    }
+    bytes.resize(size, 0);
+    let used = used_dictionary(dictionary, unit.size);
+    let mut reader = Lzma2Reader::new(unit.packed.as_slice(), used, None);
+    let mut filled = 0;
+    let error = loop {
+        // A read that fails gives nothing, so ask for little at a time.
+        let end = size.min(filled + STEP);
+        match reader.read(&mut bytes[filled..end]) {
+            // Nothing more may come once it is full.
+            Ok(0) if filled == size => match reader.read(&mut [0]) {
+                Ok(0) => break None,
+                Ok(_) => break Some(bad("an LZMA2 chunk is not the size it says")),
+                Err(error) => break Some(error),
+            },
+            Ok(0) => break Some(bad("an LZMA2 chunk is not the size it says")),
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => break Some(error),
+        }
+    };
+    bytes.truncate(filled);
+    Output { bytes, error }
+}
+
+/// The next byte, or `None` at the end.
+fn read_byte(input: &mut Stream) -> io::Result<Option<u8>> {
+    let mut byte = [0];
+    Ok((read_full(input, &mut byte)? == 1).then_some(byte[0]))
+}
+
+/// Reads and keeps the rest of a chunk's header. Returns how much the chunk
+/// produces and how many bytes of it are left, or `None` if there is no header.
+fn read_header(
+    input: &mut Stream,
+    control: u8,
+    kept: &mut Vec<u8>,
+) -> io::Result<Option<(u64, u64)>> {
+    let length = match control {
+        COPY_AND_RESET | COPY => 2,
+        LZMA_NEW_PROPERTIES.. => 5,
+        LZMA.. => 4,
+        _ => return Ok(None),
+    };
+    let mut header = [0; 5];
+    let got = read_full(input, &mut header[..length])?;
+    kept.extend_from_slice(&header[..got]);
+    if got < length {
+        return Ok(None);
+    }
+    let [a, b, c, d, _] = header;
+    let first = u64::from(u16::from_be_bytes([a, b]));
+    Ok(Some(if control < LZMA {
+        (first + 1, first + 1)
+    } else {
+        let size = (u64::from(control & 0x1F) << 16) + first + 1;
+        (size, u64::from(u16::from_be_bytes([c, d])) + 1)
+    }))
+}
+
+fn bad(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+fn stopped() -> io::Error {
+    io::Error::other(Error::corrupt("the LZMA2 threads stopped"))
+}

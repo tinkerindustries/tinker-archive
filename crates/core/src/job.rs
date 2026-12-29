@@ -124,9 +124,10 @@ impl JobContext {
 
     /// Finds the password for `archive`, or for one `entry` in it.
     ///
-    /// `try_password` says whether a password opens the data. Passwords that
-    /// have already worked are tried first, without asking anyone; then the
-    /// provider is asked until one works or it gives up. Returns what
+    /// `try_password` says whether a password opens the data. Passwords the
+    /// provider has already offered, whether or not they worked then, are tried
+    /// first, without asking anyone; then the provider is asked until one works
+    /// or it gives up. Returns what
     /// `try_password` made of the password that worked.
     ///
     /// Fails with [`Error::PasswordRequired`] if there was nothing to try,
