@@ -98,6 +98,10 @@ fn main() {
             .define("RAR_SMP", None)
             .flag("-pthread")
             .flag("-fexceptions")
+            // UnRAR reads and writes its byte buffers through wider types,
+            // which gcc and clang may otherwise take for unrelated memory.
+            // MSVC never does. It costs no speed: see docs/benchmarks.md.
+            .flag("-fno-strict-aliasing")
             .flag_if_supported("-fstack-protector-strong")
             .flag_if_supported("-fstack-clash-protection");
         // Needs optimisation to do anything, and warns without it.

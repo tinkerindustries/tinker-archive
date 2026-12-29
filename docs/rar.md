@@ -85,6 +85,10 @@ Compiler hardening: MSVC `/GS` and `/sdl`; gcc and clang `-fstack-protector-stro
 pass; the packaging phase should add `-C control-flow-guard` and check it. `_GLIBCXX_ASSERTIONS` would turn any
 harmless one-past-the-end indexing in UnRAR into an abort, and it could not be tried here.
 
+gcc and clang also get `-fno-strict-aliasing`, as UnRAR reads its byte buffers through wider types. It was measured with
+gcc 16.1 on Windows, the library alone testing each of four samples in turn with and without it, 11 rounds: between
+0.99 and 1.00 times as long with the flag.
+
 ### Damaged input
 
 `damaged_archives_do_no_harm` in `crates/core/tests/rar.rs` flips bits, cuts and changes lengths in every sample under 20 KB, with
