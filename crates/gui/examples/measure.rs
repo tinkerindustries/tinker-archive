@@ -178,6 +178,11 @@ fn drive(mut turn: impl FnMut() -> Option<Result<(), String>> + 'static) -> Resu
         slint::TimerMode::Repeated,
         Duration::from_millis(2),
         move || {
+            // The loop takes a moment to end, in which this can fire again. A turn that has said it is done is not
+            // asked again: it may have nothing left to look at.
+            if result.borrow().is_some() {
+                return;
+            }
             let done = turn()
                 .or_else(|| (since.elapsed() > PATIENCE).then(|| Err("timed out".to_owned())));
             if let Some(done) = done {
