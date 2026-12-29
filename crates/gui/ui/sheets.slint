@@ -1,0 +1,325 @@
+// Sheets slide out from under the label and cover the contents. Never a second OS window.
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PushButton, ButtonKind, CheckRow, RadioRow, TextField, Icon, FocusRing } from "controls.slint";
+import { Words } from "words.slint";
+
+component SheetHeading inherits Text {
+    font-size: Theme.heading-size;
+    font-weight: 600;
+    color: Theme.ink;
+    wrap: word-wrap;
+}
+
+component SheetBody inherits Text {
+    font-size: Theme.body-size;
+    color: Theme.ink-muted;
+    wrap: word-wrap;
+}
+
+// Puts the confirming button first on Windows, last elsewhere.
+export component ButtonRow inherits HorizontalLayout {
+    in property <string> confirm;
+    in property <string> other;
+    in property <string> cancel;
+    // The sheet has nothing before these: the first of them takes focus as it opens.
+    in property <bool> autofocus;
+    in property <bool> confirm-last: Platform.os != OperatingSystemType.windows;
+    callback confirmed();
+    callback other-clicked();
+    callback cancelled();
+    alignment: end;
+    spacing: 8px;
+    padding-top: 6px;
+    if root.confirm-last && root.cancel != "": PushButton {
+        text: root.cancel;
+        autofocus: root.autofocus;
+        clicked => { root.cancelled(); }
+    }
+    if root.confirm-last && root.other != "": PushButton {
+        text: root.other;
+        autofocus: root.autofocus && root.cancel == "";
+        clicked => { root.other-clicked(); }
+    }
+    if root.confirm != "": PushButton {
+        kind: ButtonKind.signal;
+        text: root.confirm;
+        autofocus: root.autofocus && (!root.confirm-last || (root.cancel == "" && root.other == ""));
+        clicked => { root.confirmed(); }
+    }
+    if !root.confirm-last && root.other != "": PushButton {
+        text: root.other;
+        autofocus: root.autofocus && root.confirm == "";
+        clicked => { root.other-clicked(); }
+    }
+    if !root.confirm-last && root.cancel != "": PushButton {
+        text: root.cancel;
+        autofocus: root.autofocus && root.confirm == "" && root.other == "";
+        clicked => { root.cancelled(); }
+    }
+}
+
+export component Sheet inherits Rectangle {
+    in property <length> sheet-width: 470px;
+    in property <string> label;
+    // The height at which nothing has to scroll.
+    out property <length> wanted-height: inner.preferred-height + 12px;
+    callback dismissed();
+    // Says that height once the sheet has been laid out: before that, wrapped text is not measured. Not said again
+    // when the window changes, so that a window the user makes smaller stays smaller and the sheet scrolls.
+    callback wants(length);
+    public function ask-again() { measure.restart(); }
+    measure := Timer {
+        interval: 1ms;
+        triggered => {
+            self.stop();
+            root.wants(root.wanted-height);
+        }
+    }
+
+    background: Theme.scrim;
+    clip: true;
+    TouchArea {}
+    FocusScope {
+        accessible-role: region;
+        accessible-label: root.label;
+        // Handles `Esc` for what is inside, without being a tab stop of its own.
+        focus-on-tab-navigation: false;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.dismissed(); return accept; }
+            return reject;
+        }
+        panel := Rectangle {
+            width: min(root.sheet-width, root.width - 32px);
+            height: min(inner.preferred-height, root.height - 12px);
+            property <length> slide: 0px - self.height;
+            y: self.slide;
+            animate y { duration: Theme.settle; easing: ease-out; }
+            init => { self.slide = 0px; }
+            background: Theme.surface;
+            border-bottom-left-radius: 8px;
+            border-bottom-right-radius: 8px;
+            drop-shadow-blur: 22px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.shadow;
+            clip: true;
+            // Scrolls only when the window is too short for the sheet.
+            ScrollView {
+                content-width: self.visible-width;
+                content-height: inner.preferred-height;
+                mouse-drag-pan-enabled: false;
+                inner := VerticalLayout {
+                    padding: 20px;
+                    padding-top: 18px;
+                    spacing: 12px;
+                    alignment: start;
+                    @children
+                }
+            }
+        }
+    }
+}
+
+export component PasswordSheet inherits Sheet {
+    in property <string> heading;
+    in property <string> body;
+    // Why the last one did not work, or nothing.
+    in property <string> wrong;
+    changed wrong => { self.ask-again(); }
+    in property <bool> several;
+    in-out property <bool> use-for-all: true;
+    callback unlocked(string);
+    callback skipped();
+
+    // The field is emptied as soon as what is in it has been used or given up.
+    function submit() {
+        if field.text == "" {
+            field.take-focus();
+            return;
+        }
+        root.unlocked(field.text);
+        field.text = "";
+    }
+
+    label: root.heading;
+    SheetHeading { text: root.heading; }
+    if root.body != "": SheetBody { text: root.body; }
+    field := TextField {
+        secret: true;
+        label: Words.password;
+        placeholder: Words.password;
+        invalid: root.wrong != "";
+        accepted => { root.submit(); }
+        init => { self.take-focus(); }
+    }
+    if root.wrong != "": HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout { alignment: start; padding-top: 1px; Icon { source: @image-url("icons/warning.svg"); colorize: Theme.danger-ink; } }
+        Text {
+            accessible-live-region: assertive;
+            text: root.wrong;
+            font-size: Theme.body-size;
+            color: Theme.danger-ink;
+            wrap: word-wrap;
+        }
+    }
+    if root.several: CheckRow { text: Words.try-on-others; checked <=> root.use-for-all; }
+    ButtonRow {
+        confirm: Words.unlock;
+        other: root.several ? Words.skip-archive : "";
+        cancel: Words.cancel;
+        confirmed => { root.submit(); }
+        other-clicked => { field.text = ""; root.skipped(); }
+        cancelled => { field.text = ""; root.dismissed(); }
+    }
+}
+
+component Choice inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <bool> autofocus;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.body;
+    accessible-action-default => { root.clicked(); }
+    init => { if root.autofocus { fs.focus(); } }
+    border-radius: Theme.radius + 1px;
+    border-width: 1px;
+    border-color: Theme.control-border;
+    background: t.has-hover ? Theme.row-hover : Theme.surface;
+    VerticalLayout {
+        padding: 10px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 1px;
+        Text { accessible-role: none; text: root.title; font-size: Theme.body-size; font-weight: 600; color: Theme.ink; }
+        Text { accessible-role: none; text: root.body; font-size: Theme.small-size; color: Theme.ink-muted; wrap: word-wrap; }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+        t := TouchArea { clicked => { Theme.keyboard = false; root.clicked(); } }
+    }
+    FocusRing { shown: fs.has-focus; }
+}
+
+export component ConflictSheet inherits Sheet {
+    in property <string> heading;
+    in property <string> body;
+    in property <string> example;
+    in property <string> cancel;      // empty while a job runs: Cancel is on the mat then
+    callback keep-both();
+    callback replace();
+    callback skip();
+    label: root.heading;
+    SheetHeading { text: root.heading; }
+    SheetBody { text: root.body; }
+    VerticalLayout {
+        spacing: 8px;
+        Choice {
+            title: Words.keep-both;
+            body: Words.keep-both-body + root.example;
+            autofocus: true;
+            clicked => { root.keep-both(); }
+        }
+        Choice { title: Words.skip; body: Words.skip-body; clicked => { root.skip(); } }
+        Choice { title: Words.replace; body: Words.replace-body; clicked => { root.replace(); } }
+    }
+    if root.cancel != "": ButtonRow { cancel: root.cancel; cancelled => { root.dismissed(); } }
+}
+
+// Low disk space, a limit reached, and any other single question.
+export component NoticeSheet inherits Sheet {
+    in property <string> heading;
+    in property <string> body;
+    in property <string> confirm;
+    in property <string> other;
+    in property <string> cancel;
+    callback confirmed();
+    callback other-clicked();
+    label: root.heading;
+    SheetHeading { text: root.heading; }
+    SheetBody { text: root.body; }
+    ButtonRow {
+        confirm: root.confirm;
+        other: root.other;
+        cancel: root.cancel;
+        autofocus: true;
+        confirmed => { root.confirmed(); }
+        other-clicked => { root.other-clicked(); }
+        cancelled => { root.dismissed(); }
+    }
+}
+
+component Section inherits Text {
+    font-size: Theme.body-size;
+    font-weight: 600;
+    color: Theme.ink;
+}
+
+export component SettingsSheet inherits Sheet {
+    in-out property <int> where: 0;      // 0 next to the archive, 1 ask, 2 a fixed folder
+    in-out property <int> after: 0;      // 0 stay open, 1 open the folder and close
+    in property <string> fixed-folder;
+    callback changed-settings();
+    callback choose-folder();
+    label: Words.settings;
+    SheetHeading { text: Words.settings; }
+    VerticalLayout {
+        spacing: 9px;
+        Section { text: Words.extract-to; }
+        RadioRow {
+            text: Words.beside-archive;
+            checked: root.where == 0;
+            autofocus: true;
+            chosen => { root.where = 0; root.changed-settings(); }
+        }
+        RadioRow { text: Words.ask-each-time; checked: root.where == 1; chosen => { root.where = 1; root.changed-settings(); } }
+        HorizontalLayout {
+            spacing: 10px;
+            RadioRow {
+                text: root.fixed-folder == "" ? Words.always-unset : Words.always-prefix + root.fixed-folder;
+                checked: root.where == 2;
+                // Without a folder there is nothing to choose yet: Rust asks for one.
+                chosen => { root.where = 2; root.changed-settings(); }
+            }
+            PushButton { height: 28px; text: Words.choose; clicked => { root.choose-folder(); } }
+        }
+    }
+    VerticalLayout {
+        spacing: 9px;
+        padding-top: 6px;
+        Section { text: Words.when-finished; }
+        RadioRow { text: Words.keep-open; checked: root.after == 0; chosen => { root.after = 0; root.changed-settings(); } }
+        RadioRow { text: Words.show-and-close; checked: root.after == 1; chosen => { root.after = 1; root.changed-settings(); } }
+    }
+    ButtonRow { cancel: Words.close; cancelled => { root.dismissed(); } }
+}
+
+export component AboutSheet inherits Sheet {
+    callback show-licences();
+    sheet-width: 420px;
+    label: Words.about;
+    HorizontalLayout {
+        spacing: 14px;
+        Image { width: 56px; height: 56px; source: @image-url("../app-icon.svg"); accessible-label: ""; }
+        VerticalLayout {
+            alignment: center;
+            SheetHeading { text: Words.app; }
+            SheetBody { text: Words.version-line; }
+        }
+    }
+    // Required by Slint's royalty-free licence, section 2(a). Do not remove, restyle or hide.
+    AboutSlint { height: 130px; }
+    ButtonRow {
+        other: Words.licences;
+        cancel: Words.close;
+        autofocus: true;
+        other-clicked => { root.show-licences(); }
+        cancelled => { root.dismissed(); }
+    }
+}

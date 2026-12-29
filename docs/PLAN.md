@@ -73,7 +73,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 3 | 7z | 1 | done (#7) |
 | 4 | RAR | 1 | done (#12) |
 | 5a | Engine support for the app | 1 | done (#11) |
-| 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) done, its hand tests remain |
+| 5 | Desktop app | 1 to 4, 5a | in progress: the app is in; several launches, Finder, drag-out and Windows text size are next. The [spike](design/gui-spike.md)'s hand tests remain |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | in progress: [baseline](benchmarks.md) on Windows |
 | 7 | Packaging and shell integration | 5, 6 | todo |
 
@@ -154,6 +154,8 @@ All engine work is off the UI thread. A 100,000-entry archive scrolls smoothly.
 Meet the conditions of Slint's royalty-free licence: the `AboutSlint` widget in the About screen, and the Slint badge in
 the README and release notes.
 **Done when:** the main flows work on Windows with screenshots, and the app builds and starts on macOS and Linux.
+`crates/gui` needs Rust 1.95, which Slint does; the engine and `tka` stay at 1.93 and build without it.
+[Pictures of the app](design/gui/app). `crates/gui/scripts/check.sh` builds, tests and measures it on macOS and Linux.
 
 ### 6. Benchmarks, parallel gzip, tuning
 Harness comparing against 7-Zip, UnRAR and system tar on: many small files, one large file, mixed, solid and non-solid.

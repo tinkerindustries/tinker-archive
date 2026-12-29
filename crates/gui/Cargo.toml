@@ -1,0 +1,79 @@
+[package]
+name = "tinker-archive-gui"
+description = "Tinker Archive, the desktop app of tinker-archive."
+version.workspace = true
+edition.workspace = true
+# Slint 1.19.1 needs Rust 1.95. The engine and tka stay at the workspace's 1.93, and are built without this crate:
+# see default-members in the workspace's Cargo.toml.
+rust-version = "1.95"
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lib]
+name = "tinker_archive_gui"
+path = "src/lib.rs"
+
+[[bin]]
+name = "tinker-archive"
+path = "src/main.rs"
+
+[features]
+default = ["rar"]
+# Reading RAR, with the official UnRAR source, which has its own licence: see crates/unrar/LICENSE.md.
+rar = ["tinker-archive-core/rar"]
+
+[dependencies]
+tinker-archive-core.workspace = true
+unicode-normalization.workspace = true
+# Pinned: unstable-winit-030 may change in a minor release (docs/design/gui.md, section 21).
+slint = { version = "=1.19.1", default-features = false, features = [
+    "std",
+    "compat-1-2",
+    "backend-winit",
+    "renderer-femtovg",
+    "renderer-software",
+    "accessibility",
+    "unstable-winit-030",
+    "raw-window-handle-06",
+] }
+# Slint has no file or folder pickers. MIT.
+rfd = "0.18"
+# The settings file. MIT or Apache-2.0.
+serde_json = "1"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Gdi",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_SystemInformation",
+    "Win32_System_Time",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = "0.3"
+objc2-foundation = "0.3"
+
+[build-dependencies]
+slint-build = "=1.19.1"
+serde_json = "1"
+
+[dev-dependencies]
+i-slint-backend-testing = "=1.19.1"
+# Writes the screenshots example's pictures. MIT or Apache-2.0.
+png = "0.18"
+tempfile.workspace = true
+tinker-archive-testkit.workspace = true
+
+[lints]
+workspace = true
