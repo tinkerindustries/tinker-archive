@@ -313,46 +313,70 @@ impl Reader {
     fn path_of(&mut self, header: &unrar::Header) -> Result<EntryPath, unrar::Error> {
         let text = separators(&header.name.text).into_owned();
         // A RAR 4 name that was not stored as Unicode is in a code page the
-        // archive does not say. Keep its bytes for display, and on Unix write
-        // them as they are when they are not UTF-8.
+        // archive does not say.
         let legacy = !header.rar5 && (!header.unicode_name || !text.is_ascii());
         let stored = if legacy {
             self.archive.raw_name()?
         } else {
             None
         };
-        let Some(mut raw) = stored else {
-            return Ok(EntryPath::from(text.as_str()));
-        };
-        // A Unicode name is followed by its encoded form.
-        if let Some(end) = raw.iter().position(|&b| b == 0) {
-            raw.truncate(end);
-        }
-        for byte in &mut raw {
-            if *byte == b'\\' {
-                *byte = b'/';
-            }
-        }
-        if !header.unicode_name && !raw.is_ascii() {
-            match std::str::from_utf8(&raw) {
-                // Unix tools store the bytes of their locale, today UTF-8,
-                // which UnRAR on Windows would read in the DOS code page.
-                Ok(name) if header.unix_host => {
-                    // As UnRAR does with every other name.
-                    let name = if cfg!(windows) {
-                        name.replace(':', "_")
-                    } else {
-                        name.to_owned()
-                    };
-                    return Ok(EntryPath::decoded(raw, name));
-                }
-                // On Unix, other bytes are written as they are.
-                Err(_) if cfg!(unix) => return Ok(EntryPath::from_bytes(raw)),
-                _ => {}
-            }
-        }
-        Ok(EntryPath::decoded(raw, text))
+        Ok(match stored {
+            Some(raw) => legacy_name(
+                raw,
+                text,
+                header.unicode_name,
+                header.unix_host,
+                std::env::consts::OS,
+            ),
+            None => EntryPath::from(text.as_str()),
+        })
     }
+}
+
+/// The name of a RAR 4 entry, from its stored bytes and from `text`, which is
+/// UnRAR's reading of them. `os` is [`std::env::consts::OS`], passed in so that
+/// the rule of every system can be tested on any.
+fn legacy_name(
+    mut raw: Vec<u8>,
+    text: String,
+    unicode_name: bool,
+    unix_host: bool,
+    os: &str,
+) -> EntryPath {
+    // A Unicode name is followed by its encoded form.
+    if let Some(end) = raw.iter().position(|&b| b == 0) {
+        raw.truncate(end);
+    }
+    for byte in &mut raw {
+        if *byte == b'\\' {
+            *byte = b'/';
+        }
+    }
+    if !unicode_name && !raw.is_ascii() {
+        match std::str::from_utf8(&raw) {
+            // Unix tools store the bytes of their locale, today UTF-8, which
+            // UnRAR on Windows would read in the DOS code page.
+            Ok(name) if unix_host => {
+                // As UnRAR does with every other name.
+                let name = if os == "windows" {
+                    name.replace(':', "_")
+                } else {
+                    name.to_owned()
+                };
+                return EntryPath::decoded(raw, name);
+            }
+            // APFS takes only UTF-8. UnRAR's reading is no use there: on macOS
+            // it stops at the first byte that is not.
+            Err(_) if os == "macos" => {
+                let name = String::from_utf8_lossy(&raw).into_owned();
+                return EntryPath::decoded(raw, name);
+            }
+            // On other Unixes such bytes are written as they are.
+            Err(_) if os != "windows" => return EntryPath::from_bytes(raw),
+            _ => {}
+        }
+    }
+    EntryPath::decoded(raw, text)
 }
 
 /// UnRAR gives names in the platform's separators.
@@ -430,4 +454,38 @@ pub(super) fn first_volume(path: &Path, numbered: bool, cancel: &CancelToken) ->
 
 pub(super) fn next_volume(path: &Path, numbered: bool) -> Option<PathBuf> {
     unrar::next_volume(path, numbered)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// "café.txt" in the DOS code page, which is not UTF-8.
+    const DOS: &[u8] = b"dir\\caf\x82.txt";
+
+    #[test]
+    fn a_name_that_is_not_utf8_is_written_as_the_system_allows() {
+        let name = |os| legacy_name(DOS.to_vec(), "dir/café.txt".into(), false, false, os);
+        // Windows: UnRAR read it in the code page of the machine.
+        assert_eq!(name("windows").as_str(), "dir/café.txt");
+        // Linux and the like: the stored bytes are the name.
+        for os in ["linux", "freebsd"] {
+            assert!(!name(os).is_exact(), "{os}");
+            assert_eq!(name(os).raw(), b"dir/caf\x82.txt", "{os}");
+        }
+        // macOS: a name APFS takes, with all the rest of it kept.
+        assert!(name("macos").is_exact());
+        assert_eq!(name("macos").as_str(), "dir/caf\u{fffd}.txt");
+    }
+
+    #[test]
+    fn utf8_from_unix_is_read_as_utf8_everywhere() {
+        let name = |os| {
+            let stored = "a:é".as_bytes().to_vec();
+            legacy_name(stored, "misread".into(), false, true, os)
+        };
+        assert_eq!(name("windows").as_str(), "a_é");
+        assert_eq!(name("linux").as_str(), "a:é");
+        assert_eq!(name("macos").as_str(), "a:é");
+    }
 }
