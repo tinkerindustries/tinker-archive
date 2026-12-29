@@ -510,6 +510,9 @@ fn formats_without_a_backend_say_so() {
         (b"7z\xbc\xaf\x27\x1c", "7z"),
         (b"Rar!\x1a\x07\x00", "rar"),
     ] {
+        if name == "rar" && cfg!(feature = "rar") {
+            continue;
+        }
         let fixture = Fixture::new();
         let job = JobContext::new();
         match engine::open(&fixture.archive("a", bytes), &job) {

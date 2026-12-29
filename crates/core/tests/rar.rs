@@ -775,6 +775,14 @@ fn a_damaged_old_header_is_reported_with_or_without_a_comment_in_it() {
         let error = list(&path, &job(None)).unwrap_err();
         assert_eq!(error.kind(), ErrorKind::Corrupt, "{sample} {name}: {error}");
     }
+    // And in the main header, at a field nothing depends on.
+    for sample in ["rarfile/rar15-comment.rar", "rarfile/rar3-subdirs.rar"] {
+        let mut bytes = read(sample);
+        bytes[14] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        let error = list(&path, &job(None)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Corrupt, "{sample}: {error}");
+    }
 }
 
 /// A question nobody has answered yet: tells `asked`, then waits for `answer`.
