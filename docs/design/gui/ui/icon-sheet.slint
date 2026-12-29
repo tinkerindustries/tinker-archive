@@ -1,0 +1,18 @@
+// The app icon at the sizes that matter. Rendered to png/app-icon.png.
+export component IconSheet inherits Window {
+    width: 720px;
+    height: 200px;
+    HorizontalLayout {
+        for bg in [#f3f3f3, #202020]: Rectangle {
+            background: bg;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 18px;
+                for size in [128px, 48px, 32px, 16px]: VerticalLayout {
+                    alignment: center;
+                    Image { width: size; height: size; source: @image-url("../app-icon.svg"); }
+                }
+            }
+        }
+    }
+}

@@ -70,18 +70,20 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 2 | ZIP | 1 | todo |
 | 3 | 7z | 1 | todo |
 | 4 | RAR | 1 | todo |
-| 5 | Desktop app | 1 to 4 | todo |
+| 5a | Engine support for the app | 1 | todo |
+| 5 | Desktop app | 1 to 4, 5a | todo |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | todo |
 | 7 | Packaging and shell integration | 5, 6 | todo |
 
-Phases 2 to 4 run side by side, then 5 and 6, then 7.
+Phases 2 to 4 and 5a run side by side, then 5 and 6, then 7. The spike that opens phase 5 needs no engine, so it may also
+run beside 2 to 4.
 
 ### Design tracks
 Design comes before code for anything a person touches. Each track produces a document that the build phases follow.
 If a build phase finds the design is wrong, it says so in its PR rather than quietly differing.
 
 - **CLI design** (`docs/design/cli.md`): needed by phase 1, and by 2 to 4 for passwords, volumes and errors.
-- **GUI design** (`docs/design/gui.md` with mockups): needed by phase 5, and by 7 for the shell menus and installer.
+- **GUI design** (`docs/design/gui.md` with mockups): needed by phases 5a and 5, and by 7 for the shell menus and installer.
 
 ### 1. Foundation
 Workspace, contract above, the sink with every safety rule, tar (ustar, pax, GNU long names, sparse files or a clear
@@ -113,12 +115,36 @@ headers, `.001` volumes. Selecting one file decodes only its block.
 and headers, links. Differential tests against official UnRAR through the `unrar` crate as a dev-dependency only.
 **Done when:** output matches UnRAR over the corpus. Any mismatch is written up in `docs/rar.md` with a recommendation.
 
+### 5a. Engine support for the app
+What the app needs from the core beyond the CLI: the items in bold in `docs/design/gui.md`, section 20. It changes the
+core contract, the sink and the scheduling, and leaves `formats/` to phases 2 to 4 except for tar and gzip.
+- Placement: a preview as a pure function that shares its code with the sink, and "use the next free name if taken",
+  decided late for tar and gzip.
+- Listing: stop it and extract from the same open archive. If it fails part-way, keep what was read and give the error.
+- Selection by entry index, up to 100,000 at once, and extraction relative to a folder inside the archive.
+- Before starting: a count of files that already exist, and a check of the destination (writable, free space, volume
+  name).
+- A record of what a job created, a `discard` that deletes exactly that, and continuing a stopped job without repeating
+  finished files.
+- Limits that report which one was hit, with both numbers, and can be lifted one at a time for one run.
+- Several jobs in one process sharing a thread and memory budget. A job waiting for a password holds up no other.
+- Staging to a private folder through the sink, for dragging out.
+- Shared functions: archive name without its suffix, next free name, clean display name.
+
+**Done when:** each item has a test on tar and tar.gz, those that depend on the format are in a suite that any backend
+can be run through, `discard` is shown never to touch a file that was there before, and the CLI's tests pass unchanged.
+
 ### 5. Desktop app
-Built to `docs/design/gui.md`. Spike first: files dropped in from, and dragged out to, Explorer and Finder with Slint. If Slint cannot do drop-in, stop
-and report before building on it. Then: open or drop an archive, browse as a tree with sort and search, extract all or a
-selection, password prompt, overwrite prompt, progress with cancel, readable errors, light and dark, keyboard access.
+Built to `docs/design/gui.md`, starting from the Slint files in `docs/design/gui/ui/`. Spike first, as listed in section
+22 of that document. It covers drop-in, drag-out, startup and scrolling speed, screen readers, and files opened from
+Finder, which macOS does not pass to a Slint app without our own application delegate. If drop-in does not work on
+Windows or macOS, stop and report before building on it. On Linux it works on X11 only, and its absence is not a reason
+to stop. Drag-out is optional on Windows and macOS and not planned for Linux; nothing may depend on it.
+Then: open or drop an archive, browse as a tree with sort and search, extract all or a selection, password prompt,
+overwrite prompt, progress with cancel, readable errors, light and dark, keyboard access.
 All engine work is off the UI thread. A 100,000-entry archive scrolls smoothly.
-Meet the conditions of Slint's royalty-free licence, including attribution.
+Meet the conditions of Slint's royalty-free licence: the `AboutSlint` widget in the About screen, and the Slint badge in
+the README and release notes.
 **Done when:** the main flows work on Windows with screenshots, and the app builds and starts on macOS and Linux.
 
 ### 6. Benchmarks, parallel gzip, tuning
@@ -131,6 +157,7 @@ Fuzz targets for every parser.
 ### 7. Packaging and shell integration
 A release script per platform, run locally: Windows installer and portable zip, macOS app and dmg, Linux AppImage, deb and tarball.
 File associations and "Extract here" / "Extract to folder" in Explorer, Finder and common Linux file managers, all
-opt-in and removed on uninstall. Man page built and shell completions installed. Third-party licence notices generated
+opt-in and removed on uninstall. On Windows 11 these commands are under "Show more options" unless the app has package
+identity, which needs a certificate. Man page built and shell completions installed. Third-party licence notices generated
 in the build. Signing is wired up but optional, since it needs certificates.
 **Done when:** a dry run on each machine produces its artefacts, and install, extract and uninstall work on Windows.
