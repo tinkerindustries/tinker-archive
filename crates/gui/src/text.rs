@@ -1,5 +1,6 @@
 //! Turning names, sizes and paths into what the window shows.
 
+use std::borrow::Cow;
 use std::cmp::Ordering;
 use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf, Prefix};
@@ -7,7 +8,7 @@ use std::sync::OnceLock;
 
 use tinker_archive_core::display_name;
 use unicode_normalization::UnicodeNormalization;
-use unicode_normalization::char::is_combining_mark;
+use unicode_normalization::char::{is_combining_mark, is_public_assigned};
 
 use crate::platform::Numbers;
 
@@ -69,12 +70,42 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// A name from an archive or a path as it is safe to show, and whether it had characters that would have disguised it.
+/// A name from an archive or a path as it is safe to show, and whether what is shown differs from it: it had characters
+/// that would have disguised it, or that could be drawn as nothing.
 pub fn clean(text: &str) -> (String, bool) {
-    match display_name(text) {
-        std::borrow::Cow::Borrowed(text) => (text.to_owned(), false),
-        std::borrow::Cow::Owned(text) => (text, true),
+    let shown = display_name(text);
+    let hidden = matches!(shown, Cow::Owned(_));
+    if shown.is_ascii() || !shown.chars().any(|c| stand_in(c).is_some()) {
+        return (shown.into_owned(), hidden);
     }
+    let mut legible = String::with_capacity(shown.len());
+    for c in shown.chars() {
+        match stand_in(c) {
+            Some(other) => legible.push_str(&other),
+            None => legible.push(c),
+        }
+    }
+    (legible, true)
+}
+
+/// What to show for a character that the chosen fonts may lack: the software renderer draws such a one as a blank, so
+/// that a name can look like only its extension. Mathematical and enclosed letters and digits are shown as the ordinary
+/// ones they stand for. A character that is private, or that Unicode has not assigned, has no shape to draw.
+fn stand_in(c: char) -> Option<String> {
+    if !is_public_assigned(c) {
+        return Some('\u{fffd}'.into());
+    }
+    // `Ⓜ` is left out: it is also an emoji.
+    let lettering = matches!(
+        c,
+        '\u{1d400}'..='\u{1d7ff}' | '\u{2460}'..='\u{24ff}' | '\u{1f100}'..='\u{1f1ff}'
+    ) && c != '\u{24c2}';
+    if !lettering {
+        return None;
+    }
+    // Those with no ordinary form stay, the emoji among them.
+    let plain: String = std::iter::once(c).nfkc().collect();
+    (!plain.chars().eq([c])).then_some(plain)
 }
 
 /// [`clean`] for a name the system holds.
@@ -303,6 +334,41 @@ mod tests {
         assert_eq!(natural("day 2", "day 10"), Ordering::Less);
         assert_eq!(natural("a007", "a7"), Ordering::Equal);
         assert_eq!(fold("Þingvellir ÜBER Café"), "þingvellir uber cafe");
+    }
+
+    #[test]
+    fn letters_that_fonts_may_lack_are_shown_as_ordinary_ones() {
+        for (name, shown) in [
+            ("\u{1d49c}\u{1d4b7}\u{1d4b8}.txt", "Abc.txt"),
+            ("\u{1d7d9}\u{1d7da}.txt", "12.txt"),
+            ("\u{24bd}\u{24d0}\u{2461}.txt", "Ha2.txt"),
+            ("\u{2474}\u{1f130}.txt", "(1)A.txt"),
+            // Private, a hole among the mathematical letters, unassigned, and no character at all.
+            ("\u{e000}\u{f0000}.txt", "\u{fffd}\u{fffd}.txt"),
+            (
+                "\u{1d455}\u{378}\u{fdd0}\u{ffff}",
+                "\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+            ),
+        ] {
+            assert_eq!(clean(name), (shown.to_owned(), true), "{name:?}");
+        }
+    }
+
+    #[test]
+    fn ordinary_scripts_and_emoji_are_shown_as_they_are() {
+        for name in [
+            "caf\u{e9} \u{1e0b}.txt",
+            "\u{3a9}\u{448}\u{5d3}\u{627}\u{939}\u{93f}\u{e44}\u{e17}\u{10e5}\u{531}",
+            "\u{65c5}\u{884c}\u{3001}\u{30cb}\u{d55c}\u{20000}",
+            // Compatibility characters that fonts do have.
+            "\u{ff21}\u{ff11} \u{bd} x\u{b2} \u{2122} \u{fb01} \u{216b} \u{3251}",
+            // Waving hand with a skin tone, flags, a family, a keycap, and emoji that are enclosed letters.
+            "\u{1f44b}\u{1f3fd}\u{1f1f3}\u{1f1ff}\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "1\u{fe0f}\u{20e3} \u{1f170}\u{1f18e}\u{1f197} \u{24c2}\u{fe0f} \u{1fae9}",
+            "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
+        ] {
+            assert_eq!(clean(name), (name.to_owned(), false), "{name:?}");
+        }
     }
 
     #[test]

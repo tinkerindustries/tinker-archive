@@ -19,14 +19,19 @@ pub mod app;
 pub mod backend;
 pub mod label;
 pub mod licences;
+#[cfg(target_os = "macos")]
+mod macos;
 pub mod model;
 pub mod platform;
 pub mod settings;
+pub mod single;
 pub mod state;
 pub mod strings;
 pub mod text;
+mod textsize;
 pub mod tree;
 
+pub mod dragout;
 mod drop;
 mod errors;
 mod estimate;

@@ -21,9 +21,11 @@ use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
 use tinker_archive_core::Resolution;
 
 use crate::app::Inner;
+use crate::dragout::DragEnd;
 use crate::drop::DropEvent;
 use crate::model::{Move, RowsModel};
 use crate::settings::{After, ExtractTo};
+use crate::single::Command;
 use crate::state::{BatchStage, Stage, WindowState};
 use crate::strings as s;
 use crate::text::clean_os;
@@ -43,6 +45,34 @@ const GUARD: Duration = Duration::from_millis(400);
 pub(crate) const POLL: Duration = Duration::from_millis(100);
 /// A search result count is spoken once typing stops.
 const SPEAK_AFTER: Duration = Duration::from_millis(500);
+/// A shell command's job that is still going after this shows its window.
+const SHOW_AFTER: Duration = Duration::from_millis(500);
+/// A window that was shown stays at least this long, so that it does not flash past.
+const STAY_AT_LEAST: Duration = Duration::from_millis(800);
+/// The size of that window.
+pub(crate) const JOB_SIZE: (f32, f32) = (440.0, 150.0);
+
+/// How the job of a shell command stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Outcome {
+    /// Still to start, going, or waiting for an answer.
+    Working,
+    /// Done, or given up, and there is nothing to read.
+    Done,
+    /// Something has to be seen.
+    Stays,
+}
+
+/// The window of a shell command (docs/design/gui.md, section 6), which is often never seen.
+#[derive(Default)]
+struct Small {
+    /// It has been put on the screen.
+    shown: bool,
+    /// It has been there long enough to go.
+    may_go: bool,
+    /// A sheet has made it taller.
+    grown: bool,
+}
 
 /// Why a folder picker was opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -69,6 +99,14 @@ pub(crate) enum Action {
     ShowLicences,
     /// Ask to be looked at, if the window is not in front.
     Attention,
+    /// Put the window on the screen.
+    Show,
+    /// Start the system's drag with these files.
+    Drag {
+        files: Vec<PathBuf>,
+        name: String,
+        folder: bool,
+    },
 }
 
 /// Everything of a window that is not the archive or archives in it.
@@ -84,6 +122,10 @@ pub(crate) struct Shell {
     /// One answer about files that are there, for every archive in the window.
     pub clash_answer: Arc<Mutex<Option<Resolution>>>,
     actions: Vec<Action>,
+    /// The shell command of a job window, which says where things go. `None` in an ordinary window.
+    pub command: Option<Command>,
+    /// The height the label asks for, which a job window takes.
+    label_height: f32,
     /// Which tree the list is for.
     pub epoch: u64,
     archives: u64,
@@ -139,6 +181,34 @@ enum Content {
     Many(Box<Many>),
 }
 
+impl Content {
+    fn removing(&self) -> bool {
+        match self {
+            Content::Empty => false,
+            Content::One(one) => one.removing(),
+            Content::Many(many) => many.removing(),
+        }
+    }
+
+    /// How a shell command's job stands.
+    fn outcome(&self) -> Outcome {
+        match self {
+            Content::Empty => Outcome::Done,
+            Content::One(one) => one.outcome(),
+            Content::Many(many) => many.outcome(),
+        }
+    }
+
+    /// There is something to see that only the ordinary window shows.
+    fn has_details(&self) -> bool {
+        match self {
+            Content::Empty => false,
+            Content::One(one) => one.has_details(),
+            Content::Many(many) => many.has_details(),
+        }
+    }
+}
+
 pub(crate) struct Controller {
     pub shell: Shell,
     content: Content,
@@ -158,6 +228,10 @@ pub(crate) struct Controller {
     spoken: (std::mem::Discriminant<WindowState>, u64),
     /// Reads a running job's counters.
     poll: slint::Timer,
+    /// This is the window of a shell command.
+    small: Option<Small>,
+    /// A row whose press waits for the release to select it alone.
+    click: Option<usize>,
 }
 
 pub(crate) struct Window {
@@ -173,8 +247,14 @@ impl Window {
         let model = Rc::new(RowsModel::new());
         ui.set_rows(ModelRc::from(model.clone()));
         crate::strings::fill(ui.global::<ui::Words>());
-        ui.global::<ui::Dates>()
-            .set_widest(crate::model::widest_dates().into());
+        // The same font and format for every window, so it is measured once.
+        let widest_date = app.widest_date.get_or_init(|| {
+            crate::model::widest_date(crate::platform::format_time, |line| {
+                ui.set_date_probe(line.into());
+                ui.get_date_probe_width()
+            })
+        });
+        ui.global::<ui::Dates>().set_widest(*widest_date);
         ui.set_can_drop(crate::platform::can_drop());
         let window = Rc::new_cyclic(|me| {
             let shell = Shell {
@@ -188,6 +268,8 @@ impl Window {
                 passwords: Remembered::default(),
                 clash_answer: Arc::default(),
                 actions: Vec::new(),
+                command: None,
+                label_height: 0.0,
                 epoch: 0,
                 archives: 0,
                 guard: false,
@@ -213,10 +295,12 @@ impl Window {
                     spoken: (std::mem::discriminant(&state), 0),
                     state,
                     poll: slint::Timer::default(),
+                    small: None,
+                    click: None,
                 }),
             }
         });
-        crate::drop::watch(&window);
+        crate::drop::watch(&window, app.config.text_scale);
         window.wire();
         window.with(|c| c.shell.focus_main());
         Ok(window)
@@ -230,7 +314,9 @@ impl Window {
             controller.show();
             (result, std::mem::take(&mut controller.shell.actions))
         };
-        for action in actions {
+        // A closed window finishes its work and does nothing else.
+        let leaving = self.controller.borrow().shell.app.is_leaving(self.id);
+        for action in actions.into_iter().filter(|_| !leaving) {
             self.perform(action);
         }
         result
@@ -276,12 +362,60 @@ impl Window {
             Action::Reveal(path) => (app.config.reveal)(&path),
             Action::ShowLicences => app.show_licences(),
             Action::Attention => crate::drop::attention(&self.ui),
+            Action::Show => app.show_window(self),
+            Action::Drag {
+                files,
+                name,
+                folder,
+            } => self.start_drag(&app, files, &name, folder),
         }
+    }
+
+    fn start_drag(self: &Rc<Self>, app: &Rc<Inner>, files: Vec<PathBuf>, name: &str, folder: bool) {
+        let Some(dragger) = &app.config.dragger else {
+            return;
+        };
+        let window = Rc::downgrade(self);
+        dragger.start(
+            self.ui.window(),
+            files,
+            crate::dragout::picture(name, folder),
+            Box::new(move |end| {
+                if let Some(window) = window.upgrade() {
+                    window.with(|c| c.drag_ended(end));
+                }
+            }),
+        );
     }
 
     /// Opens one archive here, or several.
     pub fn open(self: &Rc<Self>, paths: Vec<PathBuf>) {
         self.with(|c| c.open(paths));
+    }
+
+    /// Takes more files from a launch that came with the one that opened this window. `false` if it has gone too
+    /// far to take them.
+    pub fn join(self: &Rc<Self>, paths: Vec<PathBuf>) -> bool {
+        self.with(|c| c.join(paths))
+    }
+
+    /// Runs a shell command in this window, which is not shown yet.
+    pub fn start_job(self: &Rc<Self>, command: Command, paths: Vec<PathBuf>) {
+        self.with(|c| {
+            c.shell.command = Some(command);
+            c.small = Some(Small::default());
+            c.open(paths);
+            c.shell.after(SHOW_AFTER, |controller| {
+                if controller.content.outcome() == Outcome::Working {
+                    controller.show_job_window();
+                }
+            });
+        });
+    }
+
+    /// Whether this is still the small window of a shell command.
+    pub fn is_job(&self) -> bool {
+        self.controller.borrow().small.is_some()
     }
 
     /// Reads what the threads have sent.
@@ -299,6 +433,24 @@ impl Window {
 
     pub fn state(&self) -> WindowState {
         self.controller.borrow().state.clone()
+    }
+
+    /// Something is still being written or deleted.
+    pub fn unfinished(&self) -> bool {
+        match &self.controller.borrow().content {
+            Content::Empty => false,
+            Content::One(one) => one.unfinished(),
+            Content::Many(many) => many.unfinished(),
+        }
+    }
+
+    /// Stops reading, for a window that has closed.
+    pub fn abandon(&self) {
+        match &mut self.controller.borrow_mut().content {
+            Content::Empty => {}
+            Content::One(one) => one.abandon(),
+            Content::Many(many) => many.abandon(),
+        }
     }
 
     /// The close button of the title bar. `true` if the window may go.
@@ -338,6 +490,9 @@ impl Window {
         on!(on_row_pressed, |c, row, control, shift| c
             .row_pressed(row, control, shift));
         on!(on_row_toggled, |c, row| c.row_toggled(row));
+        on!(on_row_dragged, |c, row| c.row_dragged(row));
+        on!(on_row_released, |c, row, dragged| c
+            .row_released(row, dragged));
         on!(on_row_expanded, |c, row| c.row_expanded(row));
         on!(on_row_activated, |c, row| c.row_activated(row));
         on!(on_row_menu, |c, row| c.row_menu_opening(row));
@@ -366,6 +521,15 @@ impl Window {
             slint::Timer::single_shot(Duration::ZERO, move || {
                 if let Some(window) = window.upgrade() {
                     grow(window.ui.window(), 0.0, height);
+                }
+            });
+        });
+        let window = Rc::downgrade(self);
+        ui.on_label_wants(move |height| {
+            let window = window.clone();
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                if let Some(window) = window.upgrade() {
+                    window.with(|c| c.label_wants(height));
                 }
             });
         });
@@ -429,8 +593,9 @@ impl Controller {
         if paths.is_empty() {
             return;
         }
-        // A window with a job keeps it; the archives get their own.
-        if self.state.running() {
+        // A window with a job keeps it, as does the small window of a shell command; the archives get their own.
+        let small = self.small.is_some() && !matches!(self.content, Content::Empty);
+        if self.state.running() || small {
             self.shell.act(Action::OpenWindow(paths));
             return;
         }
@@ -447,12 +612,111 @@ impl Controller {
         } else {
             Content::Many(Box::new(Many::open(&mut self.shell, paths)))
         };
-        let (width, height) = self.shell.app.archive_size();
-        grow(self.shell.ui.window(), width as f32, height as f32);
+        if self.small.is_none() {
+            let (width, height) = self.shell.app.archive_size();
+            grow(self.shell.ui.window(), width as f32, height as f32);
+        }
         self.shell.focus_main();
     }
 
+    fn join(&mut self, paths: Vec<PathBuf>) -> bool {
+        let mut all = match &self.content {
+            _ if self.small.is_some() || self.state.running() => return false,
+            Content::Empty => Vec::new(),
+            Content::One(one) if one.untouched() => vec![one.path().to_owned()],
+            Content::Many(many) if many.untouched() => many.paths(),
+            _ => return false,
+        };
+        let before = all.len();
+        for path in paths {
+            if !all.contains(&path) {
+                all.push(path);
+            }
+        }
+        // Opening them again costs little this early, and there is one way in.
+        if all.len() != before {
+            self.open(all);
+        }
+        true
+    }
+
+    /// Puts the small window on the screen, and notes when it may go again.
+    fn show_job_window(&mut self) {
+        let Some(small) = &mut self.small else { return };
+        if small.shown {
+            return;
+        }
+        small.shown = true;
+        self.shell.act(Action::Show);
+        self.shell.after(STAY_AT_LEAST, |controller| {
+            if let Some(small) = &mut controller.small {
+                small.may_go = true;
+            }
+        });
+    }
+
+    /// Makes the small window an ordinary one, on the same archives.
+    fn become_ordinary(&mut self) {
+        let Some(small) = self.small.take() else {
+            return;
+        };
+        self.shell.command = None;
+        let (width, height) = self.shell.app.archive_size();
+        grow(self.shell.ui.window(), width as f32, height as f32);
+        crate::textsize::follow(&self.shell.ui, self.shell.app.config.text_scale);
+        if !small.shown {
+            self.shell.act(Action::Show);
+        }
+    }
+
+    /// Shows, keeps or closes the small window, by how its job stands.
+    fn follow_job(&mut self) {
+        let asks = label::sheet(&self.state).is_some();
+        // A page of explanation needs the room of an ordinary window.
+        if label::page(&self.state).is_some() {
+            self.become_ordinary();
+            return;
+        }
+        let outcome = self.content.outcome();
+        let Some(small) = &mut self.small else { return };
+        if outcome == Outcome::Done && !asks {
+            if !small.shown || small.may_go {
+                self.shell.act(Action::Close);
+            }
+            return;
+        }
+        // A window made taller for a question goes back to its size once that is answered.
+        let shrink = std::mem::replace(&mut small.grown, asks) && !asks;
+        if asks || outcome == Outcome::Stays {
+            self.show_job_window();
+        }
+        if shrink {
+            self.size_job_window();
+        }
+    }
+
+    /// The small window's own size: the label and nothing else.
+    fn size_job_window(&self) {
+        let window = self.shell.ui.window();
+        let height = self.shell.label_height.max(JOB_SIZE.1);
+        crate::textsize::resize(window, JOB_SIZE.0, height);
+    }
+
+    fn label_wants(&mut self, height: f32) {
+        self.shell.label_height = height;
+        if self.small.as_ref().is_some_and(|small| !small.grown) {
+            self.size_job_window();
+        }
+    }
+
     fn dropped(&mut self, event: DropEvent) {
+        // Rows dragged out and let go over one of our own windows carry the staged files: nothing to open.
+        let temporary = &self.shell.app.config.temporary;
+        let event = match event {
+            DropEvent::Hover(paths) => DropEvent::Hover(not_staged(paths, temporary)),
+            DropEvent::Dropped(paths) => DropEvent::Dropped(not_staged(paths, temporary)),
+            DropEvent::Left => DropEvent::Left,
+        };
         match event {
             DropEvent::Hover(paths) => {
                 self.dropping = match paths.as_slice() {
@@ -601,6 +865,11 @@ impl Controller {
 
     fn secondary(&mut self) {
         self.acted();
+        // `Details`, in a job window.
+        if self.small.is_some() && self.content.has_details() {
+            self.become_ordinary();
+            return;
+        }
         match &mut self.content {
             Content::One(one) => one.secondary(&mut self.shell),
             Content::Many(many) => many.secondary(&mut self.shell),
@@ -688,11 +957,68 @@ impl Controller {
 
     fn row_pressed(&mut self, row: i32, control: bool, shift: bool) {
         let Some(row) = Self::row(row) else { return };
+        self.click = None;
+        // A press on one of several selected rows may be the start of a drag of all of them: it selects the row alone
+        // only when the button is let go without one.
+        if self.shell.app.config.dragger.is_some()
+            && !control
+            && !shift
+            && self.may_select()
+            && self.shell.model.ticked(row)
+            && self.shell.model.selection().top.len() > 1
+        {
+            self.shell.model.move_to(row, Move::Keep);
+            self.click = Some(row);
+            return;
+        }
         if self.may_select() {
             self.shell.model.press(row, control, shift);
             self.selection_changed();
         } else {
             self.shell.model.move_to(row, Move::Keep);
+        }
+    }
+
+    /// The pointer moved away from a pressed row.
+    fn row_dragged(&mut self, row: i32) {
+        let Some(row) = Self::row(row) else { return };
+        self.click = None;
+        if self.shell.app.config.dragger.is_none() || !self.may_select() {
+            return;
+        }
+        if !self.shell.model.ticked(row) {
+            self.shell.model.press(row, false, false);
+            self.selection_changed();
+        }
+        // A blocked row is not selected by a press, and there is nothing of it to drag.
+        if !self.shell.model.ticked(row) {
+            return;
+        }
+        if let Content::One(one) = &mut self.content {
+            one.drag(&mut self.shell);
+        }
+    }
+
+    fn row_released(&mut self, row: i32, dragged: bool) {
+        if let Content::One(one) = &mut self.content {
+            one.released();
+        }
+        let Some(row) = Self::row(row) else { return };
+        if self.click.take() == Some(row) && !dragged && self.may_select() {
+            self.shell.model.press(row, false, false);
+            self.selection_changed();
+        }
+    }
+
+    fn staging_is_slow(&mut self, folder: &std::path::Path) {
+        if let Content::One(one) = &mut self.content {
+            one.staging_is_slow(folder);
+        }
+    }
+
+    fn drag_ended(&mut self, end: DragEnd) {
+        if let Content::One(one) = &mut self.content {
+            one.drag_ended(end);
         }
     }
 
@@ -1066,12 +1392,17 @@ impl Controller {
                 self.shell.focus_main();
             }
         }
+        if self.small.is_some() {
+            self.follow_job();
+        }
         let ui = self.shell.ui.clone_strong();
         let state = &self.state;
 
         let label = label::label(state);
         let page = label::page(state);
+        let small = self.small.is_some();
         let view = match state {
+            _ if small => ui::View::Job,
             WindowState::Empty { .. } => ui::View::Empty,
             WindowState::Batch { .. } => ui::View::Batch,
             WindowState::Archive { .. } if page.is_some() => ui::View::Message,
@@ -1079,7 +1410,17 @@ impl Controller {
         };
         ui.set_view(view);
         let spoken = label.spoken.clone();
-        ui.set_label(label.clone());
+        let removing = self.content.removing();
+        let mut shown = label.clone();
+        if small && self.content.has_details() {
+            shown.secondary = s::DETAILS.into();
+        }
+        if removing {
+            // The buttons stay where they are and do not listen until the files are gone.
+            shown.primary_enabled = false;
+            shown.secondary = SharedString::new();
+        }
+        ui.set_label(shown);
         ui.set_notice(if self.folder_dropped {
             s::DROP_FOLDERS.into()
         } else {
@@ -1173,7 +1514,7 @@ impl Controller {
                 WindowState::Batch { stage, .. } => !matches!(stage, BatchStage::Running { .. }),
                 WindowState::Empty { .. } => false,
             };
-        ui.set_can_extract(can_extract);
+        ui.set_can_extract(can_extract && !removing && !small);
         ui.set_has_selection(self.shell.model.any_ticked());
         ui.set_menus_enabled(asked.is_none() && self.overlay.is_none());
 
@@ -1198,6 +1539,12 @@ impl Controller {
     }
 }
 
+/// Drops the files that were dragged out of a window of ours.
+fn not_staged(mut paths: Vec<PathBuf>, temporary: &std::path::Path) -> Vec<PathBuf> {
+    paths.retain(|path| !crate::dragout::is_staged(path, temporary));
+    paths
+}
+
 /// Makes `window` at least this large, as far as its screen allows, keeping its top left corner. Never smaller.
 fn grow(window: &slint::Window, width: f32, height: f32) {
     if window.is_maximized() {
@@ -1207,7 +1554,10 @@ fn grow(window: &slint::Window, width: f32, height: f32) {
     let (most_wide, most_high) = window
         .with_winit_window(|w| {
             w.current_monitor().map(|monitor| {
-                let screen = monitor.size().to_logical::<f32>(monitor.scale_factor());
+                // In the window's units, which the text size makes larger than the monitor's own.
+                let screen = monitor
+                    .size()
+                    .to_logical::<f32>(f64::from(window.scale_factor()));
                 // Room for the title bar and the task bar.
                 (screen.width, screen.height - 80.0)
             })
@@ -1217,7 +1567,7 @@ fn grow(window: &slint::Window, width: f32, height: f32) {
     let wide = size.width.max(width.min(most_wide));
     let high = size.height.max(height.min(most_high));
     if wide > size.width || high > size.height {
-        window.set_size(slint::LogicalSize::new(wide, high));
+        crate::textsize::resize(window, wide, high);
     }
 }
 

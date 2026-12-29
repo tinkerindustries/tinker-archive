@@ -86,6 +86,11 @@ impl Source {
         format!("{}{}", self.name.stem, self.name.ext)
     }
 
+    /// The engine has opened it, and said what it is made of.
+    pub fn opened(&self) -> bool {
+        !self.volumes.is_empty()
+    }
+
     /// The default base folder; the archive's own until the disk has been asked.
     pub fn own_base(&self) -> PathBuf {
         self.base.clone().unwrap_or_else(|| {
