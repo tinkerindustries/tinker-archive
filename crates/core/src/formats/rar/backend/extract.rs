@@ -88,6 +88,25 @@ impl Plan {
         start
     }
 
+    /// For each entry, the bytes to be decoded to have it, as declared.
+    fn decoding_costs(&self) -> Vec<u64> {
+        let mut chain = 0u64;
+        self.slots
+            .iter()
+            .map(|slot| {
+                let size = slot.size.unwrap_or(u64::MAX);
+                if slot.window == 0 {
+                    return size;
+                }
+                if !slot.solid {
+                    chain = 0;
+                }
+                chain = chain.saturating_add(size);
+                chain
+            })
+            .collect()
+    }
+
     /// Bytes the decoder needs for what is planned.
     fn memory(&self) -> u64 {
         let used = || self.slots.iter().filter(|slot| slot.decode);
@@ -265,13 +284,15 @@ impl Cursor {
 /// How one decoding went, apart from what stops the job.
 type Decoded = Result<(), Failure>;
 
-/// Decodes the entry just read into `output` and `keep`.
+/// Decodes the entry just read into `output` and `keep`. What is decoded only
+/// to get past it is counted against the limits of `past`.
 fn decode(
     reader: &mut Reader,
     job: &JobContext,
     mut output: Option<&mut EntryWriter<'_>>,
     mut keep: Option<&mut Vec<u8>>,
     expected: Option<u64>,
+    past: Option<&Sink>,
 ) -> Result<Decoded> {
     let mut stopped = None;
     let mut written = 0u64;
@@ -287,9 +308,13 @@ fn decode(
         {
             keep.extend_from_slice(data);
         }
-        if let Some(output) = output.as_deref_mut()
-            && let Err(error) = output.write_chunk(data)
-        {
+        let written_to = output.as_deref_mut().filter(|output| output.wants_data());
+        let counted = match (written_to, past) {
+            (Some(output), _) => output.write_chunk(data),
+            (None, Some(sink)) => sink.discard(data.len() as u64),
+            (None, None) => Ok(()),
+        };
+        if let Err(error) = counted {
             stopped = Some(error);
             return false;
         }
@@ -361,7 +386,8 @@ impl Run<'_> {
             }
             let needed = at >= start && at < index && self.plan.slots[at].window > 0;
             let passed = if needed {
-                decode(&mut cursor.reader, self.job, None, None, None)?
+                let past = Some(self.sink);
+                decode(&mut cursor.reader, self.job, None, None, None, past)?
             } else {
                 cursor.reader.skip()
             };
@@ -382,7 +408,7 @@ impl Run<'_> {
         };
         let result = match item.kind {
             Kind::StoredSymlink => cursor.reader.link_target().map(drop),
-            _ => decode(&mut cursor.reader, self.job, None, None, item.size)?,
+            _ => decode(&mut cursor.reader, self.job, None, None, item.size, None)?,
         };
         match result {
             Ok(()) => Ok(true),
@@ -397,7 +423,8 @@ impl Run<'_> {
         if self.password.is_some() {
             return Ok(());
         }
-        let wanted: Vec<(usize, &String)> = self
+        let cost = self.plan.decoding_costs();
+        let mut wanted: Vec<(usize, &String)> = self
             .plan
             .unchecked
             .iter()
@@ -406,8 +433,9 @@ impl Run<'_> {
                 let slot = &self.plan.slots[index];
                 slot.selected || slot.decode
             })
-            .take(TRIALS)
             .collect();
+        wanted.sort_by_key(|&(index, _)| (cost[index], index));
+        wanted.truncate(TRIALS);
         let Some(&(_, name)) = wanted.first() else {
             return Ok(());
         };
@@ -469,6 +497,9 @@ impl Run<'_> {
     }
 
     fn run(&mut self, pipeline: &Pipeline<'_>) -> Result<()> {
+        for _ in self.plan.slots.iter().filter(|slot| !slot.selected) {
+            self.sink.pass_over()?;
+        }
         let Some(last) = self.plan.last() else {
             return Ok(());
         };
@@ -578,6 +609,7 @@ impl Run<'_> {
             output.as_mut(),
             keep.as_mut(),
             slot.size,
+            Some(self.sink),
         )?;
         match result {
             Ok(()) => {
@@ -673,6 +705,7 @@ impl Run<'_> {
             Some(&mut output),
             None,
             item.size,
+            None,
         )? {
             Ok(()) => output.finish(),
             Err(failure) if ends_job(&failure.error) => Err(failure.error),

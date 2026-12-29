@@ -324,6 +324,13 @@ int tka_unrar_read_header(tka_archive *A, tka_header *Out) {
     Data->Cmd.DllError = 0;
     RARHeaderDataEx Ignored{};
     int Code = RARReadHeaderEx((HANDLE)Data, &Ignored);
+    // UnRAR notes that an archive stops too early and still calls it the end.
+    // A RAR 5 archive also always has an end block.
+    if (Code == ERAR_END_ARCHIVE &&
+        (ErrHandler.GetErrorCode() != RARX_SUCCESS ||
+         (Data->Arc.Format == RARFMT50 &&
+          Data->Arc.GetHeaderType() != HEAD_ENDARC)))
+      return ERAR_EREAD;
     if (Code != ERAR_SUCCESS)
       return Code;
 

@@ -1,0 +1,44 @@
+[package]
+name = "tinker-archive-cli"
+description = "tka, the command line of tinker-archive."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "tka"
+path = "src/main.rs"
+
+[features]
+default = ["rar"]
+# Reading RAR, with the official UnRAR source, which has its own licence: see
+# crates/unrar/LICENSE.md. Without it tka is MIT-compatible throughout.
+rar = ["tinker-archive-core/rar"]
+
+[dependencies]
+tinker-archive-core.workspace = true
+zeroize.workspace = true
+clap = { version = "4.5", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions"] }
+clap_complete = "4.5"
+ctrlc = { version = "3.4", features = ["termination"] }
+jiff = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
+
+[dev-dependencies]
+serde_json = "1"
+tempfile.workspace = true
+tinker-archive-testkit.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_Console", "Win32_System_Threading"] }
+
+[lints]
+workspace = true

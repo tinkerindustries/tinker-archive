@@ -744,6 +744,7 @@ it ends the archive or only the entry. If both, the exit code is given for each.
 | `unsupported_format` | archive | 3 | `{format} archives are not supported` | `use another tool for this one` |
 | `needs_seek` | archive | 3 | `{format} archives cannot be read from a pipe` | `save it to a file first, then run tka on that` |
 | `unsupported_method` | entry, archive | 1, 3 | `compression method {method} is not supported` | `use another tool for this one` |
+| `unsupported_entry` | entry | 1 | `{what} are not supported`, such as `sparse files` or `named pipes` | `use another tool for this one` |
 | `corrupt` | entry, archive | 1, 3 | `the data is damaged (checksum does not match)`, or `the archive is damaged ({detail})` | `download or copy the archive again` |
 | `truncated` | archive | 3 | `the archive ends too early` | `it is probably only partly downloaded. Download it again` |
 | `missing_volume` | archive | 3 | `{volume} is missing` | `put all parts in one folder and run tka again` |

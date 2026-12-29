@@ -23,6 +23,8 @@ use crate::sink::Sink;
 
 /// More volumes than any real set has.
 const MAX_VOLUMES: usize = 100_000;
+/// How far past a missing volume to look for more of the set.
+const MAX_GAP: usize = 16;
 
 impl Backend for RarBackend {
     fn open(&self, path: &Path, _format: Format, job: &JobContext) -> Result<Box<dyn Archive>> {
@@ -43,17 +45,10 @@ impl Backend for RarBackend {
             first = start;
         }
 
-        let mut volumes = vec![first.clone()];
-        if let Some(numbered) = opened.numbered {
-            while volumes.len() < MAX_VOLUMES
-                && let Some(last) = volumes.last()
-                && let Some(next) = adapter::next_volume(last, numbered)
-                && next != *last
-                && next.is_file()
-            {
-                volumes.push(next);
-            }
-        }
+        let volumes = match opened.numbered {
+            Some(numbered) => present_volumes(&first, numbered),
+            None => vec![first.clone()],
+        };
         let size = volumes
             .iter()
             .filter_map(|volume| fs::metadata(volume).ok())
@@ -67,6 +62,28 @@ impl Backend for RarBackend {
             password,
         }))
     }
+}
+
+/// The files of the set that begins at `first`, those past a missing one
+/// included, so that a front end given every part handles the set once.
+fn present_volumes(first: &Path, numbered: bool) -> Vec<PathBuf> {
+    let mut volumes = vec![first.to_owned()];
+    let mut name = first.to_owned();
+    let mut missing = 0;
+    while volumes.len() < MAX_VOLUMES
+        && missing <= MAX_GAP
+        && let Some(next) = adapter::next_volume(&name, numbered)
+        && next != name
+    {
+        if next.is_file() {
+            volumes.push(next.clone());
+            missing = 0;
+        } else {
+            missing += 1;
+        }
+        name = next;
+    }
+    volumes
 }
 
 fn allowance(job: &JobContext) -> Allowance {

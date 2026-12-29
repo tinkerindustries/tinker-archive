@@ -660,3 +660,59 @@ fn cancelling_stops_in_the_middle_of_a_file_and_removes_it() {
     assert!(matches!(outcome.error, Some(Error::Cancelled)), "{:?}", outcome.error);
     assert!(!out.path().join("ppmd_lzss_conversion_test.txt").exists());
 }
+
+#[test]
+fn what_is_decoded_to_get_past_counts_against_the_limits() {
+    // Eleven thousand bytes and more stand before test4.bin in its solid stream.
+    let name = "libarchive/test_read_format_rar5_solid.rar";
+    for (max_total_bytes, max_entries, expected) in [
+        (Some(10_000), None, Some(Limit::TotalBytes { max: 10_000 })),
+        (None, Some(3), Some(Limit::Entries { max: 3 })),
+        (Some(100_000), Some(100), None),
+    ] {
+        let out = tempfile::tempdir().unwrap();
+        let job = job(None);
+        let mut archive = engine::open(&sample(name), &job).unwrap();
+        let mut options = options(archive.as_ref());
+        options.limits.max_total_bytes = max_total_bytes;
+        options.limits.max_entries = max_entries;
+        let outcome = engine::extract(
+            archive.as_mut(),
+            &Destination::Folder(out.path().to_owned()),
+            &Selection::Filter(std::sync::Arc::new(|entry| {
+                entry.path.as_str() == "test4.bin"
+            })),
+            options,
+            &job,
+        );
+        match (&outcome.error, expected) {
+            (None, None) => assert_eq!(files(out.path()).len(), 1),
+            (Some(Error::LimitExceeded(limit)), Some(expected)) => {
+                assert_eq!(*limit, expected);
+                assert!(files(out.path()).is_empty());
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_archive_that_stops_early_is_not_taken_for_a_whole_one() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("cut.rar");
+    for name in [
+        "rarfile/rar3-subdirs.rar",
+        "rarfile/rar5-subdirs.rar",
+        "libarchive/test_read_format_rar5_solid.rar",
+    ] {
+        let bytes = read(name);
+        // In the middle, between two entries or not, and after a bare
+        // signature.
+        for length in [12, bytes.len() / 3, bytes.len() / 2, bytes.len() * 3 / 4] {
+            fs::write(&path, &bytes[..length]).unwrap();
+            let out = tempfile::tempdir().unwrap();
+            let found = first_error(&path, &job(None), out.path());
+            assert!(found.is_some(), "{name} cut to {length}");
+        }
+    }
+}

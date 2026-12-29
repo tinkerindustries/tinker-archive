@@ -12,7 +12,8 @@ repository = "https://github.com/tinkerindustries/tinker-archive"
 publish = false
 
 [workspace.dependencies]
-tinker-archive-core = { path = "crates/core" }
+# Each binary says whether it has RAR: see crates/cli/Cargo.toml.
+tinker-archive-core = { path = "crates/core", default-features = false }
 tinker-archive-testkit = { path = "crates/testkit" }
 tinker-archive-unrar = { path = "crates/unrar" }
 flate2 = { version = "1.2", default-features = false, features = ["zlib-rs", "runtime_detection"] }
@@ -36,3 +37,12 @@ opt-level = 2
 [profile.release]
 lto = "thin"
 codegen-units = 1
+
+# Tests decode gigabytes of zeros to reach the bomb limits; unoptimised,
+# that takes minutes.
+[profile.dev.package.flate2]
+opt-level = 3
+[profile.dev.package.zlib-rs]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
