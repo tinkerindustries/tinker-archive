@@ -654,3 +654,17 @@ fn json_results_name_where_things_ended_up_after_a_late_folder() {
     assert!(done["top_level"].is_null());
     assert_eq!(done["files"], 2);
 }
+
+#[test]
+fn a_refused_name_is_not_blamed_on_the_folder() {
+    let mut work = Work::new();
+    let long = "n".repeat(300);
+    work.archive(
+        "a.tar",
+        Tar::new().file(&long, "x").file("ok", "y").finish(),
+    );
+    let run = work.run("x a.tar");
+    assert_eq!(run.code, 1, "{run:?}");
+    let hint = "hint: this disk cannot hold that name. Leave the file out with -e";
+    assert!(run.err.contains(hint), "{run:?}");
+}

@@ -757,7 +757,7 @@ it ends the archive or only the entry. If both, the exit code is given for each.
 | `exists` | entry | 1 | `already exists`; `a folder with that name already exists`; `a file is in the way` | `choose with --overwrite replace, skip or rename`; for the other two `move it away, or choose another folder with -o` |
 | `no_match` | run, archive | 1 | `no entry matches {pattern}`; `nothing is left after removing {n} leading folders` | `run: tka l {archive}`, see [Selecting entries](#selecting-entries); `use a smaller --strip-components` |
 | `no_space` | archive | 3 | `the disk is full` | `free some space, or choose another disk with -o` |
-| `io` | entry, archive | 1, 3 | `{path}: cannot {read, write, create, remove} ({system message})` | `check that you have access`, `choose another folder with -o`, or none |
+| `io` | entry, archive | 1, 3 | `{path}: cannot {read, write, create, remove} ({system message})` | `check that you have access`, `choose another folder with -o`, or none. When it is the name that is refused: `this disk cannot hold that name. Leave the file out with -e, or use -o on a disk with another file system` |
 
 Reasons for unsafe names: `it points outside the folder`, `it is an absolute path`, `it names a drive or device`,
 `it contains a colon`, `it is a name Windows reserves`, `it ends in a dot or space`,

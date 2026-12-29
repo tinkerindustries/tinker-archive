@@ -145,6 +145,10 @@ pub struct Entry {
     pub civil_modified: Option<CivilTime>,
     /// Unix permission bits, if the archive records them.
     pub unix_mode: Option<u32>,
+    /// DOS (Windows) attribute bits, if the archive records them. On Windows the
+    /// sink restores read-only (`0x01`) and hidden (`0x02`) and no others: a
+    /// system file from an archive would only be harder to see and remove.
+    pub dos_attributes: Option<u32>,
     /// Whether the data needs a password.
     pub encrypted: bool,
     /// How the data is stored, in lower case (`deflate`, `aes256+lzma2`), if
@@ -166,6 +170,7 @@ impl Entry {
             modified: None,
             civil_modified: None,
             unix_mode: None,
+            dos_attributes: None,
             encrypted: false,
             method: None,
             crc32: None,

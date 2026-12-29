@@ -38,10 +38,15 @@ mod extract;
 mod formats;
 mod input;
 mod job;
+mod names;
 mod password;
+mod placement;
+mod pool;
+mod preflight;
 mod safety;
 pub mod schedule;
 mod sink;
+mod staging;
 mod util;
 
 pub use archive::{Archive, Backend, Outcome, Selection, open, open_stream, run};
@@ -54,8 +59,14 @@ pub use job::{
     CancelToken, JobContext, MemoryBudget, MemoryReservation, Progress, ProgressSnapshot, Warning,
     default_memory_budget,
 };
+pub use names::{archive_name, display_name, next_free_name};
 pub use password::{Password, PasswordProvider, PasswordReply, PasswordRequest, Rejection, Trial};
+pub use placement::{Placement, TopItems};
+pub use pool::{JobPool, Place};
+pub use preflight::{Clashes, DestinationInfo, check_destination, clashes};
 pub use sink::{
-    Conflict, ConflictResolver, EntryEvent, EntryStatus, EntryWriter, Failure, Limits, Observer,
-    Overwrite, Pipeline, Report, Resolution, Sink, SinkOptions, Ticket, TopLevel,
+    Conflict, ConflictResolver, Discarded, EntryEvent, EntryStatus, EntryWriter, Failure, Journal,
+    Kept, KeptReason, Limits, Observer, Overwrite, Pipeline, Report, Resolution, Sink, SinkOptions,
+    Ticket, TopLevel,
 };
+pub use staging::Staging;
