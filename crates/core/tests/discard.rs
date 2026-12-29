@@ -269,6 +269,73 @@ fn two_spellings_of_one_name_are_each_accounted_for() {
     assert!(fixture.names().is_empty());
 }
 
+/// Makes `folder` tell upper from lower case, where one folder can be made to.
+/// Elsewhere it stays as its disk is.
+fn tell_case_apart(folder: &Path) -> bool {
+    fs::create_dir_all(folder).unwrap();
+    cfg!(windows)
+        && std::process::Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(folder)
+            .arg("enable")
+            .output()
+            .is_ok_and(|output| output.status.success())
+}
+
+/// Two entries whose names differ in case only, the second a new file, a hard
+/// link to the first, or each a symbolic link. On a disk that tells case apart
+/// there are two names, and elsewhere one. Continuing the job writes nothing,
+/// and discarding it leaves nothing.
+#[test]
+fn every_name_made_under_two_spellings_is_known() {
+    let files = Tar::new().file("Same", "first").file("same", "second");
+    let hard = Tar::new().file("Same", "first").hardlink("same", "Same");
+    let mut cases = vec![("files", files, 0), ("hard link", hard, 0)];
+    if symlinks_work() {
+        let soft = Tar::new()
+            .file("a", "a")
+            .file("b", "b")
+            .symlink("Same", "a")
+            .symlink("same", "b");
+        cases.push(("symbolic links", soft, 2));
+    } else {
+        skip("symbolic links cannot be made here");
+    }
+    for (what, tar, others) in cases {
+        for apart in [false, true] {
+            let fixture = Fixture::new();
+            if apart && !tell_case_apart(&fixture.out()) {
+                continue;
+            }
+            let path = fixture.archive("a.tar", &tar.clone().finish());
+            let journal = into_out(&fixture, &path, Overwrite::Replace);
+            let names = fixture.names();
+            let made = names.len() as u64;
+            if apart {
+                assert_eq!(made, others + 2, "{what}: {names:?}");
+            }
+            assert_eq!(journal.created(), (made, 0), "{what} {apart}: {names:?}");
+
+            let destination = Destination::Folder(fixture.out());
+            let again = extract(&path, &destination, &journal, |o| {
+                o.overwrite = Overwrite::Replace;
+            });
+            assert!(again.is_success(), "{what} {apart}: {again:?}");
+            assert_eq!(
+                again.report.resumed,
+                others + 2,
+                "{what} {apart}: {again:?}"
+            );
+            assert_eq!(journal.created(), (made, 0), "{what} {apart}");
+
+            let done = discard(&journal);
+            assert!(done.kept.is_empty(), "{what} {apart}: {:?}", done.kept);
+            assert_eq!(done.files, made, "{what} {apart}");
+            assert!(fixture.names().is_empty(), "{what} {apart}");
+        }
+    }
+}
+
 /// A folder of the job's that has since become a link to one of the user's,
 /// holding files of the same names.
 #[test]

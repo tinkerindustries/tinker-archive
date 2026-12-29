@@ -88,6 +88,9 @@ pub(super) fn make(sink: &Sink, mut links: Vec<Link>) {
         match symbolic_link(sink, disk, link, target) {
             Ok(Made::Done(linked)) => {
                 sink.count(|report| report.symlinks += 1);
+                // At once, so that a later link that takes its place, under
+                // another spelling of the name, is known to replace the job's.
+                record(disk, link, &linked);
                 made.push((linked, link, target));
             }
             Ok(Made::Skipped) => sink.skip(link.index, &link.name),
@@ -197,6 +200,15 @@ fn symbolic_link(sink: &Sink, disk: &Disk, link: &Link, target: &OsStr) -> Resul
     })
 }
 
+/// Notes a symbolic link in the journal, if there is one.
+fn record(disk: &Disk, link: &Link, linked: &Linked) {
+    if let Some(journal) = disk.journal()
+        && let (Ok(planned), Ok(actual)) = (disk.path(&link.at), disk.path(&linked.at))
+    {
+        journal.link(link.index, &planned, &actual, linked.owned);
+    }
+}
+
 /// Removes every link that turns out not to stay inside, until those that
 /// remain all do. Only now, with all of them in place, can that be known.
 fn verify(sink: &Sink, disk: &Disk, mut made: Vec<(Linked, &Link, &OsStr)>) {
@@ -218,6 +230,10 @@ fn verify(sink: &Sink, disk: &Disk, mut made: Vec<(Linked, &Link, &OsStr)>) {
             if let Err(e) = platform::remove_link(&root.join(&at)) {
                 let error = Error::io(IoOp::Remove, disk.shown(&linked.at), e);
                 sink.record_failure(link.index, &link.name, error);
+            } else if let Some(journal) = disk.journal()
+                && let Ok(path) = disk.path(&linked.at)
+            {
+                journal.removed(&path);
             }
             sink.count(|report| report.symlinks -= 1);
             let error = Error::UnsafeLink {
@@ -237,11 +253,8 @@ fn verify(sink: &Sink, disk: &Disk, mut made: Vec<(Linked, &Link, &OsStr)>) {
     for (linked, link, _) in &made {
         let at = &linked.at;
         disk.finish_link(at, link.modified);
-        if let Some(journal) = disk.journal()
-            && let (Ok(planned), Ok(actual)) = (disk.path(&link.at), disk.path(at))
-        {
-            journal.link(link.index, &planned, &actual, linked.owned);
-        }
+        // Again, with the time it now has.
+        record(disk, link, linked);
         sink.made(link.index, &link.name, at, *at != link.at);
         if *at != link.at {
             sink.count(|report| report.renamed += 1);

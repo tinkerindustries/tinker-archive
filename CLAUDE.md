@@ -24,6 +24,14 @@ Read `docs/PLAN.md` before changing anything: it holds the architecture, the saf
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
 
+And the same without RAR support:
+
+    cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings
+    cargo test --workspace --locked --no-default-features
+
+`--workspace` compiles `crates/unrar` even then. On a machine without a C++ compiler, put these in its place:
+`-p tinker-archive-core -p tinker-archive-cli -p tinker-archive-testkit`. ZIP and zstd still need a C compiler.
+
 There is no CI, by choice. Do not add GitHub Actions. See "Validation" in `docs/PLAN.md`.
 
 ## Workflow

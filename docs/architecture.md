@@ -195,8 +195,9 @@ appears. The top name is claimed by creating it, so two jobs cannot both take it
 **The journal** holds a record of each file, link and folder the job made, with the file system's identity for it and,
 for files, a CRC-32. `discard` deletes a record's path only if what is there now is what was recorded, was made rather
 than replaced, and is listed by its folder under exactly that name. Folders go only when empty. Anything else is kept and
-reported. Without a journal the sink keeps nothing for each file. A job is continued only while the archive's files are
-the same ones, of the same size and modification time.
+reported. A disk that ignores case may keep a name's earlier spelling when the job writes it again under another, so the
+record takes the spelling the folder lists. Without a journal the sink keeps nothing for each file. A job is continued
+only while the archive's files are the same ones, of the same size and modification time.
 
 **Pooled jobs** share a `MemoryBudget` and divide the threads. A job waiting for a password or a conflict answer gives up
 its place and stops counting against the budget, so it cannot hold up another.

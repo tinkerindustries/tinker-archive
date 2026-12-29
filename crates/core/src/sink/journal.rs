@@ -21,6 +21,7 @@ use super::identity::{
 use super::plan::same_name_key;
 use crate::archive::Archive;
 use crate::job::CancelToken;
+use crate::safety::fold_key;
 use crate::util::lock;
 
 /// A record of the files and folders one job made.
@@ -135,7 +136,7 @@ impl Source {
 
 #[derive(Debug, Default)]
 struct State {
-    /// By the path as the file system compares names. Usually one each.
+    /// By [`bucket`]. Usually one each.
     records: HashMap<Vec<u8>, Vec<Record>>,
     /// Where each finished entry went.
     by_index: HashMap<u64, Finished>,
@@ -277,6 +278,70 @@ fn key(path: &Path) -> Vec<u8> {
     key
 }
 
+/// Where the record of `path` is kept: with those of every path that differs
+/// from it in case alone, on any platform, because a disk that ignores case can
+/// be mounted anywhere.
+fn bucket(path: &Path) -> Vec<u8> {
+    let mut bucket = Vec::new();
+    for component in path.components() {
+        bucket.extend(fold_key(component.as_os_str().as_encoded_bytes()).into_bytes());
+        bucket.push(0);
+    }
+    bucket
+}
+
+/// Which of two paths that lead to one object the disk has names for.
+#[derive(Debug, PartialEq, Eq)]
+enum Spelled {
+    /// Two names of the object, such as hard links to one file.
+    Both,
+    /// One name, still spelled as it was: APFS keeps that when a file is renamed
+    /// onto it under another spelling.
+    Old,
+    /// One name, spelled as it is now.
+    New,
+}
+
+/// `old` and `new` differ, in their spelling alone, and lead to one object.
+/// `listed` says whether a path's folder has an entry of exactly its name, and
+/// `one_folder` whether both paths are in one folder. What cannot be told is
+/// taken to be [`Spelled::New`].
+fn spelled(
+    old: &Path,
+    new: &Path,
+    one_folder: impl FnOnce() -> bool,
+    mut listed: impl FnMut(&Path) -> io::Result<bool>,
+) -> Spelled {
+    // Only the folders are spelled differently, so listing cannot tell.
+    if old.file_name().map(spelling) == new.file_name().map(spelling) {
+        return if one_folder() {
+            Spelled::New
+        } else {
+            Spelled::Both
+        };
+    }
+    match (listed(old), listed(new)) {
+        (Ok(true), Ok(true)) => Spelled::Both,
+        (Ok(true), Ok(false)) => Spelled::Old,
+        _ => Spelled::New,
+    }
+}
+
+/// Whether both paths lead to one object.
+fn same_now(a: &Path, b: &Path) -> bool {
+    let look = |path: &Path| Identity::of(path).ok();
+    matches!((look(a), look(b)), (Some((a, _)), Some((b, _))) if a.same_object(&b))
+}
+
+/// Whether the folders of the two paths are one, or may be.
+fn in_one_folder(a: &Path, b: &Path) -> bool {
+    let folder = |path: &Path| path.parent().and_then(|folder| Identity::of(folder).ok());
+    match (folder(a), folder(b)) {
+        (Some((a, _)), Some((b, _))) => a.same_object(&b),
+        _ => true,
+    }
+}
+
 /// `path` without the folder `prefix`, comparing as the file system does.
 fn below<'a>(path: &'a Path, prefix: &Path) -> Option<impl Iterator<Item = Component<'a>>> {
     let mut components = path.components();
@@ -297,34 +362,65 @@ fn moved_path(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
 
 impl State {
     fn find(&self, path: &Path) -> Option<&Record> {
-        let records = self.records.get(&key(path))?;
+        let records = self.records.get(&bucket(path))?;
         records
             .iter()
             .find(|record| record.path == path)
-            .or(match records.as_slice() {
-                [only] => Some(only),
+            .or_else(|| match records.as_slice() {
+                // Under another spelling: one the platform takes for the same
+                // name, or that leads to the same now, as a mounted disk may.
+                [only] if key(&only.path) == key(path) || same_now(&only.path, path) => Some(only),
                 _ => None,
             })
     }
 
-    fn insert(&mut self, record: Record) {
-        let records = self.records.entry(key(&record.path)).or_default();
+    /// Records what was made, and returns the path it is recorded under.
+    fn insert(&mut self, record: Record) -> PathBuf {
+        let mut listings = Listings::default();
+        self.insert_listing(record, |path| listings.spelled_as(path))
+    }
+
+    fn insert_listing(
+        &mut self,
+        mut record: Record,
+        mut listed: impl FnMut(&Path) -> io::Result<bool>,
+    ) -> PathBuf {
+        let records = self.records.entry(bucket(&record.path)).or_default();
+        let mut kept_spelling = None;
         // The same name, or another spelling of it that now leads to the same.
         records.retain(|old| {
-            let stays = old.path != record.path
-                && !Identity::of(&old.path).is_ok_and(|(now, _)| now.same_object(&record.identity));
+            let stays = old.path != record.path && {
+                let same =
+                    Identity::of(&old.path).is_ok_and(|(now, _)| now.same_object(&record.identity));
+                !same || {
+                    let one_folder = || in_one_folder(&old.path, &record.path);
+                    match spelled(&old.path, &record.path, one_folder, &mut listed) {
+                        Spelled::Both => true,
+                        Spelled::Old => {
+                            kept_spelling = Some(old.path.clone());
+                            false
+                        }
+                        Spelled::New => false,
+                    }
+                }
+            };
             if !stays {
                 self.made.subtract(old);
             }
             stays
         });
+        if let Some(path) = kept_spelling {
+            record.path = path;
+        }
+        let path = record.path.clone();
         self.made.add(&record);
         records.push(record);
+        path
     }
 
     fn remove(&mut self, path: &Path) {
-        let key = key(path);
-        if let Some(records) = self.records.get_mut(&key) {
+        let bucket = bucket(path);
+        if let Some(records) = self.records.get_mut(&bucket) {
             records.retain(|record| {
                 let stays = record.path != path;
                 if !stays {
@@ -333,7 +429,7 @@ impl State {
                 stays
             });
             if records.is_empty() {
-                self.records.remove(&key);
+                self.records.remove(&bucket);
             }
         }
     }
@@ -471,11 +567,12 @@ impl Journal {
         Writing(self.clone())
     }
 
-    fn record(&self, path: &Path, what: What, owned: bool, index: Option<u64>) {
+    /// Records what is at `path`, and returns the path as the disk spells it.
+    fn record(&self, path: &Path, what: What, owned: bool, index: Option<u64>) -> PathBuf {
         // What cannot be looked at cannot be vouched for, so is not recorded.
         let Ok((identity, _)) = Identity::of(path) else {
             lock(&self.state).remove(path);
-            return;
+            return path.to_owned();
         };
         lock(&self.state).insert(Record {
             path: path.to_owned(),
@@ -483,7 +580,7 @@ impl Journal {
             identity,
             owned,
             index,
-        });
+        })
     }
 
     fn finished_at(&self, index: u64, planned: &Path, actual: &Path) {
@@ -498,8 +595,8 @@ impl Journal {
 
     /// A file was committed at `actual` for the entry that said `planned`.
     pub(super) fn file(&self, index: u64, planned: &Path, actual: &Path, crc: u32, owned: bool) {
-        self.record(actual, What::File { crc: Some(crc) }, owned, Some(index));
-        self.finished_at(index, planned, actual);
+        let actual = self.record(actual, What::File { crc: Some(crc) }, owned, Some(index));
+        self.finished_at(index, planned, &actual);
     }
 
     /// A hard link to `target` was made.
@@ -518,8 +615,8 @@ impl Journal {
             }) => *crc,
             _ => None,
         };
-        self.record(actual, What::File { crc }, owned, Some(index));
-        self.finished_at(index, planned, actual);
+        let actual = self.record(actual, What::File { crc }, owned, Some(index));
+        self.finished_at(index, planned, &actual);
     }
 
     /// A symbolic link was made.
@@ -527,8 +624,8 @@ impl Journal {
         let Ok(target) = fs::read_link(actual) else {
             return;
         };
-        self.record(actual, What::Link { target }, owned, Some(index));
-        self.finished_at(index, planned, actual);
+        let actual = self.record(actual, What::Link { target }, owned, Some(index));
+        self.finished_at(index, planned, &actual);
     }
 
     /// The job made a folder.
@@ -543,7 +640,7 @@ impl Journal {
             return;
         };
         let mut state = lock(&self.state);
-        if let Some(records) = state.records.get_mut(&key(path)) {
+        if let Some(records) = state.records.get_mut(&bucket(path)) {
             for record in records {
                 if record.path == path && metadata.is_dir() && record.identity.same_object(&now) {
                     record.identity = now.clone();
@@ -624,7 +721,7 @@ impl Journal {
             }
             state
                 .records
-                .entry(key(&record.path))
+                .entry(bucket(&record.path))
                 .or_default()
                 .push(record);
         }
@@ -784,5 +881,62 @@ mod tests {
         let changed = Source::of_paths(vec![first, second]);
         assert!(!both.same_as(&changed));
         assert!(!Source::default().same_as(&Source::default()));
+    }
+
+    #[test]
+    fn what_two_spellings_of_one_object_are() {
+        let (old, new) = (Path::new("d/Same"), Path::new("d/same"));
+        let choose = |old_listed: bool, new_listed: bool| {
+            let listed = |path: &Path| Ok(if path == old { old_listed } else { new_listed });
+            spelled(old, new, || true, listed)
+        };
+        assert_eq!(choose(true, true), Spelled::Both);
+        assert_eq!(choose(true, false), Spelled::Old);
+        assert_eq!(choose(false, true), Spelled::New);
+        assert_eq!(choose(false, false), Spelled::New);
+        let unlisted = |_: &Path| Err(io::Error::from(io::ErrorKind::PermissionDenied));
+        assert_eq!(spelled(old, new, || true, unlisted), Spelled::New);
+
+        // With one name, only whether the folders are one can tell.
+        let (old, new) = (Path::new("D/x"), Path::new("d/x"));
+        let never = |_: &Path| unreachable!();
+        assert_eq!(spelled(old, new, || true, never), Spelled::New);
+        assert_eq!(spelled(old, new, || false, never), Spelled::Both);
+    }
+
+    /// What APFS does when a file is renamed onto another spelling of its name:
+    /// played here with a listing that says so.
+    #[test]
+    fn a_name_the_disk_keeps_stays_recorded_as_it_is_spelled() {
+        let root = tempfile::tempdir().unwrap();
+        let old = root.path().join("Same");
+        let new = root.path().join("same");
+        fs::write(&old, "x").unwrap();
+        let journal = Journal::new();
+        journal.file(0, &old, &old, 0, true);
+        // One file under both, as on a disk that ignores case.
+        if fs::symlink_metadata(&new).is_err() {
+            fs::hard_link(&old, &new).unwrap();
+        }
+        let (identity, _) = Identity::of(&new).unwrap();
+        let record = Record {
+            path: new.clone(),
+            what: What::File { crc: Some(0) },
+            identity,
+            owned: true,
+            index: Some(1),
+        };
+        let kept = lock(&journal.state).insert_listing(record, |path| Ok(path == old));
+        assert_eq!(kept, old);
+        assert_eq!(journal.created(), (1, 0));
+        let state = lock(&journal.state);
+        let records: Vec<&Path> = state
+            .records
+            .values()
+            .flatten()
+            .map(|record| record.path.as_path())
+            .collect();
+        assert_eq!(records, [old.as_path()]);
+        assert_eq!(state.find(&new).map(|record| record.index), Some(Some(1)));
     }
 }
