@@ -120,6 +120,14 @@ export component AppWindow inherits Window {
     in property <bool> can-drop: true;
     in property <string> version: "0.1.0";
     in property <string> fixed-folder: "D:\\Unpacked";
+    // Phase 7: the file manager's switches in Settings (docs/design/packaging.md, section 5).
+    in property <string> shell-heading;
+    in-out property <bool> shell-open;
+    in-out property <bool> shell-here;
+    in-out property <bool> shell-folder;
+    in property <bool> shell-defaults;
+    in property <string> shell-note;
+    in property <string> finder: "Explorer";
     // Mockups only: where to draw the keyboard focus ring. 0 nowhere, 1 main button, 2 find field, 3 sheet.
     in property <int> show-focus;
 
@@ -322,6 +330,13 @@ export component AppWindow inherits Window {
             }
             if root.sheet == SheetKind.settings: SettingsSheet {
                 fixed-folder: root.fixed-folder;
+                finder: root.finder;
+                shell-heading: root.shell-heading;
+                shell-open <=> root.shell-open;
+                shell-here <=> root.shell-here;
+                shell-folder <=> root.shell-folder;
+                shell-defaults: root.shell-defaults;
+                shell-note: root.shell-note;
                 choose-folder => { root.choose-fixed-folder(); }
                 dismissed => { root.sheet-dismissed(); }
             }
