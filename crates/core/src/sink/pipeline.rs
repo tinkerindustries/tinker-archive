@@ -114,7 +114,9 @@ impl Sink {
         let count = if self.is_test() || self.threads <= 1 {
             0
         } else {
-            self.threads.min(MAX_WRITERS)
+            let most = crate::util::test_setting("TKA_WRITERS");
+            let most = most.map_or(MAX_WRITERS, |n| n.clamp(1, MAX_WRITERS as u64) as usize);
+            self.threads.min(most)
         };
         let wanted = (self.memory.available() / 4 / BUFFER_SIZE as u64).clamp(2, MAX_BUFFERS);
         let reservation = (count > 0)
