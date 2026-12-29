@@ -1,0 +1,257 @@
+// The design's own components, plus the few windows the spike needs for behaviour the mockups
+// do not have yet.
+import { AppWindow, Theme, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag, View, SheetKind, LabelText }
+    from "../../../docs/design/gui/ui/app-window.slint";
+import { Label } from "../../../docs/design/gui/ui/label.slint";
+import { Contents } from "../../../docs/design/gui/ui/contents.slint";
+import { ListView } from "std-widgets.slint";
+
+export { AppWindow, Theme, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag, View, SheetKind, LabelText }
+
+// Test 5. The archive view of AppWindow, but with the list reachable from Rust: AppWindow creates
+// Contents inside an `if`, so nothing outside can call its `reveal`.
+export component FramesWindow inherits Window {
+    in property <[EntryRow]> rows;
+    in property <int> current: -1;
+    in property <SortColumn> sort-by;
+    in-out property <string> query;
+    // bool, not EventResult: Slint 1.19.1 does not export EventResult to Rust.
+    callback list-key(KeyEvent) -> bool;
+    callback row-pressed();
+    public function reveal(row: int) { contents.reveal(row); }
+    public function focus-list() { contents.focus-list(); }
+
+    title: "spike: frames";
+    preferred-width: 720px;
+    preferred-height: 540px;
+    min-width: 400px;
+    min-height: 300px;
+    background: Theme.surface;
+    default-font-family: Theme.family;
+    default-font-size: Theme.body-size;
+    VerticalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        Label {
+            title-stem: "everything";
+            title-ext: ".zip";
+            facts: "ZIP, 100,000 files, 3.2 GB unpacked";
+            dest-lead: "Extract to";
+            dest-parent: "Downloads";
+            dest-leaf: "everything";
+            change-text: "Change…";
+            primary: "Extract all";
+        }
+        contents := Contents {
+            vertical-stretch: 1;
+            rows: root.rows;
+            current: root.current;
+            sort-by: root.sort-by;
+            query <=> root.query;
+            list-label: "Contents of everything.zip";
+            row-pressed => { root.row-pressed(); }
+            key(e) => { root.list-key(e) ? accept : reject }
+        }
+    }
+}
+
+// Tests 2 and 4. Rows that can be dragged out: press, move more than 8px.
+export component DragWindow inherits Window {
+    in property <[string]> names;
+    in property <string> facts;
+    // The row under a button that is still held, or -1. Shows a press that never got its release.
+    out property <int> pressed-row: -1;
+    out property <int> clicks;
+    out property <int> redraw-tick: tick.value;
+    callback drag-wanted(int);
+    callback released(int);
+
+    title: "spike: drag out";
+    preferred-width: 420px;
+    preferred-height: 260px;
+    background: Theme.surface;
+
+    // Something that changes, so that frames are drawn while nothing else happens.
+    tick := Rectangle {
+        property <int> value: mod(animation-tick() / 100ms, 1000);
+        x: 0;
+        y: parent.height - 4px;
+        height: 4px;
+        width: parent.width * self.value / 1000;
+        background: Theme.signal;
+    }
+    VerticalLayout {
+        padding: 12px;
+        spacing: 8px;
+        Text { text: root.facts; color: Theme.ink; wrap: word-wrap; }
+        ListView {
+            for name[i] in root.names: Rectangle {
+                property <bool> armed;
+                height: 30px;
+                background: t.pressed ? Theme.row-selected : t.has-hover ? Theme.row-hover : transparent;
+                Text { x: 8px; text: name; color: Theme.ink; }
+                t := TouchArea {
+                    moved => {
+                        if self.pressed && !armed
+                            && (abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px) {
+                            armed = true;
+                            root.drag-wanted(i);
+                        }
+                    }
+                    pointer-event(e) => {
+                        if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                            armed = false;
+                            root.pressed-row = i;
+                        } else if e.button == PointerEventButton.left {
+                            root.pressed-row = -1;
+                            root.released(i);
+                        }
+                    }
+                    clicked => { root.clicks += 1; }
+                }
+            }
+        }
+    }
+}
+
+// Test 7. Which way of speaking text raises a live region event, when the visible text must not.
+export component LiveWindow inherits Window {
+    in property <string> facts;
+    in property <string> spoken-opacity;
+    in property <string> spoken-invisible;
+    in property <string> spoken-zero;
+    title: "spike: live regions";
+    preferred-width: 420px;
+    preferred-height: 200px;
+    background: Theme.surface;
+    VerticalLayout {
+        padding: 12px;
+        alignment: start;
+        // What the user sees. No live region.
+        Text { text: root.facts; color: Theme.ink; }
+        Text { text: root.spoken-opacity; accessible-live-region: polite; opacity: 0; height: 1px; }
+        Text { text: root.spoken-invisible; accessible-live-region: polite; visible: false; height: 1px; }
+        Rectangle {
+            height: 1px;
+            Text { width: 0px; text: root.spoken-zero; accessible-live-region: polite; overflow: clip; }
+        }
+        // Rows that say where they are, which the mockup's rows do not.
+        Rectangle {
+            accessible-role: list;
+            accessible-label: "Numbered rows";
+            accessible-item-count: 3;
+            height: 60px;
+            VerticalLayout {
+                for i in 3: Rectangle {
+                    height: 20px;
+                    accessible-role: list-item;
+                    accessible-label: "Numbered row";
+                    accessible-item-index: i;
+                }
+            }
+        }
+    }
+}
+
+// Test 9. The four things the mockups cannot do yet, each in its smallest form.
+component ProbeButton inherits Rectangle {
+    in property <string> text;
+    // True while a sheet is open.
+    in property <bool> inert;
+    callback clicked();
+    public function take-focus() { fs.focus(); }
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    height: 26px;
+    min-width: 60px;
+    forward-focus: fs;
+    fs := FocusScope {
+        enabled: !root.inert;
+        key-pressed(e) => {
+            if e.text == Key.Return { root.clicked(); return accept; }
+            return reject;
+        }
+        TouchArea { clicked => { root.clicked(); } }
+    }
+    Text { accessible-role: none; text: root.text; color: Theme.ink; }
+}
+
+export component ProbeWindow inherits Window {
+    // Counts up when Rust wants Find focused.
+    in property <int> focus-find-request;
+    // Changes when a sheet opens or closes.
+    in property <bool> sheet-open;
+    in property <bool> shown: true;
+    // Which area had focus last, so it can be given back.
+    property <int> area;
+    callback closed();
+    callback shortcut();
+
+    preferred-width: 400px;
+    preferred-height: 300px;
+    background: Theme.surface;
+    forward-focus: first;
+
+    MenuBar {
+        visible: false;
+        Menu {
+            title: "File";
+            MenuItem { title: "Extract"; enabled: !root.sheet-open; shortcut: @keys(Control + E); activated => { root.shortcut(); } }
+        }
+    }
+
+    changed sheet-open => {
+        if !root.sheet-open {
+            if root.area == 1 { second.take-focus(); } else { first.take-focus(); }
+        }
+    }
+
+    VerticalLayout {
+        alignment: start;
+        // Tab order is declaration order, so the menu button is declared first and placed by x.
+        Rectangle {
+            height: 30px;
+            menu := ProbeButton { x: parent.width - 70px; width: 60px; text: "Menu"; inert: root.sheet-open; }
+            clear := ProbeButton { x: 0px; width: 60px; text: "Clear"; inert: root.sheet-open; }
+        }
+        first := ProbeButton { text: "First"; inert: root.sheet-open; }
+        second := ProbeButton { text: "Second"; inert: root.sheet-open; }
+        if root.shown: VerticalLayout {
+            // An element inside an `if` is out of reach from outside, but it can watch a property.
+            find := FocusScope {
+                property <int> request: root.focus-find-request;
+                height: 26px;
+                accessible-role: text-input;
+                accessible-label: "Find";
+                enabled: !root.sheet-open;
+                changed request => { self.focus(); }
+                Text { text: "find field"; color: Theme.ink; }
+            }
+        }
+        if root.sheet-open: Rectangle {
+            FocusScope {
+                accessible-role: region;
+                accessible-label: "Sheet";
+                // Handles Esc for what is inside, without being a tab stop of its own.
+                focus-on-tab-navigation: false;
+                key-pressed(e) => {
+                    if e.text == Key.Escape { root.closed(); return accept; }
+                    return reject;
+                }
+                VerticalLayout {
+                    // Focus on opening.
+                    ok := ProbeButton {
+                        text: "Sheet OK";
+                        init => { self.take-focus(); }
+                        clicked => { root.closed(); }
+                    }
+                    ProbeButton { text: "Sheet Cancel"; clicked => { root.closed(); } }
+                }
+            }
+        }
+    }
+    public function remember(area: int) { root.area = area; }
+}
