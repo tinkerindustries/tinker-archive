@@ -22,9 +22,10 @@ use crate::job::MemoryReservation;
 use crate::util::lock;
 
 const BUFFER_SIZE: usize = 256 * 1024;
-/// Every file waiting to be written holds a buffer however small it is, and
-/// more of them than this were measured to gain nothing (docs/benchmarks.md).
-const MAX_BUFFERS: u64 = 64;
+/// Every file waiting to be written holds a buffer however small it is. Twice
+/// as many were measured to gain nothing, and half as many to cost a few percent
+/// on many small files from 7z (docs/benchmarks.md).
+const MAX_BUFFERS: u64 = 128;
 const MAX_WRITERS: usize = 16;
 /// Messages a writer may have waiting. Bounds the memory that empty files use.
 const QUEUE_DEPTH: usize = 64;
