@@ -772,6 +772,8 @@ impl Claimer<'_> {
             }
             let mut entry = archive.entry(index)?;
             if !self.selection.contains(&entry) {
+                // Skipped without decoding, but still an entry.
+                self.sink.pass_over()?;
                 continue;
             }
             let mut unreadable = None;

@@ -19,7 +19,7 @@ use crate::job::{JobContext, Warning};
 use crate::sink::{Pipeline, Sink};
 
 pub(crate) use header::BLOCK;
-use reader::{Input, TarReader};
+use reader::{AfterEnd, Input, TarReader};
 
 /// Whether a block is a tar header.
 pub(crate) fn probe(block: &[u8]) -> bool {
@@ -128,49 +128,57 @@ impl Archive for TarArchive {
                 return Ok(());
             }
         }
-        if reader.verify_end()? {
+        if reader.verify_end()?.trailing_data {
             job.warn(Warning::TrailingData);
         }
         Ok(())
     }
 
     fn extract(&mut self, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
+        // Getting past data costs decoding only when it is compressed.
+        let compressed = self.format == Format::TarGz;
         let mut reader = self.reader(job)?;
-        let trailing_data =
-            sink.pipelined(|pipeline| extract_entries(&mut reader, selection, sink, pipeline))?;
-        if trailing_data {
+        let after = sink.pipelined(|pipeline| {
+            extract_entries(&mut reader, compressed, selection, sink, pipeline)
+        })?;
+        if after.trailing_data {
             job.warn(Warning::TrailingData);
         }
         Ok(())
     }
 }
 
-/// Says whether there was data after the end that does not belong.
 fn extract_entries(
     reader: &mut TarReader,
+    compressed: bool,
     selection: &Selection,
     sink: &Sink,
     pipeline: &Pipeline<'_>,
-) -> Result<bool> {
+) -> Result<AfterEnd> {
+    let decoded = |bytes| if compressed { bytes } else { 0 };
     while let Some(entry) = reader.next_entry()? {
         sink.check()?;
+        sink.discard(decoded(reader.take_overhead()))?;
         if selection.is_done_at(entry.index) {
-            return Ok(false);
+            return Ok(AfterEnd::default());
         }
         if !selection.contains(&entry) {
-            continue;
+            sink.pass_over()?;
+        } else if let Some(ticket) = sink.claim(&entry)? {
+            let mut output = pipeline.open(ticket)?;
+            if output.wants_data()
+                && let Err(error) = output.copy_from(&mut reader.data())?
+            {
+                return Err(reader.read_error(error));
+            }
+            output.finish()?;
         }
-        // A refused entry's data is skipped by the reader.
-        let Some(ticket) = sink.claim(&entry)? else {
-            continue;
-        };
-        let mut output = pipeline.open(ticket)?;
-        if output.wants_data()
-            && let Err(error) = output.copy_from(&mut reader.data())?
-        {
-            return Err(reader.read_error(error));
-        }
-        output.finish()?;
+        // Whatever was not read is decoded on the way to the next entry.
+        sink.discard(decoded(reader.unread()))?;
     }
-    reader.verify_end()
+    let after = reader.verify_end()?;
+    sink.discard(decoded(
+        reader.take_overhead().saturating_add(after.decoded),
+    ))?;
+    Ok(after)
 }

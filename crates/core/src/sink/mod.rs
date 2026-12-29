@@ -124,6 +124,8 @@ pub struct Sink {
     entries: AtomicU64,
     /// The sizes the claimed entries say they have.
     declared: AtomicU64,
+    /// Bytes decoded and written nowhere.
+    discarded: AtomicU64,
     bytes: AtomicU64,
     report: Mutex<Report>,
     deferred: Mutex<Deferred>,
@@ -177,6 +179,7 @@ impl Sink {
             stop_reason: Mutex::default(),
             entries: AtomicU64::new(0),
             declared: AtomicU64::new(0),
+            discarded: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             report: Mutex::default(),
             deferred: Mutex::default(),
@@ -194,6 +197,9 @@ impl Sink {
     /// finishes one entry at a time.
     pub(crate) fn place_late(&self, folder: OsString) {
         *lock(&self.late_folder) = Some(folder);
+        if let Some(disk) = self.disk() {
+            disk.record_files();
+        }
     }
 
     /// The move into the folder failed, and what had been written was removed:
@@ -271,13 +277,7 @@ impl Sink {
     /// stream then skips the entry's data. An error means the whole job has to
     /// stop.
     pub fn claim(&self, entry: &Entry) -> Result<Option<Ticket>> {
-        self.check()?;
-        let count = self.entries.fetch_add(1, Ordering::Relaxed) + 1;
-        if let Some(max) = self.options.limits.max_entries
-            && count > max
-        {
-            return Err(self.stop(Error::LimitExceeded(Limit::Entries { max })));
-        }
+        self.pass_over()?;
         if self.leaves_out(entry) {
             if entry.kind != EntryKind::Directory {
                 self.count(|report| report.metadata_skipped += 1);
@@ -360,6 +360,42 @@ impl Sink {
             u64::MAX,
             self.options.input_size,
         )
+        .map_err(|error| self.stop(error))
+    }
+
+    /// Counts an entry that is not claimed, because the selection leaves it
+    /// out, so that the entry limit sees every entry of the archive.
+    pub fn pass_over(&self) -> Result<()> {
+        self.check()?;
+        let count = self.entries.fetch_add(1, Ordering::Relaxed) + 1;
+        match self.options.limits.max_entries {
+            Some(max) if count > max => {
+                Err(self.stop(Error::LimitExceeded(Limit::Entries { max })))
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// Counts data that is decoded only to get past it: an entry of a solid
+    /// block or compressed stream that is not selected or not written. The size
+    /// and ratio limits cover it like any other output.
+    ///
+    /// Call it before decoding, when the size is known.
+    pub fn discard(&self, bytes: u64) -> Result<()> {
+        self.check()?;
+        let before = self
+            .discarded
+            .fetch_add(bytes, Ordering::Relaxed)
+            .saturating_add(self.bytes.load(Ordering::Relaxed));
+        let limits = &self.options.limits;
+        match self.options.input_size {
+            Some(size) => check_size(limits, before.saturating_add(bytes), size, Some(size)),
+            // Of a stream only what has been decoded can be compared.
+            None => {
+                let read = self.progress.input_done.load(Ordering::Relaxed);
+                check_size(limits, before, read, None)
+            }
+        }
         .map_err(|error| self.stop(error))
     }
 
@@ -454,7 +490,8 @@ impl Sink {
         let total = self
             .bytes
             .fetch_add(bytes, Ordering::Relaxed)
-            .saturating_add(bytes);
+            .saturating_add(bytes)
+            .saturating_add(self.discarded.load(Ordering::Relaxed));
         let read = self.progress.input_done.load(Ordering::Relaxed);
         check_size(&self.options.limits, total, read, self.options.input_size)
             .map_err(|error| self.stop(error))?;
@@ -465,6 +502,10 @@ impl Sink {
     }
 
     fn record_failure(&self, index: u64, path: &str, error: Error) {
+        // Cancelling ends the job. It is not this entry that failed.
+        if matches!(error, Error::Cancelled) {
+            return;
+        }
         self.notify(index, path, EntryStatus::Failed(&error));
         let mut report = lock(&self.report);
         report.failed += 1;
@@ -490,12 +531,11 @@ impl Sink {
         if !renamed && !observer.wants_all() {
             return;
         }
-        let full = self.disk().map(|disk| disk.shown(output));
-        let status = match &full {
+        // Relative to the destination, which a late move changes.
+        let written = self.disk().is_some().then_some(output);
+        let status = match written {
             Some(output) if renamed => EntryStatus::Renamed { output },
-            _ => EntryStatus::Done {
-                output: full.as_deref(),
-            },
+            _ => EntryStatus::Done { output: written },
         };
         self.notify(index, path, status);
     }
@@ -512,6 +552,14 @@ impl Sink {
 
     fn count(&self, add: impl FnOnce(&mut Report)) {
         add(&mut lock(&self.report));
+    }
+
+    /// Counts a file that was kept, or that passed a test.
+    fn count_file(&self, bytes: u64) {
+        self.count(|report| {
+            report.files += 1;
+            report.bytes = report.bytes.saturating_add(bytes);
+        });
     }
 
     fn entry_done(&self) {
@@ -575,7 +623,6 @@ impl Sink {
         }
         let error = error.or_else(|| self.check().err());
         let mut report = std::mem::take(&mut *lock(&self.report));
-        report.bytes = self.bytes.load(Ordering::Relaxed);
         report.failures.sort_by_key(|failure| failure.index);
         report.destination = self.disk().map(Disk::destination);
         let tops = lock(&self.tops);

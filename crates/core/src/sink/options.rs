@@ -49,7 +49,8 @@ impl std::fmt::Debug for Overwrite {
 /// A file or link in the way of an entry.
 #[derive(Debug)]
 pub struct Conflict<'a> {
-    /// What is there.
+    /// What is there, under the destination as it was given: a relative
+    /// destination gives a relative path.
     pub path: &'a Path,
     /// Its size.
     pub existing_size: u64,
@@ -89,14 +90,18 @@ pub trait ConflictResolver: Send + Sync {
 #[derive(Debug)]
 pub enum EntryStatus<'a> {
     /// Extracted, or verified when testing. `output` is the path written, if
-    /// any. Reported only if [`Observer::wants_all`].
+    /// any, relative to the destination: with [`Destination::Auto`] the
+    /// destination is settled only at the end, in [`Report::destination`].
+    /// Reported only if [`Observer::wants_all`].
+    ///
+    /// [`Destination::Auto`]: crate::Destination::Auto
     Done {
         /// Where it went.
         output: Option<&'a Path>,
     },
     /// Written under another name.
     Renamed {
-        /// Where it went.
+        /// Where it went, relative to the destination.
         output: &'a Path,
     },
     /// Left alone because something was there.
@@ -273,7 +278,8 @@ pub struct Report {
     pub skipped: u64,
     /// Entries written under another name.
     pub renamed: u64,
-    /// Bytes of file data produced.
+    /// Bytes of the files that were kept, or that passed a test. The limits
+    /// count everything decoded, kept or not.
     pub bytes: u64,
     /// Number of entries that failed.
     pub failed: u64,
