@@ -7,6 +7,9 @@
 //!     cargo run --release -p tinker-archive-gui --example measure -- scroll    100,000 rows, scrolling
 //!     cargo run --release -p tinker-archive-gui --example measure -- list      and folders, sort and search
 //!
+//! `-- forget <name>` measures nothing: it removes the socket and lock that launches under that instance name left, for
+//! `scripts/check.sh`.
+//!
 //! Windows of the app open while it runs. It reads and writes only in a temporary folder of its own.
 
 use std::cell::RefCell;
@@ -16,6 +19,7 @@ use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -26,7 +30,7 @@ use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model};
 use tinker_archive_gui::app::{App, Config, Pickers};
 use tinker_archive_gui::state::{Stage, WindowState};
 use tinker_archive_gui::text::Places;
-use tinker_archive_gui::{backend, ui};
+use tinker_archive_gui::{backend, single, ui};
 use tinker_archive_testkit::zip::Zip;
 
 /// From starting the program to its first frame, warm (docs/design/gui.md, section 22).
@@ -93,9 +97,14 @@ fn program() -> Result<PathBuf, Failed> {
 
 /// Milliseconds from before the program is started until it says it has drawn, and what it says.
 fn launch(program: &Path, archive: &Path, renderer: &str) -> Result<(f64, f64), Failed> {
+    // A name of its own, so that a running app is not handed the file and each start is a first one.
+    static STARTS: AtomicU32 = AtomicU32::new(0);
+    let number = STARTS.fetch_add(1, Ordering::Relaxed);
+    let instance = format!("measure-{}-{number}", std::process::id());
     let started = Instant::now();
     let mut child = Command::new(program)
         .arg(archive)
+        .env("TKA_INSTANCE", &instance)
         .env("TKA_RENDERER", renderer)
         .env("TKA_MEASURE_START", "1")
         .stdout(Stdio::piped())
@@ -112,6 +121,7 @@ fn launch(program: &Path, archive: &Path, renderer: &str) -> Result<(f64, f64), 
         let _ = child.kill();
     }
     let _ = child.wait();
+    single::testing::remove_leftovers(&instance);
     let (total, line) = heard.map_err(|_| "no first frame within 30 seconds")?;
     let inside = line
         .trim()
@@ -551,6 +561,12 @@ fn scroll_both() -> Result<bool, Failed> {
 fn run() -> Result<bool, Failed> {
     let folder = tempfile::tempdir()?;
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [command, name] = args.as_slice()
+        && command == "forget"
+    {
+        single::testing::remove_leftovers(name);
+        return Ok(true);
+    }
     // The parts that run in a process of their own do not say again which machine this is.
     if std::env::var_os(CHILD).is_none() {
         println!(

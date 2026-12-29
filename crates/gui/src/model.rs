@@ -17,7 +17,7 @@ use tinker_archive_core::EntryPath;
 use crate::platform::format_time;
 use crate::state::Selected;
 use crate::strings as s;
-use crate::text::{size, split_name};
+use crate::text::{Changed, size, split_name};
 use crate::tree::{Kind, Node, ROOT, Snapshot, TreeData};
 use crate::ui::{EntryFlag, EntryKind, EntryRow};
 
@@ -732,8 +732,12 @@ fn row_of(state: &State, row: usize) -> Option<EntryRow> {
         s::unsafe_reason(blocked.reason).to_owned()
     } else if first_left_out {
         s::LEFT_OUT.to_owned()
-    } else if node.hidden_characters {
-        s::HIDDEN_CHARACTERS.to_owned()
+    } else if let Some(changed) = node.changed {
+        match changed {
+            Changed::Hidden => s::HIDDEN_CHARACTERS,
+            Changed::Lettering => s::UNUSUAL_CHARACTERS,
+        }
+        .to_owned()
     } else if let Some(target) = &node.target {
         s::link_to(target)
     } else {
@@ -1009,6 +1013,18 @@ mod tests {
 
     fn base(selection: &Selection) -> Option<&str> {
         selection.base.as_ref().map(EntryPath::as_str)
+    }
+
+    #[test]
+    fn a_row_says_how_its_name_is_not_the_one_it_has() {
+        let model = model(&["\u{1d49c}.txt", "b\u{202e}.txt", "c.txt"]);
+        let detail = |name: &str| {
+            let row = model.row_data(row(&model, name)).unwrap();
+            row.detail.to_string()
+        };
+        assert_eq!(detail("A.txt"), s::UNUSUAL_CHARACTERS);
+        assert_eq!(detail("b\u{fffd}.txt"), s::HIDDEN_CHARACTERS);
+        assert_eq!(detail("c.txt"), "");
     }
 
     #[test]

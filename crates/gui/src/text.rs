@@ -70,30 +70,44 @@ pub fn size(bytes: u64) -> String {
     }
 }
 
-/// A name from an archive or a path as it is safe to show, and whether what is shown differs from it: it had characters
-/// that would have disguised it, or that could be drawn as nothing.
-pub fn clean(text: &str) -> (String, bool) {
+/// How what is shown of a name differs from the name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Changed {
+    /// Something in it cannot be seen, or would have disguised the rest. It shows as the replacement mark.
+    Hidden,
+    /// Letters or digits that fonts may lack are shown as the ordinary ones they stand for.
+    Lettering,
+}
+
+/// A name from an archive or a path as it is safe to show, and how it differs from the name, if it does. Of the two
+/// ways, [`Changed::Hidden`] is the one told when a name has both.
+pub fn clean(text: &str) -> (String, Option<Changed>) {
     let shown = display_name(text);
-    let hidden = matches!(shown, Cow::Owned(_));
+    let mut changed = matches!(shown, Cow::Owned(_)).then_some(Changed::Hidden);
     if shown.is_ascii() || !shown.chars().any(|c| stand_in(c).is_some()) {
-        return (shown.into_owned(), hidden);
+        return (shown.into_owned(), changed);
     }
     let mut legible = String::with_capacity(shown.len());
     for c in shown.chars() {
         match stand_in(c) {
-            Some(other) => legible.push_str(&other),
+            Some((other, how)) => {
+                legible.push_str(&other);
+                if changed != Some(Changed::Hidden) {
+                    changed = Some(how);
+                }
+            }
             None => legible.push(c),
         }
     }
-    (legible, true)
+    (legible, changed)
 }
 
 /// What to show for a character that the chosen fonts may lack: the software renderer draws such a one as a blank, so
 /// that a name can look like only its extension. Mathematical and enclosed letters and digits are shown as the ordinary
 /// ones they stand for. A character that is private, or that Unicode has not assigned, has no shape to draw.
-fn stand_in(c: char) -> Option<String> {
+fn stand_in(c: char) -> Option<(String, Changed)> {
     if !is_public_assigned(c) {
-        return Some('\u{fffd}'.into());
+        return Some(('\u{fffd}'.into(), Changed::Hidden));
     }
     // `Ⓜ` is left out: it is also an emoji.
     let lettering = matches!(
@@ -105,7 +119,7 @@ fn stand_in(c: char) -> Option<String> {
     }
     // Those with no ordinary form stay, the emoji among them.
     let plain: String = std::iter::once(c).nfkc().collect();
-    (!plain.chars().eq([c])).then_some(plain)
+    (!plain.chars().eq([c])).then_some((plain, Changed::Lettering))
 }
 
 /// [`clean`] for a name the system holds.
@@ -338,19 +352,24 @@ mod tests {
 
     #[test]
     fn letters_that_fonts_may_lack_are_shown_as_ordinary_ones() {
-        for (name, shown) in [
-            ("\u{1d49c}\u{1d4b7}\u{1d4b8}.txt", "Abc.txt"),
-            ("\u{1d7d9}\u{1d7da}.txt", "12.txt"),
-            ("\u{24bd}\u{24d0}\u{2461}.txt", "Ha2.txt"),
-            ("\u{2474}\u{1f130}.txt", "(1)A.txt"),
+        use Changed::{Hidden, Lettering};
+        for (name, shown, how) in [
+            ("\u{1d49c}\u{1d4b7}\u{1d4b8}.txt", "Abc.txt", Lettering),
+            ("\u{1d7d9}\u{1d7da}.txt", "12.txt", Lettering),
+            ("\u{24bd}\u{24d0}\u{2461}.txt", "Ha2.txt", Lettering),
+            ("\u{2474}\u{1f130}.txt", "(1)A.txt", Lettering),
+            // Something hidden is the more to be told, wherever it stands.
+            ("\u{202e}\u{1d49c}", "\u{fffd}A", Hidden),
+            ("\u{1d49c}\u{e000}\u{1d49c}", "A\u{fffd}A", Hidden),
             // Private, a hole among the mathematical letters, unassigned, and no character at all.
-            ("\u{e000}\u{f0000}.txt", "\u{fffd}\u{fffd}.txt"),
+            ("\u{e000}\u{f0000}.txt", "\u{fffd}\u{fffd}.txt", Hidden),
             (
                 "\u{1d455}\u{378}\u{fdd0}\u{ffff}",
                 "\u{fffd}\u{fffd}\u{fffd}\u{fffd}",
+                Hidden,
             ),
         ] {
-            assert_eq!(clean(name), (shown.to_owned(), true), "{name:?}");
+            assert_eq!(clean(name), (shown.to_owned(), Some(how)), "{name:?}");
         }
     }
 
@@ -367,16 +386,16 @@ mod tests {
             "1\u{fe0f}\u{20e3} \u{1f170}\u{1f18e}\u{1f197} \u{24c2}\u{fe0f} \u{1fae9}",
             "\u{1f3f4}\u{e0067}\u{e0062}\u{e0065}\u{e006e}\u{e0067}\u{e007f}",
         ] {
-            assert_eq!(clean(name), (name.to_owned(), false), "{name:?}");
+            assert_eq!(clean(name), (name.to_owned(), None), "{name:?}");
         }
     }
 
     #[test]
     fn hidden_characters_are_shown_as_such() {
-        let (shown, hidden) = clean("invoice\u{202e}fdp.exe");
-        assert!(hidden);
+        let (shown, changed) = clean("invoice\u{202e}fdp.exe");
+        assert_eq!(changed, Some(Changed::Hidden));
         assert_eq!(shown, "invoice\u{fffd}fdp.exe");
-        assert!(!clean("café.txt").1);
+        assert_eq!(clean("café.txt").1, None);
     }
 
     #[test]

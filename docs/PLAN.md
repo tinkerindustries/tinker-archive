@@ -73,7 +73,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 3 | 7z | 1 | done (#7) |
 | 4 | RAR | 1 | done (#12) |
 | 5a | Engine support for the app | 1 | done (#11) |
-| 5 | Desktop app | 1 to 4, 5a | done, apart from what needs a person: the [spike](design/gui-spike.md)'s hand tests and checks on real screens |
+| 5 | Desktop app | 1 to 4, 5a | done (#15, #17), apart from what needs a person: dragging with a real mouse, a screen reader, the [spike](design/gui-spike.md)'s hand tests and checks on real screens |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | in progress: [baseline](benchmarks.md) on Windows |
 | 7 | Packaging and shell integration | 5, 6 | [designed](design/packaging.md), not built |
 
