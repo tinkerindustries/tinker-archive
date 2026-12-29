@@ -286,6 +286,43 @@ would be C code reading untrusted input, and neither is taken up for now.
     About a day. No `unsafe` of our own.
 - **Profile-guided builds** of what there is: no change to the code. Not measured.
 
+### Parallel decoding of one large gzip stream
+
+A `.tar.gz` is one gzip member, which `tka` decodes on one thread with `zlib-rs`. `rapidgzip-core` 0.3.2 (BSD-3-Clause
+and MIT, pure Rust) decodes such a stream on several. It was tried in a throwaway program outside the repository, against
+`zlib-rs` as `tka` uses it: 30 December, the Windows PC while busy, 7 rounds in turn, output thrown away.
+
+**It is correct** on 27 files of good and damaged gzip: the same bytes and checksum, and every damaged one refused. The
+one difference is zeros after the last member, which it refuses and `tka` accepts, as `gzip` does.
+
+**It is faster on some data and slower on other data.** Time as a multiple of `zlib-rs`, and peak memory, where
+`zlib-rs` needs 4 MB:
+
+| Data (compression) | 4 threads | 8 threads | 16 threads |
+|---|---|---|---|
+| the corpus's large text (2.2 to 1) | 0.33, 50 MB | 0.23, 97 MB | 0.23, 170 MB |
+| the corpus's mixed tree (1.6 to 1) | 0.48, 51 MB | 0.38, 88 MB | 0.40, 160 MB |
+| source code, 711 MB (5.4 to 1) | 0.51, 121 MB | 0.43, 223 MB | 0.45, 376 MB |
+| compiled programs, 798 MB (3.5 to 1) | 0.92, 144 MB | 0.88, 247 MB | 0.93, 374 MB |
+| web server log (9 to 1) | 1.43, 143 MB | 1.26, 274 MB | 1.30, 539 MB |
+| long runs of zeros (15 to 1) | 2.30, 198 MB | 2.15, 388 MB | 2.26, 896 MB |
+| longer runs of zeros (55 to 1) | 3.93, 211 MB | 5.06, 332 MB | 6.46, 442 MB |
+
+Memory is bounded (about 40 MB a chunk in flight at most), and files of zeros alone, at 1000 to 1, made it fall back to
+one thread at 14 MB.
+
+**Not adopted for now.** It would be worth it for text and source code, and it needs more than a change of decoder:
+
+- choosing it only where it pays, which can only be guessed from the size the file's last four bytes give, and that
+  wraps at 4 GB;
+- its memory reserved from the budget, with fewer threads under a small one;
+- falling back to `zlib-rs` on any error, so that zeros after the end are accepted and errors stay as they are;
+- the damaged-archive tests run against it, with files over the 16 MB below which it does not go parallel;
+- and trust in a young crate: 22,000 lines, with `unsafe`, reading untrusted input.
+
+`gzippy` 1.1.2 does not compile on Windows and takes the whole compressed file as one slice. The C++ `rapidgzip` would
+put C++ outside `crates/unrar`.
+
 ## What this cannot show
 
 - **RAR.** Nothing here may create a RAR archive, so only samples that other projects made and that are in this repository
