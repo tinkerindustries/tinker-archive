@@ -120,7 +120,12 @@ impl Machine {
             memory: memory.unwrap_or(0),
             system: system.unwrap_or_else(|| std::env::consts::OS.into()),
             commit: commit().unwrap_or_else(|| "unknown".into()),
-            date: format!("{year:04}-{month:02}-{day:02}"),
+            // In UTC, which may be another day than it is here.
+            date: format!(
+                "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+                seconds % 86_400 / 3600,
+                seconds % 3600 / 60
+            ),
         }
     }
 }
