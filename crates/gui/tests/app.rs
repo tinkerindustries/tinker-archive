@@ -992,10 +992,22 @@ fn a_closed_window_finishes_deleting() {
 
 #[test]
 fn a_closed_window_waits_for_a_job_it_cancelled() {
-    let h = Harness::new();
+    let downloads = tempfile::tempdir().expect("a temporary folder");
+    let h = Harness::with(real_opener(), Some(downloads.path().to_owned()));
     let archive = h.file("trip.zip", trip());
     let window = h.open(&[&archive]);
     h.listed();
+    // Until a worker has said where files go by default, a press is only remembered, and nothing is under way. That it
+    // has shows here: the archive is in a temporary folder, so the files go to Downloads.
+    let name = downloads
+        .path()
+        .file_name()
+        .expect("a name")
+        .to_string_lossy();
+    h.wait("the default folder", |_| {
+        window.get_label().dest_full.contains(&*name)
+    });
+    h.settle();
 
     // Asked of the engine, which has not answered when the window closes.
     window.invoke_primary();
