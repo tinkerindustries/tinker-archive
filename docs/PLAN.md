@@ -68,10 +68,17 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 
 Phases 2 to 4 run side by side, then 5 and 6, then 7.
 
+### Design tracks
+Design comes before code for anything a person touches. Each track produces a document that the build phases follow.
+If a build phase finds the design is wrong, it says so in its PR rather than quietly differing.
+
+- **CLI design** (`docs/design/cli.md`): needed by phase 1, and by 2 to 4 for passwords, volumes and errors.
+- **GUI design** (`docs/design/gui.md` with mockups): needed by phase 5, and by 7 for the shell menus and installer.
+
 ### 1. Foundation
 Workspace, contract above, the sink with every safety rule, tar (ustar, pax, GNU long names, sparse files or a clear
 "unsupported" error), gzip (multi-member, `zlib-rs`), tar.gz as one pipeline.
-CLI: `tka x` (extract), `tka l` (list), `tka t` (test), with `-o`, `--overwrite fail|skip|replace|rename`,
+CLI, as specified in `docs/design/cli.md`, which wins where it differs from this summary: `tka x` (extract), `tka l` (list), `tka t` (test), with `-o`, `--overwrite fail|skip|replace|rename`,
 `--threads`, `--password-stdin`, `--json`, a progress bar on a terminal, and documented exit codes. A password is never
 accepted as a plain argument. By default, an archive with one top-level item extracts here; otherwise into a folder named
 after the archive.
@@ -96,7 +103,7 @@ and headers, links. Differential tests against official UnRAR through the `unrar
 **Done when:** output matches UnRAR over the corpus. Any mismatch is written up in `docs/rar.md` with a recommendation.
 
 ### 5. Desktop app
-Spike first: files dropped in from, and dragged out to, Explorer and Finder with Slint. If Slint cannot do drop-in, stop
+Built to `docs/design/gui.md`. Spike first: files dropped in from, and dragged out to, Explorer and Finder with Slint. If Slint cannot do drop-in, stop
 and report before building on it. Then: open or drop an archive, browse as a tree with sort and search, extract all or a
 selection, password prompt, overwrite prompt, progress with cancel, readable errors, light and dark, keyboard access.
 All engine work is off the UI thread. A 100,000-entry archive scrolls smoothly.
