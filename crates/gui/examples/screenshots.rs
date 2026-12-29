@@ -96,6 +96,11 @@ fn browsing() -> impl Fn(&WindowState) -> bool {
     stage(|stage| matches!(stage, Stage::Browsing { .. }))
 }
 
+/// 2026-10-28 20:08 as DOS stores it: digits that are wide in most fonts, and a month and an hour of two, so that a
+/// column too narrow for a date shows in the pictures.
+const DATE: u16 = (46 << 9) | (10 << 5) | 28;
+const TIME: u16 = (20 << 11) | (8 << 5);
+
 /// The archives of the pictures, made to look like the design's.
 fn samples(folder: &Path) -> std::io::Result<Samples> {
     let photo = vec![7u8; 90_000];
@@ -133,12 +138,14 @@ fn samples(folder: &Path) -> std::io::Result<Samples> {
                 .data("txt")
                 .aes("pw", 3, 2),
         )
+        .dated(DATE, TIME)
         .finish();
     let unsafe_items = Zip::new()
         .file("invoice.pdf", &photo[..40_000])
         .file("../../update.exe", "no")
         .file("/etc/passwd", "no")
         .file("readme.txt", "hello")
+        .dated(DATE, TIME)
         .finish();
     let mut many = Zip::new();
     for number in 0..20_000 {
@@ -152,6 +159,7 @@ fn samples(folder: &Path) -> std::io::Result<Samples> {
         .file("旅行の写真、二日目.png", "x")
         .file("invoice\u{202e}fdp.exe", "x")
         .file("two\nlines.txt", "x")
+        .dated(DATE, TIME)
         .finish();
     let half = Zip::new()
         .file("letters/first.txt", "Dear you,\n")
@@ -160,14 +168,15 @@ fn samples(folder: &Path) -> std::io::Result<Samples> {
                 .data("txt")
                 .aes("pw", 3, 2),
         )
+        .dated(DATE, TIME)
         .finish();
     Ok(Samples {
         half: write("letters.zip", half)?,
         names: write("names.zip", awkward)?,
-        trip: write("Iceland trip.zip", trip.finish())?,
+        trip: write("Iceland trip.zip", trip.dated(DATE, TIME).finish())?,
         locked: write("taxes-2025.zip", locked)?,
         unsafe_items: write("invoice.zip", unsafe_items)?,
-        many: write("server-backup.zip", many.finish())?,
+        many: write("server-backup.zip", many.dated(DATE, TIME).finish())?,
         broken: write("holiday.zip", b"<!DOCTYPE html><html></html>".to_vec())?,
     })
 }

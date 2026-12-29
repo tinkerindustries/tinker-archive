@@ -90,7 +90,7 @@ Sizes are logical pixels, so high-DPI needs no special case. All art is vector e
 |---|---|
 | 560px or more | Name, Size and Modified |
 | Under 560px | Modified is hidden. The second button goes to its own row |
-| Any | Name takes all spare width. Size is 82px and Modified 132px, both right-aligned |
+| Any | Name takes all spare width. Size is 82px; Modified is 132px, or wider where the system's dates need it, with a gap before them. Both right-aligned |
 
 ![Smallest window](gui/png/22-small-window-light.png)
 

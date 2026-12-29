@@ -258,6 +258,12 @@ component EntryLine inherits Rectangle {
     if name.cut: Tooltip { text: @markdown("\{entry.stem + entry.ext}"); }
 }
 
+// Set by the program when a window is made.
+export global Dates {
+    // Dates as wide as the system writes them, one a line.
+    in property <string> widest;
+}
+
 export component Contents inherits Rectangle {
     in property <[EntryRow]> rows;
     in property <int> current: -1;
@@ -288,7 +294,16 @@ export component Contents inherits Rectangle {
     out property <int> rows-shown: max(1, floor(list.height / Theme.row-height));
     property <bool> show-modified: root.dates && self.width >= 560px && !root.searching;
     property <length> size-width: 82px;
-    property <length> date-width: 132px;
+    // Wide enough for any date in the system's format, with a gap before it.
+    property <length> date-width: max(132px, date-sample.preferred-width + 16px);
+    date-sample := Text {
+        visible: false;
+        width: 0;
+        height: 0;
+        accessible-role: none;
+        text: Dates.widest;
+        font-size: Theme.cell-size;
+    }
 
     callback find(string);
     callback sort(SortColumn);

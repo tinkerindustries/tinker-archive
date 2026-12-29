@@ -173,6 +173,8 @@ impl Window {
         let model = Rc::new(RowsModel::new());
         ui.set_rows(ModelRc::from(model.clone()));
         crate::strings::fill(ui.global::<ui::Words>());
+        ui.global::<ui::Dates>()
+            .set_widest(crate::model::widest_dates().into());
         ui.set_can_drop(crate::platform::can_drop());
         let window = Rc::new_cyclic(|me| {
             let shell = Shell {

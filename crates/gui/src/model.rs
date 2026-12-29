@@ -8,7 +8,8 @@ use std::any::Any;
 use std::cell::RefCell;
 use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsString;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
+use std::time::{Duration, UNIX_EPOCH};
 
 use slint::{Model, ModelNotify, ModelTracker, SharedString};
 use tinker_archive_core::EntryPath;
@@ -817,9 +818,48 @@ impl Model for RowsModel {
     }
 }
 
+/// Dates as wide as the system writes them, one a line, for the list to measure its Modified column by. The format is
+/// the user's and the digits of most fonts differ in width, so every month is written, at every third hour, with every
+/// digit in turn.
+pub fn widest_dates() -> &'static str {
+    const NEW_YEAR_2027: u64 = 1_798_761_600;
+    static WIDEST: OnceLock<String> = OnceLock::new();
+    WIDEST.get_or_init(|| {
+        let mut lines = BTreeSet::new();
+        // Late in each month, so that the day has two digits. Whatever the time zone, an hour of two digits is among
+        // them, morning and evening.
+        for month in 0..12 {
+            for hour in (0..24).step_by(3) {
+                let seconds = NEW_YEAR_2027 + (month * 30 + 27) * 86_400 + hour * 3_600;
+                let date = format_time(UNIX_EPOCH + Duration::from_secs(seconds));
+                for digit in '0'..='9' {
+                    let line = date.chars();
+                    lines.insert(
+                        line.map(|c| if c.is_ascii_digit() { digit } else { c })
+                            .collect::<String>(),
+                    );
+                }
+            }
+        }
+        lines.into_iter().collect::<Vec<_>>().join("\n")
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_date_is_longer_than_the_ones_the_column_is_measured_by() {
+        let longest = widest_dates().lines().map(|l| l.chars().count()).max();
+        // Every 11 days and 7 hours over some years.
+        for step in 0..300 {
+            let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + step * 975_600);
+            let date = format_time(time);
+            assert!(!date.is_empty());
+            assert!(Some(date.chars().count()) <= longest, "{date}");
+        }
+    }
     use crate::tree::tests::file;
     use crate::tree::{Builder, Sort};
 

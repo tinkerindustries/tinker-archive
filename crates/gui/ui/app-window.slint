@@ -2,11 +2,11 @@ import { Palette } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { Words } from "words.slint";
 import { Label, Rule } from "label.slint";
-import { Contents, ArchiveList, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag } from "contents.slint";
+import { Contents, ArchiveList, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag, Dates } from "contents.slint";
 import { PasswordSheet, ConflictSheet, NoticeSheet, SettingsSheet, AboutSheet } from "sheets.slint";
 import { PushButton, ButtonKind, Icon } from "controls.slint";
 
-export { Theme, Words, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag }
+export { Theme, Words, Dates, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag }
 
 export enum View { empty, archive, batch, message, job }
 export enum SheetKind { none, password, conflict, notice, settings, about }
