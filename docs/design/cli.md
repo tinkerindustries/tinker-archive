@@ -319,7 +319,7 @@ each time. This way the result is always the same. GNU tar's `--keep-old-files` 
 scripts:* losing a file cannot be undone, and `-y` is two characters.
 
 - `rename` puts ` (N)` before the last extension, using the lowest free N from 1: `a.txt` to `a (1).txt`, `.env` to
-  `.env (1)`.
+  `.env (1)`. A name so long that ` (1)` does not fit is reported as an error for that entry: a known limit.
 - An existing link is itself the conflict. `replace` replaces the link and never writes to its target.
 - tka never replaces a folder with a file, or a file with a folder. With `rename` the new file is renamed. A folder that
   meets a file fails in every mode but `skip`. `ask` does not ask about these; it treats them as `fail`.
