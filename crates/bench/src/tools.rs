@@ -151,6 +151,7 @@ impl Tool {
         op: Op,
         archive: &Path,
         out: &Path,
+        left_out: &[String],
     ) -> Option<Vec<Invocation>> {
         use Format::*;
 
@@ -195,6 +196,11 @@ impl Tool {
                     ],
                     Op::Test => vec![text("t"), text("-q"), text("--no-input")],
                 };
+                if op == Op::Extract {
+                    for name in left_out {
+                        args.extend([text("-e"), text(&format!("/{name}"))]);
+                    }
+                }
                 args.extend(self.extra.iter().map(OsString::from));
                 args.push(path(archive));
                 one(args)
@@ -226,6 +232,7 @@ impl Tool {
                 let mut args = vec![text("x")];
                 args.extend(quiet);
                 args.push(joined("-o", out));
+                args.extend(left_out.iter().map(|name| text(&format!("-x!{name}"))));
                 args.push(path(archive));
                 one(args)
             }
@@ -250,13 +257,10 @@ impl Tool {
                 Op::Extract => {
                     let mut folder = path(out);
                     folder.push(std::path::MAIN_SEPARATOR_STR);
-                    one(vec![
-                        text("x"),
-                        text("-idq"),
-                        text("-y"),
-                        path(archive),
-                        folder,
-                    ])
+                    let mut args = vec![text("x"), text("-idq"), text("-y")];
+                    args.extend(left_out.iter().map(|name| text(&format!("-x{name}"))));
+                    args.extend([path(archive), folder]);
+                    one(args)
                 }
                 Op::Test => one(vec![text("t"), text("-idq"), path(archive)]),
             },

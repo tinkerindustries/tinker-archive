@@ -311,7 +311,13 @@ impl Runner<'_> {
     fn once(&self, tool: &Tool, sample: bool) -> Result<(measure::Cost, f64), String> {
         clear(&self.out).map_err(|e| format!("cannot clear the output: {e}"))?;
         let commands = tool
-            .commands(self.archive.format, self.op, &self.archive.path, &self.out)
+            .commands(
+                self.archive.format,
+                self.op,
+                &self.archive.path,
+                &self.out,
+                &self.archive.left_out,
+            )
             .ok_or("not used for this")?;
         measure::flush();
         let before = self.settle.wait();
@@ -370,7 +376,7 @@ fn case(
     let used: Vec<&Tool> = tools
         .iter()
         .filter(|tool| {
-            tool.commands(archive.format, op, &archive.path, &runner.out)
+            tool.commands(archive.format, op, &archive.path, &runner.out, &[])
                 .is_some()
         })
         .collect();
@@ -539,7 +545,9 @@ fn run(options: &Options) -> Result<bool, String> {
                 op.name(),
                 started.elapsed().as_secs_f64()
             );
-            cases.push(case(archive, op, &tools, &folder, options, &settle));
+            let timed = case(archive, op, &tools, &folder, options, &settle);
+            eprintln!("{}", timed.load());
+            cases.push(timed);
         }
     }
 

@@ -100,6 +100,9 @@ pub struct Archive {
     pub expected: Vec<Expected>,
     /// What wrote it.
     pub written_by: String,
+    /// Entries that every tool is told to leave out: symbolic links, which
+    /// not every system lets a program make and not every tool writes as one.
+    pub left_out: Vec<String>,
 }
 
 impl Archive {
@@ -563,6 +566,7 @@ pub fn prepare(
                 path,
                 expected,
                 written_by,
+                left_out: Vec::new(),
             });
         }
         // The tree is only for making archives, and doubles what is kept.
@@ -608,13 +612,26 @@ const RAR_SAMPLES: [(&str, &str, &[&str], Mode); 4] = [
     ),
 ];
 
-/// The `data` lines of one sample in the record the engine's tests keep.
-fn recorded(record: &str, sample: &str) -> Vec<Expected> {
+/// What the record the engine's tests keep says about one sample.
+fn about<'a>(record: &'a str, sample: &'a str) -> impl Iterator<Item = &'a str> {
     record
         .lines()
-        .skip_while(|line| line.strip_prefix("== ") != Some(sample))
+        .skip_while(move |line| line.strip_prefix("== ") != Some(sample))
         .skip(1)
         .take_while(|line| !line.starts_with("== "))
+}
+
+/// The symbolic links of one sample.
+fn links(record: &str, sample: &str) -> Vec<String> {
+    about(record, sample)
+        .filter_map(|line| line.strip_prefix("symlink \"")?.split_once('"'))
+        .map(|(path, _)| path.to_owned())
+        .collect()
+}
+
+/// The `data` lines of one sample: its files and their contents.
+fn recorded(record: &str, sample: &str) -> Vec<Expected> {
+    about(record, sample)
         .filter_map(|line| {
             let line = line.strip_prefix("data \"")?;
             let (path, rest) = line.split_once("\" ")?;
@@ -662,13 +679,19 @@ pub fn rar_samples(
         if expected.is_empty() {
             return Err(io::Error::other(format!("nothing is recorded for {first}")));
         }
+        let left_out = links(&record, first);
+        let mut written_by = String::from("RAR (a sample of another project)");
+        if !left_out.is_empty() {
+            written_by.push_str("; its symbolic link is left out");
+        }
         archives.push(Archive {
             dataset: name.to_owned(),
             format: Format::Rar,
             path: path.unwrap_or_default(),
             packed,
             expected,
-            written_by: "RAR (a sample of another project)".into(),
+            written_by,
+            left_out,
         });
     }
     Ok(archives)
@@ -704,5 +727,7 @@ mod tests {
         let found = rar_samples(folder.path(), Mode::Full, &wanted).unwrap();
         assert_eq!(found.len(), RAR_SAMPLES.len());
         assert!(found.iter().all(|a| a.unpacked() > 1_000_000));
+        let multivolume = found.iter().find(|a| a.dataset == "rar-multivolume");
+        assert_eq!(multivolume.unwrap().left_out, ["testlink"]);
     }
 }

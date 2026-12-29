@@ -69,6 +69,8 @@ pub struct Summary {
     pub spread: f64,
     pub cpu: f64,
     pub peak: u64,
+    /// Cores other programs were using before a run, in the middle run.
+    pub others: f64,
     pub busy: bool,
     pub noisy: bool,
     pub starved: bool,
@@ -115,6 +117,7 @@ impl Result {
             spread: width / median,
             cpu,
             peak: self.runs.iter().map(|r| r.cost.peak).max().unwrap_or(0),
+            others: quantile(&self.runs.iter().map(|r| r.before).collect::<Vec<_>>(), 0.5),
             busy: loud * 3 >= self.runs.len(),
             noisy: width / median > SPREAD && width > 0.005,
             // Testing writes nothing and the archive is in memory, so a program
@@ -141,6 +144,39 @@ fn size(bytes: u64) -> String {
     }
 }
 
+impl Case {
+    pub fn name(&self) -> String {
+        format!("{}/{} {}", self.dataset, self.format, self.op)
+    }
+
+    /// The load other programs put on the machine during this case, and which
+    /// tools' figures are marked, for saying as the run goes.
+    pub fn load(&self) -> String {
+        let before: Vec<f64> = self
+            .results
+            .iter()
+            .flat_map(|r| r.runs.iter().map(|run| run.before))
+            .collect();
+        let marked: Vec<String> = self
+            .results
+            .iter()
+            .filter_map(|r| {
+                let flags = r.summary(self.op)?.flags();
+                (!flags.is_empty()).then(|| format!("{} {flags}", r.label))
+            })
+            .collect();
+        let mut said = format!(
+            "  other programs used {:.1} cores (most {:.1})",
+            quantile(&before, 0.5),
+            quantile(&before, 1.0)
+        );
+        if !marked.is_empty() {
+            let _ = write!(said, "; MARKED: {}", marked.join(", "));
+        }
+        said
+    }
+}
+
 pub struct Report {
     pub machine: Machine,
     pub tools: Vec<Tool>,
@@ -154,6 +190,46 @@ pub struct Report {
 }
 
 impl Report {
+    /// Says which figures not to rely on, before any figure.
+    fn trust(&self, out: &mut String) {
+        let mut all = 0;
+        let mut marked = Vec::new();
+        for case in &self.cases {
+            for result in &case.results {
+                let Some(summary) = result.summary(case.op) else {
+                    continue;
+                };
+                all += 1;
+                if !summary.flags().is_empty() {
+                    marked.push(format!(
+                        "- {} `{}`: {} ({:.1} cores in other hands, middle half {:.0}% wide)",
+                        case.name(),
+                        result.label,
+                        summary.flags(),
+                        summary.others,
+                        summary.spread * 100.0
+                    ));
+                }
+            }
+        }
+        out.push_str("\n## What not to rely on\n\n");
+        if marked.is_empty() {
+            let _ = writeln!(out, "None of the {all} results is marked.");
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "{} of {all} results are marked: `busy`, other programs used more than {QUIET} cores \
+             before a third of the runs or more; `noisy`, the middle half of the runs is wider than \
+             {:.0}% of the median; `starved`, a test spent much of its time not running.\n",
+            marked.len(),
+            SPREAD * 100.0
+        );
+        for line in marked {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+
     pub fn markdown(&self) -> String {
         let mut out = String::new();
         let machine = &self.machine;
@@ -176,6 +252,7 @@ impl Report {
             let _ = writeln!(out, "- `{}`: {}", tool.label, tool.version);
         }
 
+        self.trust(&mut out);
         out.push_str(
             "\n## Medians\n\nSeconds of wall time, and in brackets how many times as long as \
              the first column took. `!` the machine was busy, `~` the runs differed much.\n\n",
@@ -209,10 +286,8 @@ impl Report {
                 .collect();
             let _ = writeln!(
                 out,
-                "| {}/{} {} | {} | {} |",
-                case.dataset,
-                case.format,
-                case.op,
+                "| {} | {} | {} |",
+                case.name(),
                 size(case.unpacked),
                 cells.join(" | ")
             );
@@ -225,7 +300,7 @@ impl Report {
         );
         for case in &self.cases {
             for result in &case.results {
-                let name = format!("{}/{} {}", case.dataset, case.format, case.op);
+                let name = case.name();
                 let Some(s) = result.summary(case.op) else {
                     let why = result.failed.as_deref().unwrap_or("no runs");
                     let _ = writeln!(
@@ -309,6 +384,7 @@ impl Report {
                                 "spread": s.spread,
                                 "cpu": s.cpu,
                                 "peak_bytes": s.peak,
+                                "others_before": s.others,
                                 "busy": s.busy,
                                 "noisy": s.noisy,
                                 "starved": s.starved,
