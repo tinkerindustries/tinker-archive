@@ -36,7 +36,8 @@ format.
 Entries are decoded one at a time, in archive order, while the sink's writer threads create and write the files.
 Non-solid entries are **not** decoded in parallel, which the plan first asked for: UnRAR keeps its error state and some
 tables in unprotected globals, so two decoders in one process are not safe. UnRAR still uses several threads inside one
-large entry. Section 5 is how parallel decoding could be had.
+large entry, and is given one thread when there is little to decode ([speed](#8-speed)). Section 5 is how parallel
+decoding could be had.
 
 ## 2. Why not `rars`
 
@@ -320,6 +321,21 @@ Read with care:
   because it writes on another thread while decoding. It is one very compressible sample.
 - One thread instead of the default took 120 ms rather than 58 on the 242 MB sample, and made no clear difference on
   the others.
+
+**UnRAR's threads on small archives.** Each time it opens an archive to extract or test, UnRAR may start up to 8 threads
+to decode RAR 5 and up to 8 to check what it decoded. It is now given one when less than 8 MB is to be decoded. The same
+PC, one build with the count set from outside, 1 to 16, run in turn, 30 to 40 rounds:
+
+| Sample (unpacked size) | 1 thread | more threads |
+|---|---|---|
+| RAR 5 of one small file (90 KB) | 11 ms | 13 to 14 ms |
+| RAR 5 with a filter (1.2 MB) | 13 ms | 14 to 15 ms |
+| RAR 4, solid PPMd (1.7 MB) | 33 ms | 34 to 37 ms |
+| RAR 4 (20 MB): test / extract | 17 / 24 ms | 15 / 21 ms with 8 or 16 |
+| RAR 4 (242 MB): test | 89 ms | 56 ms with 16 |
+
+So threads cost about 2 ms and pay on 20 MB; 8 MB is an estimate of where they cross, between samples. The threads that
+decode RAR 5 could not be measured at a size where they matter: the largest RAR 5 sample here is 1.2 MB.
 
 ## 9. Replacing or removing UnRAR
 
