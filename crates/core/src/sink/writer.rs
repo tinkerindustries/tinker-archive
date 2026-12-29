@@ -304,6 +304,11 @@ impl<'a> EntryWriter<'a> {
                 let mark = self.sink.disk().and_then(|disk| disk.mark());
                 match out.commit(mark, modified) {
                     Ok(done) => {
+                        if !done.replaced
+                            && let Some(disk) = self.sink.disk()
+                        {
+                            disk.record_file(done.renamed.as_deref().unwrap_or(&done.relative));
+                        }
                         self.sink.count(|report| report.files += 1);
                         let at = done.renamed.as_deref().unwrap_or(&done.relative);
                         self.sink
