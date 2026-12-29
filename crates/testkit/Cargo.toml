@@ -13,19 +13,24 @@ flate2.workspace = true
 tempfile.workspace = true
 
 # Phase 2 (ZIP): add ZIP fixture dependencies directly below this line.
+aes = "0.9"
+bzip2 = "0.6"
+ctr = "0.10"
+hmac = "0.13"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "encoder", "optimization", "xz"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha1 = "0.11"
+zstd = { version = "0.14", default-features = false }
 
 # Phase 3 (7z): add 7z fixture dependencies directly below this line.
 # Encoders for the methods 7z can hold, to build archives with.
-lzma-rust2 = "0.27"
 ppmd-rust = "1.6"
-bzip2 = "0.6"
-zstd = { version = "0.14", default-features = false }
 lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame"] }
 brotli = "9"
-aes = "0.9"
 cbc = "0.2"
 sha2 = "0.11"
 crc32fast = "1"
+# 7z also uses aes, bzip2, lzma-rust2 and zstd, listed above.
 
 # Phase 4 (RAR): add RAR fixture dependencies directly below this line.
 

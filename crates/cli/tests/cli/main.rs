@@ -10,3 +10,4 @@ mod output;
 mod sevenz;
 #[cfg(unix)]
 mod tty;
+mod zip;

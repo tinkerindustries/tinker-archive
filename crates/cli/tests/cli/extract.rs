@@ -452,16 +452,11 @@ fn row36_content_decides_what_a_file_is() {
         );
     }
     // Recognised, and not supported yet.
-    for (name, bytes, format) in [
-        ("a.zip", &b"PK\x03\x04more"[..], "zip"),
-        ("a.rar", b"Rar!\x1a\x07\x01\0more", "rar"),
-    ] {
-        work.archive(name, bytes);
-        let (run, lines) = work.json(&format!("l {name}"));
-        assert_eq!(run.code, 3, "{name}");
-        assert_eq!(of(&lines, "archive")[0]["format"], format, "{name}");
-        assert_eq!(of(&lines, "error")[0]["kind"], "unsupported_format");
-    }
+    work.archive("a.rar", b"Rar!\x1a\x07\x01\0more");
+    let (run, lines) = work.json("l a.rar");
+    assert_eq!(run.code, 3);
+    assert_eq!(of(&lines, "archive")[0]["format"], "rar");
+    assert_eq!(of(&lines, "error")[0]["kind"], "unsupported_format");
 }
 
 #[test]

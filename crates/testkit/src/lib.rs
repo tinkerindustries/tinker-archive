@@ -13,6 +13,23 @@ pub mod zip;
 
 pub use fs::{Node, link_dir, symlinks_work, tree};
 
+/// 7-Zip, if this machine has it: the program `TKA_7Z` names, else `7zz` or `7z`
+/// on the `PATH`, else where its installer puts it on Windows.
+pub fn seven_zip() -> Option<std::path::PathBuf> {
+    let candidates = [
+        std::env::var_os("TKA_7Z").map(Into::into),
+        Some("7zz".into()),
+        Some("7z".into()),
+        Some(std::path::PathBuf::from(r"C:\Program Files\7-Zip\7z.exe")),
+    ];
+    candidates.into_iter().flatten().find(|program| {
+        std::process::Command::new(program)
+            .arg("i")
+            .output()
+            .is_ok_and(|output| output.status.success())
+    })
+}
+
 /// Says that a test could not run here, where `cargo test` shows it even though
 /// the test passes.
 ///

@@ -122,6 +122,7 @@ pub struct Done {
     pub bytes: Option<u64>,
     pub skipped: u64,
     pub renamed: u64,
+    pub metadata_skipped: u64,
     pub failed: u64,
     pub destination: Option<PathBuf>,
     pub top_level: Option<String>,
@@ -316,7 +317,7 @@ impl Session {
             .number("skipped", done.skipped)
             .number("renamed", done.renamed)
             .number("failed", done.failed)
-            .number("metadata_skipped", 0)
+            .number("metadata_skipped", done.metadata_skipped)
             .maybe_flag("verified", done.verified)
             .number("duration_ms", started.elapsed().as_millis() as u64)
             .finish();

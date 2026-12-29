@@ -6,6 +6,8 @@ use std::sync::Arc;
 use std::time::SystemTime;
 
 use crate::archive::Archive;
+use crate::detect::Format;
+use crate::entry::{Entry, EntryKind};
 use crate::error::Error;
 
 /// Most failures kept in a [`Report`] with their details; the rest are counted.
@@ -193,6 +195,12 @@ pub struct SinkOptions {
     pub strip_components: usize,
     /// Told what happens to each entry.
     pub observer: Option<Arc<dyn Observer>>,
+    /// Leave out what is in a `__MACOSX` folder at the top of the archive: the
+    /// metadata macOS puts in its ZIP files. They are counted in
+    /// [`Report::metadata_skipped`]. [`for_archive`](Self::for_archive) sets it
+    /// for ZIP; turn it off when the user says which entries to extract.
+    /// Testing ignores it.
+    pub skip_macos_metadata: bool,
 }
 
 impl SinkOptions {
@@ -202,8 +210,24 @@ impl SinkOptions {
             input_size: archive.input_size(),
             mark_from: archive.path().map(Path::to_owned),
             protected: archive.volumes(),
+            skip_macos_metadata: archive.format() == Format::Zip,
             ..Self::default()
         }
+    }
+
+    /// Whether extraction leaves this entry out as macOS metadata.
+    pub(crate) fn leaves_out(&self, entry: &Entry) -> bool {
+        if !self.skip_macos_metadata {
+            return false;
+        }
+        let mut parts = entry
+            .path
+            .as_str()
+            .split('/')
+            .filter(|part| !part.is_empty() && *part != ".");
+        // A file that merely has the name is not Finder's folder.
+        parts.next() == Some("__MACOSX")
+            && (parts.next().is_some() || entry.kind == EntryKind::Directory)
     }
 }
 
@@ -213,6 +237,7 @@ impl std::fmt::Debug for SinkOptions {
             .field("overwrite", &self.overwrite)
             .field("limits", &self.limits)
             .field("strip_components", &self.strip_components)
+            .field("skip_macos_metadata", &self.skip_macos_metadata)
             .finish_non_exhaustive()
     }
 }
@@ -262,6 +287,8 @@ pub struct Report {
     pub failures: Vec<Failure>,
     /// Entries with no components left after stripping.
     pub left_out: u64,
+    /// Files and links left out as macOS metadata.
+    pub metadata_skipped: u64,
     /// When testing: entries that extraction would refuse as unsafe.
     pub unsafe_entries: u64,
     /// The folder that entry paths are relative to.

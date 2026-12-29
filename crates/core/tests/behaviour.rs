@@ -505,13 +505,11 @@ fn content_decides_the_format() {
 
 #[test]
 fn formats_without_a_backend_say_so() {
-    for (bytes, name) in [(&b"PK\x03\x04"[..], "zip"), (b"Rar!\x1a\x07\x00", "rar")] {
-        let fixture = Fixture::new();
-        let job = JobContext::new();
-        match engine::open(&fixture.archive("a", bytes), &job) {
-            Err(engine::Error::UnsupportedFormat { format }) => assert_eq!(format, name),
-            other => panic!("{:?}", other.err()),
-        }
+    let fixture = Fixture::new();
+    let job = JobContext::new();
+    match engine::open(&fixture.archive("a", b"Rar!\x1a\x07\x00"), &job) {
+        Err(engine::Error::UnsupportedFormat { format }) => assert_eq!(format, "rar"),
+        other => panic!("{:?}", other.err()),
     }
 }
 
