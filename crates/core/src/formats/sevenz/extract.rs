@@ -713,6 +713,10 @@ impl Reading<'_> {
         let shares: Vec<(&Wanted, usize)> = wanted
             .iter()
             .filter(|block| block.unit > 0 && block.size >= 2 * MIB)
+            // A block no larger than what 7-Zip puts between two cuts is one
+            // part, and threads inside it would have nothing to do. Alone, it
+            // is tried all the same: another writer may cut more often.
+            .filter(|block| block.size > block.unit || wanted.len() == 1)
             .filter_map(|block| {
                 let share = threads as u128 * u128::from(block.size) / u128::from(bytes);
                 // No more threads than the stream is likely to have parts.
