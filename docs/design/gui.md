@@ -356,6 +356,10 @@ the app never starts them.
 - Control characters, line breaks and text-direction controls (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069,
   U+061C) are shown as `�`, and the row says `Name has hidden characters`. *Why:* a name made of `invoice`, U+202E and
   `fdp.exe` is drawn as `invoiceexe.pdf`, which hides that it is a program.
+- Mathematical and enclosed letters and digits are shown as the ordinary ones they stand for, and private-use,
+  unassigned and noncharacter code points as `�`. The row says `Name has hidden characters`. What is extracted keeps
+  its name. *Why:* the software renderer can draw them as nothing, and a name in them then looks like only its
+  extension. Scripts and emoji are left as they are.
 - The full name is the row's tooltip when it is cut.
 - Use the same cleaning function for the title, tooltips, sheets, errors and accessible labels.
 
@@ -715,8 +719,8 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   background is still visible to a screen reader's browse mode while a sheet is open; a typed password is held in a
   Slint string, which is freed but not wiped (the app empties the field as soon as the sheet closes, and its own copy is
   wiped); no low-space question before several archives are extracted at once, only before one; and the software
-  renderer leaves a blank where no font that Slint chose has a character (seen with mathematical script letters on
-  Windows, and with circled letters too on macOS), where FemtoVG draws a box. Record these in the README.
+  renderer leaves a blank where no font that Slint chose has a character, where FemtoVG draws a box. Section 7 says which
+  characters are not left to the fonts. Record these in the README.
 - **Checked so far:** the tree was read through Windows UI Automation and macOS NSAccessibility. No screen reader has
   been run.
 
