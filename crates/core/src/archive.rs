@@ -172,8 +172,11 @@ pub fn run(
     archive: &mut dyn Archive,
     job: &JobContext,
     selection: &Selection,
-    sink: Sink,
+    mut sink: Sink,
 ) -> Outcome {
+    // Also for a sink the caller built, so that its journal does not take
+    // another archive's entries for this one's.
+    sink.reading(archive);
     let extraction = archive.extract(job, selection, &sink);
     sink.finish(extraction)
 }

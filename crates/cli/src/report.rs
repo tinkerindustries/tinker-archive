@@ -161,7 +161,11 @@ impl Problem {
                 exit::UNREADABLE,
             ),
             Error::Io { op, source, .. } => {
-                let hint = if source.kind() == std::io::ErrorKind::PermissionDenied {
+                // Another folder on the same disk would refuse the name too.
+                let hint = if source.kind() == std::io::ErrorKind::InvalidFilename {
+                    "this disk cannot hold that name. Leave the file out with -e, \
+                     or use -o on a disk with another file system"
+                } else if source.kind() == std::io::ErrorKind::PermissionDenied {
                     "check that you have access"
                 } else if op.verb() == "create" {
                     "choose another folder with -o"
@@ -192,11 +196,11 @@ fn guess(guess: Guess) -> Option<&'static str> {
 fn limit_exceeded(limit: Limit) -> (String, String) {
     let trust = |option| format!("if you trust it, run again with {option} none");
     match limit {
-        Limit::TotalBytes { max } => (
+        Limit::TotalBytes { max, .. } => (
             format!("stopped: more than {} of output", text::size(max)),
             trust("--max-size"),
         ),
-        Limit::Ratio { max } => (
+        Limit::Ratio { max, .. } => (
             format!("stopped: it expands more than {max} times, like an archive bomb"),
             trust("--max-ratio"),
         ),

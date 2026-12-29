@@ -791,7 +791,7 @@ impl Claimer<'_> {
                 continue;
             }
             let mut unreadable = None;
-            if matches!(entry.kind, EntryKind::Symlink(_)) && !self.sink.leaves_out(&entry) {
+            if matches!(entry.kind, EntryKind::Symlink(_)) && !self.sink.skips(&entry) {
                 match self.context.link_target(&mut self.worker, index, &entry) {
                     Ok(target) => entry.kind = EntryKind::Symlink(target),
                     Err(Stop::Entry(e)) => unreadable = Some(e),
@@ -888,7 +888,7 @@ fn count(archive: &ZipArchive, job: &JobContext, selection: &Selection, sink: &S
         let entry = archive.entry(index)?;
         if selection.contains(&entry) {
             entries += 1;
-            if !sink.leaves_out(&entry) {
+            if !sink.skips(&entry) {
                 unknown |= entry.kind == EntryKind::File && entry.size.is_none();
                 bytes = bytes.saturating_add(entry.size.unwrap_or(0));
             }

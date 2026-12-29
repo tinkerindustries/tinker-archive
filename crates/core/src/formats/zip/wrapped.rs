@@ -1,6 +1,5 @@
-//! ZIPs over 4 GB written without ZIP64, as older versions of the macOS Archive
-//! Utility write them: offsets and sizes are stored modulo 2^32 and nothing says
-//! so.
+//! ZIPs over 4 GB written without ZIP64, as macOS writes them, current versions
+//! included: offsets and sizes are stored modulo 2^32 and nothing says so.
 //!
 //! Such an archive shows as data in front of it, a multiple of 4 GiB long, with
 //! a local header at the very start of the file. An entry is then where a local

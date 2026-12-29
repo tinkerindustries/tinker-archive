@@ -156,6 +156,86 @@ fn row61_a_zip_from_finder_gives_one_folder() {
 }
 
 #[test]
+fn a_tar_made_on_a_mac_gives_its_files_without_their_companions() {
+    // The magic number and version of AppleDouble, and the rest of a header.
+    let apple = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x00";
+    let mut work = Work::new();
+    work.archive(
+        "mac.tar.gz",
+        Tar::new()
+            .file("./._photos", apple)
+            .dir("./photos/")
+            .file("./photos/._a.jpg", apple)
+            .file("./photos/a.jpg", "aaaa")
+            .file("./photos/b.jpg", "bbbb")
+            .file("./photos/._mine", "not metadata, though it starts so")
+            .gz(),
+    );
+    let run = work.run("mac.tar.gz");
+    run.is(
+        0,
+        &format!(
+            "Extracted mac.tar.gz to {} (3 files, 41 B, T; 2 macOS metadata files left out)\n",
+            native("photos/")
+        ),
+        "",
+    );
+    assert_eq!(
+        work.made(),
+        ["photos", "photos/._mine", "photos/a.jpg", "photos/b.jpg"]
+    );
+
+    let (run, lines) = work.json("mac.tar.gz -o again");
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(of(&lines, "done")[0]["metadata_skipped"], 2);
+
+    // Listing and testing include them.
+    assert!(work.run("l mac.tar.gz").out.contains("photos/._a.jpg"));
+    let (_, lines) = work.json("t mac.tar.gz");
+    assert_eq!(of(&lines, "done")[0]["files"], 5);
+    assert_eq!(of(&lines, "done")[0]["metadata_skipped"], 0);
+
+    // Asking for entries brings them back.
+    let run = work.run("x mac.tar.gz -i ** -o all");
+    assert_eq!(run.code, 0, "{run:?}");
+    assert!(!run.out.contains("left out"), "{run:?}");
+    assert_eq!(
+        std::fs::read(work.path("all/photos/._a.jpg")).unwrap(),
+        apple.as_slice()
+    );
+}
+
+/// What `ditto -c -k` makes without `--sequesterRsrc`.
+#[test]
+fn a_zip_made_by_ditto_gives_its_files_without_their_companions() {
+    let apple = b"\x00\x05\x16\x07\x00\x02\x00\x00Mac OS X        \x00\x00";
+    let mut work = Work::new();
+    work.archive(
+        "ditto.zip",
+        Zip::new()
+            .file("big.bin", "bbbb")
+            .deflated("._big.bin", apple)
+            .file("._mine", "not metadata, though it starts so")
+            .finish(),
+    );
+    let run = work.run("ditto.zip -o out");
+    assert_eq!((run.code, run.err.as_str()), (0, ""), "{run:?}");
+    assert!(
+        run.out.contains("1 macOS metadata file left out"),
+        "{run:?}"
+    );
+    assert_eq!(work.made(), ["out", "out/._mine", "out/big.bin"]);
+
+    assert!(work.run("l ditto.zip").out.contains("._big.bin"));
+    let run = work.run("x ditto.zip -i ** -o all");
+    assert_eq!(run.code, 0, "{run:?}");
+    assert_eq!(
+        std::fs::read(work.path("all/._big.bin")).unwrap(),
+        apple.as_slice()
+    );
+}
+
+#[test]
 fn row62_one_damaged_entry_does_not_stop_the_others() {
     let mut work = Work::new();
     let mut zip = Zip::new();
@@ -300,4 +380,49 @@ fn split_archives_are_read_from_their_first_part() {
         data,
         "{run:?}"
     );
+}
+
+/// What Windows packs, with a read-only file, a hidden one and one that is both.
+fn from_windows(data: &str) -> Vec<u8> {
+    let member = |name, attributes| {
+        Member::new(name)
+            .data(data)
+            .made_by(zip::DOS)
+            .external(attributes)
+    };
+    Zip::new()
+        .member(member("d/readonly", 0x01))
+        .member(member("d/hidden", 0x02))
+        .member(member("d/both", 0x03))
+        .member(member("d/plain", 0x20))
+        .finish()
+}
+
+#[test]
+fn read_only_and_hidden_files_are_replaced_on_a_second_run() {
+    let mut work = Work::new();
+    work.archive("first.zip", from_windows("first"));
+    work.archive("second.zip", from_windows("second"));
+    for (line, data) in [
+        ("first.zip -o out", "first"),
+        ("first.zip -o out --overwrite replace", "first"),
+        ("second.zip -o out --overwrite replace", "second"),
+    ] {
+        let run = work.run(line);
+        assert_eq!((run.code, run.err.as_str()), (0, ""), "{line}: {run:?}");
+        for (name, _attributes) in [("readonly", 1), ("hidden", 2), ("both", 3), ("plain", 0)] {
+            let name = format!("out/d/{name}");
+            assert_eq!(work.read(&name), data, "{line}: {name}");
+            #[cfg(windows)]
+            {
+                use std::os::windows::fs::MetadataExt;
+                let found = std::fs::metadata(work.path(&name))
+                    .unwrap()
+                    .file_attributes();
+                assert_eq!(found & 3, _attributes, "{line}: {name}");
+            }
+        }
+        // No temporary file is left behind.
+        assert_eq!(work.made().len(), 6, "{line}: {:?}", work.made());
+    }
 }

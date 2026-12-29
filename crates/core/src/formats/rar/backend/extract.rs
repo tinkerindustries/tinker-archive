@@ -35,6 +35,8 @@ const CHUNK: usize = 256 * 1024;
 #[derive(Clone, Default)]
 struct Slot {
     selected: bool,
+    /// Selected, but the sink's options leave nothing of it to write.
+    skipped: bool,
     /// The data has to be decoded.
     decode: bool,
     /// It has to be decoded for a later entry, whether or not it is selected.
@@ -147,7 +149,12 @@ impl Plan {
     }
 }
 
-fn plan(archive: &RarArchive, job: &JobContext, selection: &Selection) -> Result<Plan> {
+fn plan(
+    archive: &RarArchive,
+    job: &JobContext,
+    selection: &Selection,
+    sink: &Sink,
+) -> Result<Plan> {
     let mut plan = Plan::default();
     let mut copies: Vec<(u64, String)> = Vec::new();
     let mut scanner = Scanner::new(archive, job, false)?;
@@ -164,7 +171,8 @@ fn plan(archive: &RarArchive, job: &JobContext, selection: &Selection) -> Result
                 break;
             }
         };
-        let selected = selection.contains(&entry(index, &item, &item.kind));
+        let listed = entry(index, &item, &item.kind);
+        let selected = selection.contains(&listed);
         let data = matches!(item.kind, Kind::File);
         if let Kind::Copy(name) = &item.kind
             && selected
@@ -176,6 +184,7 @@ fn plan(archive: &RarArchive, job: &JobContext, selection: &Selection) -> Result
         }
         plan.slots.push(Slot {
             selected,
+            skipped: selected && sink.skips(&listed),
             data,
             window: item.window,
             may_use_ppmd: item.may_use_ppmd,
@@ -777,7 +786,7 @@ pub(super) fn run(
     sink: &Sink,
 ) -> Result<()> {
     job.progress().start(archive.size);
-    let plan = plan(archive, job, selection)?;
+    let plan = plan(archive, job, selection, sink)?;
 
     let progress = job.progress();
     let selected = plan.slots.iter().filter(|slot| slot.selected);
@@ -785,6 +794,7 @@ pub(super) fn run(
         .entries_total
         .store(selected.clone().count() as u64, Ordering::Relaxed);
     let output = selected
+        .filter(|slot| !slot.skipped)
         .filter_map(|slot| slot.size.filter(|_| slot.data || slot.copy_of.is_some()))
         .fold(0u64, u64::saturating_add);
     progress.output_total.store(output, Ordering::Relaxed);

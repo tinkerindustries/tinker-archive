@@ -293,7 +293,6 @@ fn what_the_testkit_writes() {
         .member(member("ae1", zip::DEFLATE).aes(PASSWORD, 1, 1))
         .member(member("ae2", zip::STORED).aes(PASSWORD, 3, 2));
     let names = Zip::new()
-        .member(Member::new(b"caf\x82").made_by(zip::DOS))
         .member(Member::new("né").made_by(zip::DOS).flags(zip::UTF8))
         .member(
             Member::new("plain")
@@ -323,6 +322,16 @@ fn what_the_testkit_writes() {
         ("program.exe", prefixed),
     ] {
         let path = fixture.archive(name, &zip.finish());
+        assert_same_as_seven_zip(tool, &path, PASSWORD);
+    }
+
+    // A name that DOS wrote without the UTF-8 flag is in code page 437. 7-Zip
+    // and unzip on other systems write its bytes as they are, so only the
+    // Windows 7-Zip is compared.
+    let dos = Zip::new().member(Member::new(b"caf\x82").made_by(zip::DOS));
+    let path = fixture.archive("cp437.zip", &dos.finish());
+    assert!(extract(&path, PASSWORD).out().join("caf\u{e9}").is_file());
+    if cfg!(windows) {
         assert_same_as_seven_zip(tool, &path, PASSWORD);
     }
 

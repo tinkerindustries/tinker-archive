@@ -1,12 +1,13 @@
 //! Passwords. Nothing here logs one or puts one in an error.
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, TryLockError};
 
 use zeroize::Zeroizing;
 
 use crate::error::{Error, Result};
 use crate::job::CancelToken;
+use crate::pool::Seat;
 use crate::util::lock;
 
 /// A password. Its memory is cleared on drop, its `Debug` output does not show
@@ -126,9 +127,28 @@ impl Passwords {
         }
     }
 
+    /// The same provider and the passwords it has offered, with nothing asked yet. Its
+    /// own lock, so that it never waits for a question of this one.
+    pub(crate) fn again(&self) -> Self {
+        // The lock is held while a question is open, and this must not wait.
+        let offered = match self.state.try_lock() {
+            Ok(state) => state.offered.clone(),
+            Err(TryLockError::Poisoned(state)) => state.into_inner().offered.clone(),
+            Err(TryLockError::WouldBlock) => Vec::new(),
+        };
+        Self {
+            provider: self.provider.clone(),
+            state: Arc::new(Mutex::new(State {
+                offered,
+                ..State::default()
+            })),
+        }
+    }
+
     pub(crate) fn unlock<T>(
         &self,
         cancel: &CancelToken,
+        seat: Option<&Seat>,
         archive: &Path,
         entry: Option<&str>,
         mut try_password: impl FnMut(&Password) -> Result<Trial<T>>,
@@ -172,7 +192,11 @@ impl Passwords {
                 attempt: state.asked,
                 previous,
             };
-            match provider.password(&request) {
+            // Other jobs of a pool go on while the question is open.
+            let asking = seat.map(Seat::asking);
+            let reply = provider.password(&request);
+            drop(asking);
+            match reply {
                 PasswordReply::Password(password) => {
                     if !state.offered.contains(&password) {
                         state.offered.push(password.clone());

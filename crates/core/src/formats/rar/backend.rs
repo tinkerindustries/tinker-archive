@@ -299,6 +299,7 @@ fn entry(index: u64, item: &Item, kind: &Kind) -> Entry {
     entry.modified = item.modified;
     entry.civil_modified = item.civil;
     entry.unix_mode = item.unix_mode;
+    entry.dos_attributes = item.dos_attributes;
     entry.encrypted = item.encrypted;
     entry.method = (entry.kind == EntryKind::File).then(|| item.method.clone());
     entry

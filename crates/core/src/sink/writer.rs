@@ -13,6 +13,7 @@ use super::pipeline::PipedFile;
 use super::plan::Action;
 use super::{Conflict, DirectoryEntry, Failure, Item, Output, Overwrite, Resolution, Sink, Ticket};
 use crate::error::{Error, IoOp, Result};
+use crate::pool::Seat;
 use crate::util::lock;
 
 /// Size of the scratch buffer [`EntryWriter::copy_from`] reads into.
@@ -42,6 +43,8 @@ impl Sink {
                     // One question at a time.
                     let _asking = lock(&self.asking);
                     self.check()?;
+                    // Another job may go ahead while this one waits.
+                    let _waiting = self.seat.as_deref().map(Seat::asking);
                     let answer = resolver.resolve(&Conflict {
                         path,
                         existing_size: existing.len(),
@@ -91,6 +94,7 @@ enum State<'a> {
         out: FileOut,
         turn: Turn,
         modified: Option<SystemTime>,
+        attributes: Option<u32>,
     },
     /// Testing: the data is only counted.
     Count { turn: Turn, path: PathBuf },
@@ -116,6 +120,7 @@ impl<'a> EntryWriter<'a> {
             size,
             modified,
             mode,
+            attributes,
         } = item;
         let mut writer = Self {
             sink,
@@ -140,6 +145,7 @@ impl<'a> EntryWriter<'a> {
                                 out,
                                 turn,
                                 modified,
+                                attributes,
                             };
                         }
                         Ok(Made::Skipped) => sink.skip(index, &writer.name),
@@ -168,6 +174,7 @@ impl<'a> EntryWriter<'a> {
                                 name: writer.name.clone(),
                                 modified,
                                 mode,
+                                attributes,
                             },
                         );
                     }
@@ -180,6 +187,7 @@ impl<'a> EntryWriter<'a> {
                 index,
                 name: writer.name.clone(),
                 at,
+                modified,
                 kind: LinkKind::Symbolic(target),
             }),
             Action::Hardlink { at, target } => lock(&sink.deferred).links.push(Link {
@@ -187,6 +195,7 @@ impl<'a> EntryWriter<'a> {
                 index,
                 name: writer.name.clone(),
                 at,
+                modified,
                 kind: LinkKind::Hard(target),
             }),
         }
@@ -305,14 +314,25 @@ impl<'a> EntryWriter<'a> {
                 out,
                 turn,
                 modified,
+                attributes,
             } => {
-                let mark = self.sink.disk().and_then(|disk| disk.mark());
-                match out.commit(mark, modified) {
+                let disk = self.sink.disk();
+                let mark = disk.and_then(|disk| disk.mark());
+                let journal = disk.and_then(|disk| disk.journal());
+                match out.commit(mark, modified, attributes, journal) {
                     Ok(done) => {
                         if !done.replaced
-                            && let Some(disk) = self.sink.disk()
+                            && let Some(disk) = disk
                         {
                             disk.record_file(done.renamed.as_deref().unwrap_or(&done.relative));
+                        }
+                        // Before anyone is told the file is there to be touched.
+                        if let Some(new) = &done.journaled
+                            && let Some(disk) = disk
+                            && let Some(journal) = journal
+                            && let Ok(planned) = disk.path(&done.relative)
+                        {
+                            journal.file(self.index, &planned, &new.path, new.crc, new.owned);
                         }
                         self.sink.count_file(self.written);
                         let at = done.renamed.as_deref().unwrap_or(&done.relative);

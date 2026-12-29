@@ -118,3 +118,31 @@ fn the_memory_a_hint_asks_for_is_enough() {
     let run = work.run(&format!("packed.rar {hint}"));
     assert_eq!(run.code, 0, "{hint}: {}", run.err);
 }
+
+#[test]
+fn a_read_only_file_from_a_rar_is_replaced_on_a_second_run() {
+    let mut work = Work::new();
+    let name = "test_read_format_rar5_win32.rar";
+    work.archive(name, sample(&format!("libarchive/{name}")));
+    let mut made = Vec::new();
+    for line in ["-o out", "-o out --overwrite replace"] {
+        let run = work.run(&format!("{name} {line}"));
+        assert_eq!((run.code, run.err.as_str()), (0, ""), "{line}: {run:?}");
+        if made.is_empty() {
+            made = work.made();
+        }
+        assert_eq!(work.made(), made, "{line}");
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::MetadataExt;
+            let read_only = made
+                .iter()
+                .filter(|name| {
+                    let found = fs::metadata(work.path(name)).unwrap();
+                    found.is_file() && found.file_attributes() & 1 != 0
+                })
+                .count();
+            assert_eq!(read_only, 1, "{line}: {made:?}");
+        }
+    }
+}

@@ -7,6 +7,8 @@
 //! returns what happened. `docs/architecture.md` has the rules in full.
 
 mod disk;
+mod identity;
+mod journal;
 mod links;
 mod options;
 mod order;
@@ -16,7 +18,7 @@ mod platform;
 mod writer;
 
 use std::collections::{HashMap, HashSet};
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::hash::{BuildHasher, RandomState};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -24,13 +26,16 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use crate::archive::Outcome;
+use crate::archive::{Archive, Outcome};
 use crate::entry::{Entry, EntryKind};
 use crate::error::{Error, IoOp, Limit, Result};
 use crate::job::{CancelToken, JobContext, MemoryBudget, Progress};
+use crate::placement::{Noted, TopItems};
+use crate::pool::Seat;
 use crate::util::lock;
 
 use disk::{Disk, Nest};
+use journal::Writing;
 use links::Link;
 use options::MAX_FAILURES;
 use order::{Names, Order, Turn};
@@ -38,13 +43,15 @@ use plan::Action;
 
 #[cfg(test)]
 pub(crate) use disk::FAIL_MOVES;
+pub use journal::{Discarded, Journal, Kept, KeptReason};
+pub(crate) use journal::{LateFolder, Placed, Source};
 pub use options::{
     Conflict, ConflictResolver, EntryEvent, EntryStatus, Failure, Limits, Observer, Overwrite,
     Report, Resolution, SinkOptions, TopLevel,
 };
 pub use pipeline::Pipeline;
-pub(crate) use plan::{Plan, plan, refusal, same_name_key};
-pub(crate) use platform::free_space;
+pub(crate) use plan::{Plan, plan_entry, refusal, same_name_key};
+pub(crate) use platform::{free_space, is_link, remove_existing};
 pub use writer::EntryWriter;
 
 /// An entry that has passed the path checks and has its place in the order.
@@ -63,6 +70,7 @@ struct Item {
     size: Option<u64>,
     modified: Option<SystemTime>,
     mode: Option<u32>,
+    attributes: Option<u32>,
 }
 
 #[derive(Default)]
@@ -76,6 +84,7 @@ struct DirectoryEntry {
     name: String,
     modified: Option<SystemTime>,
     mode: Option<u32>,
+    attributes: Option<u32>,
 }
 
 /// Which paths this job has produced, for hard links and superseded links.
@@ -85,19 +94,6 @@ struct Written {
     hasher: RandomState,
     by_path: HashMap<u64, u64>,
     renamed: HashMap<PathBuf, PathBuf>,
-}
-
-/// The names at the top of what is extracted.
-#[derive(Default)]
-struct Tops {
-    first: Option<Top>,
-    several: bool,
-}
-
-struct Top {
-    key: Vec<u8>,
-    name: OsString,
-    is_directory: bool,
 }
 
 /// Where the data goes.
@@ -130,9 +126,13 @@ pub struct Sink {
     report: Mutex<Report>,
     deferred: Mutex<Deferred>,
     written: Mutex<Written>,
-    tops: Mutex<Tops>,
+    tops: Mutex<TopItems>,
     /// The folder to move into if a second top-level name turns up.
-    late_folder: Mutex<Option<OsString>>,
+    late_folder: Mutex<Option<LateFolder>>,
+    /// Marks the journal as being written to.
+    writing: Option<Writing>,
+    /// The job's place in a pool, given up while it asks a question.
+    seat: Option<Arc<Seat>>,
     restart: AtomicBool,
     /// Writers dropped unfinished. Failures of their own only if the job as a
     /// whole does not explain them.
@@ -149,8 +149,12 @@ impl Sink {
             destination,
             options.mark_from.as_deref(),
             &options.protected,
+            options.journal.clone(),
         )?;
-        Ok(Self::new(Output::Disk(Box::new(disk)), options, job))
+        let writing = options.journal.as_ref().map(Journal::writing);
+        let mut sink = Self::new(Output::Disk(Box::new(disk)), options, job);
+        sink.writing = writing;
+        Ok(sink)
     }
 
     /// A sink that writes nothing. The entries' data is decoded and counted
@@ -186,6 +190,8 @@ impl Sink {
             written: Mutex::default(),
             tops: Mutex::default(),
             late_folder: Mutex::default(),
+            writing: None,
+            seat: job.seat().cloned(),
             restart: AtomicBool::new(false),
             abandoned: Mutex::default(),
             asking: Mutex::default(),
@@ -195,10 +201,41 @@ impl Sink {
     /// Start in the destination, and move into `folder` inside it if a second
     /// top-level name appears. Only for a backend that claims, writes and
     /// finishes one entry at a time.
-    pub(crate) fn place_late(&self, folder: OsString) {
+    pub(crate) fn place_late(&self, folder: LateFolder) {
         *lock(&self.late_folder) = Some(folder);
         if let Some(disk) = self.disk() {
             disk.record_files();
+        }
+    }
+
+    /// The destination is to be a new folder `folder` inside the one given.
+    pub(crate) fn use_new_folder(&self, folder: &OsStr) {
+        if let Some(disk) = self.disk() {
+            disk.use_new_folder(folder);
+        }
+    }
+
+    /// The one item at the top is to take the next free name from `name`.
+    pub(crate) fn pend_top(&self, name: &OsStr) {
+        if let Some(disk) = self.disk() {
+            disk.pend_top(name);
+        }
+    }
+
+    /// Notes which archive is being read, for the journal.
+    pub(crate) fn reading(&mut self, archive: &dyn Archive) {
+        if let Some(writing) = &self.writing {
+            writing.journal().reading(Source::of(archive));
+        }
+    }
+
+    /// Carries on where an earlier run with this journal left off.
+    pub(crate) fn resume(&self, placed: &Placed) {
+        if let Some(disk) = self.disk() {
+            disk.resume(placed);
+        }
+        if let Some(late) = &placed.late {
+            self.place_late(late.clone());
         }
     }
 
@@ -215,10 +252,15 @@ impl Sink {
         matches!(self.options.overwrite, Overwrite::Ask(_))
     }
 
-    /// Whether this entry is left out as macOS metadata. A backend need not
-    /// count its bytes as output to come.
+    /// Whether this entry is left out as macOS metadata.
     pub(crate) fn leaves_out(&self, entry: &Entry) -> bool {
         !self.is_test() && self.options.leaves_out(entry)
+    }
+
+    /// Whether the options leave nothing of this entry to write. A backend need
+    /// not count its bytes as output to come.
+    pub(crate) fn skips(&self, entry: &Entry) -> bool {
+        self.leaves_out(entry) || self.options.outside(entry)
     }
 
     /// Whether nothing will be written.
@@ -285,7 +327,7 @@ impl Sink {
             self.entry_done();
             return Ok(None);
         }
-        let (action, keys, is_directory) = match plan(entry, self.options.strip_components) {
+        let (action, keys, is_directory) = match plan_entry(entry, &self.options) {
             Plan::Go(planned) => {
                 if matches!(self.output, Output::Disk(_)) {
                     self.note_top(&planned.components, planned.is_directory)?;
@@ -320,6 +362,14 @@ impl Sink {
                 }
             }
         };
+        if let Action::File(path) = &action
+            && let Some(size) = self.finished_earlier(entry.index, entry.path.as_str(), path)?
+        {
+            self.count_file(size);
+            self.progress.output_done.fetch_add(size, Ordering::Relaxed);
+            self.entry_done();
+            return Ok(None);
+        }
         self.check_declared(entry)?;
         // Both under one lock, so that the two orders agree.
         let mut names = lock(&self.names);
@@ -336,6 +386,7 @@ impl Sink {
                 size: entry.size,
                 modified: entry.modified,
                 mode: entry.unix_mode,
+                attributes: entry.dos_attributes,
             },
             turn,
             must_wait,
@@ -402,41 +453,38 @@ impl Sink {
     /// Keeps track of the top-level names, moving into the archive's own folder
     /// when a second one appears.
     fn note_top(&self, components: &[OsString], is_directory: bool) -> Result<()> {
-        let Some(name) = components.first() else {
-            return Ok(());
-        };
-        let key = same_name_key(name);
-        let is_directory = is_directory || components.len() > 1;
         let mut tops = lock(&self.tops);
-        match &mut tops.first {
-            None => {
-                tops.first = Some(Top {
-                    key,
-                    name: name.clone(),
-                    is_directory,
-                });
-                return Ok(());
-            }
-            Some(first) if first.key == key => {
-                first.is_directory |= is_directory;
-                return Ok(());
-            }
-            Some(_) => {}
+        let noted = tops.note(components, is_directory);
+        if noted == Noted::Other {
+            return Ok(());
         }
-        tops.several = true;
-        let Some(folder) = lock(&self.late_folder).take() else {
+        let mut late = lock(&self.late_folder);
+        let (Some(wanted), Some(first)) = (late.as_ref(), tops.first()) else {
             return Ok(());
         };
-        let Some(first) = &tops.first else {
+        let name = first.name.clone();
+        if noted == Noted::First {
+            // Only a destination of the job's own has anything to settle now.
+            if let (Some(always), Some(disk)) = (wanted.new, self.disk()) {
+                if tops.lands_directly(&wanted.folder, always) {
+                    disk.pend_top(&name);
+                } else {
+                    disk.use_new_folder(&wanted.folder);
+                    *late = None;
+                }
+            }
+            return Ok(());
+        }
+        let Some(wanted) = late.take() else {
             return Ok(());
         };
-        let top = first.name.clone();
-        let same = first.key == same_name_key(&folder);
+        let same = same_name_key(&name) == same_name_key(&wanted.folder);
+        drop(late);
         drop(tops);
-        self.move_into(&top, &folder, same)
+        self.move_into(&name, &wanted, same)
     }
 
-    fn move_into(&self, top: &std::ffi::OsStr, folder: &std::ffi::OsStr, same: bool) -> Result<()> {
+    fn move_into(&self, top: &OsStr, wanted: &LateFolder, same: bool) -> Result<()> {
         // Every earlier entry must be written and closed.
         let turn = self.order.issue();
         if !turn.wait_for_earlier(|| self.is_stopped()) {
@@ -445,7 +493,12 @@ impl Sink {
         let Some(disk) = self.disk() else {
             return Ok(());
         };
-        match disk.nest(top, folder, same, &self.cancel) {
+        let moved = if wanted.new.is_some() {
+            disk.nest_new(&wanted.folder, &self.cancel)
+        } else {
+            disk.nest(top, &wanted.folder, same, &self.cancel)
+        };
+        match moved {
             Nest::Done => Ok(()),
             Nest::Restart => {
                 self.restart.store(true, Ordering::Relaxed);
@@ -453,6 +506,30 @@ impl Sink {
             }
             Nest::Failed(error) => Err(self.stop(error)),
         }
+    }
+
+    /// Whether an earlier run with this journal made what the entry asks for at
+    /// `path` and it is still as it was. If so, returns its size, and counts it
+    /// as made, all but its kind.
+    fn finished_earlier(&self, index: u64, name: &str, path: &Path) -> Result<Option<u64>> {
+        let (Some(disk), Some(journal)) = (self.disk(), self.options.journal.as_deref()) else {
+            return Ok(None);
+        };
+        if !journal.knows(index) {
+            return Ok(None);
+        }
+        let planned = disk.path(path)?;
+        let Some((actual, size)) = journal.finished(index, &planned) else {
+            return Ok(None);
+        };
+        let renamed = (actual != planned)
+            .then(|| actual.file_name().map(|name| path.with_file_name(name)))
+            .flatten();
+        let seq = self.order.issue().seq();
+        self.note_written(path, seq, renamed.clone());
+        self.count(|report| report.resumed += 1);
+        self.made(index, name, renamed.as_deref().unwrap_or(path), false);
+        Ok(Some(size))
     }
 
     /// Starts an entry on the calling thread. What is written to the returned
@@ -550,7 +627,8 @@ impl Sink {
             return;
         }
         // Relative to the destination, which a late move changes.
-        let written = self.disk().is_some().then_some(output);
+        let at = self.disk().map(|disk| disk.at(output));
+        let written = at.as_deref();
         let status = match written {
             Some(output) if renamed => EntryStatus::Renamed { output },
             _ => EntryStatus::Done { output: written },
@@ -585,15 +663,18 @@ impl Sink {
     }
 
     fn record_written(&self, path: &Path, seq: u64, renamed: Option<PathBuf>) {
-        if let Some(renamed) = &renamed {
+        if renamed.is_some() {
             self.count(|report| report.renamed += 1);
+        }
+        self.note_written(path, seq, renamed);
+    }
+
+    fn note_written(&self, path: &Path, seq: u64, renamed: Option<PathBuf>) {
+        if let Some(renamed) = &renamed {
             // A renamed item that is alone at the top is what the user opens.
             let mut tops = lock(&self.tops);
-            if !tops.several
-                && path.components().count() == 1
-                && let Some(top) = &mut tops.first
-            {
-                top.name = renamed.as_os_str().to_owned();
+            if !tops.several() && path.components().count() == 1 {
+                tops.rename_first(renamed.as_os_str().to_owned());
             }
         }
         let mut written = lock(&self.written);
@@ -640,18 +721,22 @@ impl Sink {
             self.stop(Error::io(IoOp::Write, "the output", e));
         }
         let error = error.or_else(|| self.check().err());
+        if let Some(writing) = &self.writing
+            && let Some(mut placed) = self.disk().and_then(Disk::placed)
+        {
+            placed.late = lock(&self.late_folder).clone();
+            writing.journal().remember(placed);
+        }
         let mut report = std::mem::take(&mut *lock(&self.report));
         report.failures.sort_by_key(|failure| failure.index);
         report.destination = self.disk().map(Disk::destination);
-        let tops = lock(&self.tops);
-        report.top_level = tops
-            .first
-            .as_ref()
-            .filter(|_| !tops.several)
-            .map(|top| TopLevel {
-                name: top.name.clone(),
-                is_directory: top.is_directory,
-            });
+        report.top_level = lock(&self.tops).single().map(|top| {
+            let mut top: TopLevel = top.clone();
+            if let Some(disk) = self.disk() {
+                top.name = disk.at(Path::new(&top.name)).into_owned().into_os_string();
+            }
+            top
+        });
         Outcome { report, error }
     }
 
@@ -661,7 +746,14 @@ impl Sink {
         let Some(disk) = self.disk() else {
             return;
         };
-        let created: HashSet<PathBuf> = disk.take_created_directories().into_iter().collect();
+        let mut created: HashSet<PathBuf> = disk.take_created_directories().into_iter().collect();
+        // Those an earlier run made and did not get round to finishing.
+        if let (Some(journal), Some(placed)) = (disk.journal(), disk.placed())
+            && let Ok(root) = std::fs::canonicalize(&placed.destination)
+        {
+            let earlier = journal.folders_below(&root);
+            created.extend(earlier.iter().map(|path| disk.as_entries_name_it(path)));
+        }
         let mut paths: Vec<PathBuf> = created.iter().chain(entries.keys()).cloned().collect();
         // Deepest first. The destination itself, the empty path, is last.
         paths.sort_by(|a, b| {
@@ -678,6 +770,7 @@ impl Sink {
                 is_new,
                 entry.as_ref().and_then(|e| e.modified),
                 entry.as_ref().and_then(|e| e.mode),
+                entry.as_ref().and_then(|e| e.attributes),
             );
             if let Err(error) = result {
                 let (index, name) = entry.map_or_else(
@@ -701,7 +794,7 @@ pub(crate) fn check_size(
     if let Some(max) = limits.max_total_bytes
         && output > max
     {
-        return Err(Error::LimitExceeded(Limit::TotalBytes { max }));
+        return Err(Error::LimitExceeded(Limit::TotalBytes { max, output }));
     }
     // Reading some part twice must not earn a larger allowance.
     let read = input_size.map_or(read, |size| read.min(size)).max(1);
@@ -709,7 +802,11 @@ pub(crate) fn check_size(
         && output > limits.ratio_grace_bytes
         && output > read.saturating_mul(max)
     {
-        return Err(Error::LimitExceeded(Limit::Ratio { max }));
+        return Err(Error::LimitExceeded(Limit::Ratio {
+            max,
+            output,
+            input: read,
+        }));
     }
     Ok(())
 }

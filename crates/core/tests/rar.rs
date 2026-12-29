@@ -818,7 +818,14 @@ fn what_is_decoded_to_get_past_counts_against_the_limits() {
     // Eleven thousand bytes and more stand before test4.bin in its solid stream.
     let name = "libarchive/test_read_format_rar5_solid.rar";
     for (max_total_bytes, max_entries, expected) in [
-        (Some(10_000), None, Some(Limit::TotalBytes { max: 10_000 })),
+        (
+            Some(10_000),
+            None,
+            Some(Limit::TotalBytes {
+                max: 10_000,
+                output: 0,
+            }),
+        ),
         (None, Some(3), Some(Limit::Entries { max: 3 })),
         (Some(100_000), Some(100), None),
     ] {
@@ -840,7 +847,13 @@ fn what_is_decoded_to_get_past_counts_against_the_limits() {
         match (&outcome.error, expected) {
             (None, None) => assert_eq!(files(out.path()).len(), 1),
             (Some(Error::LimitExceeded(limit)), Some(expected)) => {
-                assert_eq!(*limit, expected);
+                match (*limit, expected) {
+                    // The output it names is however far it had got.
+                    (Limit::TotalBytes { max, output }, Limit::TotalBytes { max: wanted, .. }) => {
+                        assert!(max == wanted && output > max, "{limit:?}")
+                    }
+                    (limit, expected) => assert_eq!(limit, expected),
+                }
                 assert!(files(out.path()).is_empty());
             }
             other => panic!("{other:?}"),

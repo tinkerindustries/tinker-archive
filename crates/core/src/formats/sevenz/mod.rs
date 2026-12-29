@@ -220,6 +220,9 @@ impl SevenZArchive {
             entry.modified = time(file.last_modified_date.into());
         }
         entry.unix_mode = mode.map(|mode| mode & 0o7777);
+        // With a Unix mode in them, the attributes were not made on Windows.
+        entry.dos_attributes =
+            (file.has_windows_attributes && mode.is_none()).then_some(file.windows_attributes);
         if file.has_stream && file.has_crc {
             entry.crc32 = Some(file.crc as u32);
         }

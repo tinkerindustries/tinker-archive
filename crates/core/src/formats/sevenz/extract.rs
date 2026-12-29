@@ -527,7 +527,7 @@ impl Reading<'_> {
             .store(selected.len() as u64, Ordering::Relaxed);
         let output = selected
             .iter()
-            .filter(|entry| entry.kind == EntryKind::File)
+            .filter(|entry| entry.kind == EntryKind::File && !sink.skips(entry))
             .fold(0_u64, |sum, entry| {
                 sum.saturating_add(entry.size.unwrap_or(0))
             });

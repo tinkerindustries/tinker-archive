@@ -42,6 +42,8 @@ pub(super) struct Item {
     pub modified: Option<SystemTime>,
     pub civil: Option<CivilTime>,
     pub unix_mode: Option<u32>,
+    /// Attributes given by Windows or DOS.
+    pub dos_attributes: Option<u32>,
     pub encrypted: bool,
     /// The archive can say whether a password is right without decoding.
     pub password_check: bool,
@@ -299,6 +301,7 @@ impl Reader {
             civil,
             // Elsewhere the attributes are those of Windows or DOS.
             unix_mode: header.unix_host.then_some(header.attributes & 0o7777),
+            dos_attributes: (!header.unix_host).then_some(header.attributes),
             encrypted: header.encrypted,
             password_check: header.password_check,
             // RAR 1.5 does not say which files are solid.

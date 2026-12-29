@@ -5,10 +5,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::SystemTime;
 
+use super::journal::Journal;
+use super::plan::{Plan, plan_entry};
 use crate::archive::Archive;
-use crate::detect::Format;
-use crate::entry::{Entry, EntryKind};
-use crate::error::Error;
+use crate::entry::{Entry, EntryPath};
+use crate::error::{Error, Limit};
 
 /// Most failures kept in a [`Report`] with their details; the rest are counted.
 pub(super) const MAX_FAILURES: usize = 10_000;
@@ -165,6 +166,21 @@ impl Default for Limits {
 }
 
 impl Limits {
+    /// These limits without the one that `hit` says stopped a job, for a user
+    /// who chooses to go on with that one archive. Other kinds of limit are not
+    /// set here: for memory, give the job a larger
+    /// [`MemoryBudget`](crate::MemoryBudget).
+    pub fn lifted(&self, hit: &Limit) -> Self {
+        let mut limits = *self;
+        match hit {
+            Limit::TotalBytes { .. } => limits.max_total_bytes = None,
+            Limit::Entries { .. } => limits.max_entries = None,
+            Limit::Ratio { .. } => limits.max_ratio = None,
+            _ => {}
+        }
+        limits
+    }
+
     /// No bounds at all.
     pub fn unlimited() -> Self {
         Self {
@@ -190,16 +206,24 @@ pub struct SinkOptions {
     pub mark_from: Option<PathBuf>,
     /// Files that are never replaced, such as the archives being read.
     pub protected: Vec<PathBuf>,
+    /// A folder in the archive, such as `a/b`, that paths are made relative to
+    /// before [`strip_components`](Self::strip_components). What is not in it
+    /// is left out. It is compared with the entries' paths byte for byte, so
+    /// take it from an [`Entry::path`].
+    pub relative_to: Option<EntryPath>,
     /// Leading folders to drop from each path. Entries with no more than this
     /// many components are left out.
     pub strip_components: usize,
     /// Told what happens to each entry.
     pub observer: Option<Arc<dyn Observer>>,
-    /// Leave out what is in a `__MACOSX` folder at the top of the archive: the
-    /// metadata macOS puts in its ZIP files. They are counted in
-    /// [`Report::metadata_skipped`]. [`for_archive`](Self::for_archive) sets it
-    /// for ZIP; turn it off when the user says which entries to extract.
-    /// Testing ignores it.
+    /// Records what is made, so that it can be discarded or the job continued.
+    /// Without one, nothing is kept for each file.
+    pub journal: Option<Arc<Journal>>,
+    /// Leave out the metadata macOS adds to archives, the entries marked
+    /// [`Entry::macos_metadata`]. They are counted in
+    /// [`Report::metadata_skipped`]. [`for_archive`](Self::for_archive) sets
+    /// it; turn it off when the user says which entries to extract. Testing
+    /// ignores it.
     pub skip_macos_metadata: bool,
 }
 
@@ -210,24 +234,30 @@ impl SinkOptions {
             input_size: archive.input_size(),
             mark_from: archive.path().map(Path::to_owned),
             protected: archive.volumes(),
-            skip_macos_metadata: archive.format() == Format::Zip,
+            skip_macos_metadata: true,
             ..Self::default()
+        }
+    }
+
+    /// Where `entry` would go under the destination, going by these options and
+    /// its name alone. `None` if it would be refused or left out.
+    pub fn target_of(&self, entry: &Entry) -> Option<PathBuf> {
+        match plan_entry(entry, self) {
+            Plan::Go(planned) if !self.leaves_out(entry) => {
+                Some(planned.components.iter().collect())
+            }
+            _ => None,
         }
     }
 
     /// Whether extraction leaves this entry out as macOS metadata.
     pub(crate) fn leaves_out(&self, entry: &Entry) -> bool {
-        if !self.skip_macos_metadata {
-            return false;
-        }
-        let mut parts = entry
-            .path
-            .as_str()
-            .split('/')
-            .filter(|part| !part.is_empty() && *part != ".");
-        // A file that merely has the name is not Finder's folder.
-        parts.next() == Some("__MACOSX")
-            && (parts.next().is_some() || entry.kind == EntryKind::Directory)
+        self.skip_macos_metadata && entry.macos_metadata
+    }
+
+    /// Whether the entry is not under [`relative_to`](Self::relative_to).
+    pub(crate) fn outside(&self, entry: &Entry) -> bool {
+        self.relative_to.is_some() && matches!(plan_entry(entry, self), Plan::LeftOut)
     }
 }
 
@@ -236,6 +266,7 @@ impl std::fmt::Debug for SinkOptions {
         f.debug_struct("SinkOptions")
             .field("overwrite", &self.overwrite)
             .field("limits", &self.limits)
+            .field("relative_to", &self.relative_to)
             .field("strip_components", &self.strip_components)
             .field("skip_macos_metadata", &self.skip_macos_metadata)
             .finish_non_exhaustive()
@@ -285,8 +316,12 @@ pub struct Report {
     pub failed: u64,
     /// The first failures, with their details.
     pub failures: Vec<Failure>,
-    /// Entries with no components left after stripping.
+    /// Entries outside [`SinkOptions::relative_to`], or with no components left
+    /// after stripping.
     pub left_out: u64,
+    /// Of `files`, `symlinks` and `hardlinks`, those that an earlier run with
+    /// the same [`Journal`] had finished, and were left as they were.
+    pub resumed: u64,
     /// Files and links left out as macOS metadata.
     pub metadata_skipped: u64,
     /// When testing: entries that extraction would refuse as unsafe.

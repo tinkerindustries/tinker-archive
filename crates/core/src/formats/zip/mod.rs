@@ -54,12 +54,14 @@ mod time;
 mod volumes;
 mod wrapped;
 
+use std::collections::HashSet;
 use std::fs::File;
-use std::io::{Read, Seek, SeekFrom};
+use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use crate::appledouble;
 use crate::archive::{Archive, Backend, Selection};
 use crate::detect::Format;
 use crate::entry::{Entry, EntryKind, EntryPath};
@@ -157,6 +159,8 @@ struct Member {
     unknown: bool,
     /// Nor the stored compressed size.
     compressed_unknown: bool,
+    /// An AppleDouble file beside what it describes.
+    apple_double: bool,
 }
 
 impl Backend for ZipBackend {
@@ -174,7 +178,7 @@ impl Backend for ZipBackend {
                 max: budget.total(),
             }));
         }
-        let reservation = budget.try_reserve(held);
+        let reservation = budget.hold(held);
         let length = usize::try_from(end.directory_size)
             .map_err(|_| Error::corrupt("the central directory is too large"))?;
         let mut directory = vec![0; length];
@@ -186,14 +190,16 @@ impl Backend for ZipBackend {
         if end.trailing {
             job.warn(Warning::TrailingData);
         }
-        Ok(Box::new(ZipArchive {
+        let mut archive = ZipArchive {
             paths: volumes.paths(),
             volumes,
             directory,
             members,
             held,
             _reservation: reservation,
-        }))
+        };
+        archive.find_apple_doubles(job)?;
+        Ok(Box::new(archive))
     }
 }
 
@@ -360,6 +366,7 @@ fn members(
             wraps: false,
             unknown: false,
             compressed_unknown: false,
+            apple_double: false,
         };
         if !end.zip64 && !end.spanned && !extra::has_zip64(fields.extra) {
             allow_wrapped_size(&mut member, &fields, places.is_some());
@@ -453,6 +460,19 @@ const DIRECTORY: u32 = 0o040_000;
 const LINK: u32 = 0o120_000;
 const SPECIAL: [u32; 4] = [0o010_000, 0o020_000, 0o060_000, 0o140_000];
 
+/// Whether the entry is part of the `__MACOSX` folder that Finder adds at the
+/// top of the archives it makes.
+fn in_macosx(entry: &Entry) -> bool {
+    let mut parts = entry
+        .path
+        .as_str()
+        .split('/')
+        .filter(|part| !part.is_empty() && *part != ".");
+    // A file that merely has the name is not Finder's folder.
+    parts.next() == Some("__MACOSX")
+        && (parts.next().is_some() || entry.kind == EntryKind::Directory)
+}
+
 /// Stands for a link target that has not been read: listing does not ask for a
 /// password to read one.
 const UNREAD_TARGET: &str = "(encrypted)";
@@ -462,6 +482,82 @@ impl ZipArchive {
         Record::parse(&self.directory, self.members[index].record)
             .map(|(record, _)| record)
             .ok_or_else(|| Error::corrupt("the central directory is broken"))
+    }
+
+    /// Marks the `._name` entries that are AppleDouble files beside a `name`,
+    /// as `ditto` and `zip` on a Mac write them. The directory says which have
+    /// a companion, and only those have their first bytes read.
+    fn find_apple_doubles(&mut self, job: &JobContext) -> Result<()> {
+        let mut candidates = Vec::new();
+        for index in 0..self.members.len() {
+            if let Some(companion) = appledouble::companion_of(self.record(index)?.name) {
+                candidates.push((index, companion));
+            }
+        }
+        if candidates.is_empty() {
+            return Ok(());
+        }
+        let mut names = HashSet::new();
+        for index in 0..self.members.len() {
+            names.insert(appledouble::name_of(self.record(index)?.name));
+        }
+        let mut source = Source::new(self.volumes.clone(), job);
+        for (index, companion) in candidates {
+            job.check_cancelled()?;
+            if names.contains(&companion) && self.entry(index)?.kind == EntryKind::File {
+                self.members[index].apple_double = self.starts_as_apple_double(&mut source, index);
+            }
+        }
+        job.check_cancelled()
+    }
+
+    /// Whether the data starts as an AppleDouble file does. It does not if it is
+    /// encrypted, since listing asks for no password, or cannot be read, which
+    /// extracting it will report.
+    fn starts_as_apple_double(&self, source: &mut Source, index: usize) -> bool {
+        let member = &self.members[index];
+        let Ok(record) = self.record(index) else {
+            return false;
+        };
+        if record.flags & 1 != 0
+            || member.fault.is_some()
+            || member.uncompressed < appledouble::HEADER
+        {
+            return false;
+        }
+        let mut header = [0; records::LOCAL_LENGTH];
+        if source.read_at(member.offset, &mut header).is_err() {
+            return false;
+        }
+        let start = records::local_header_length(&header)
+            .and_then(|length| member.offset.checked_add(length))
+            .filter(|start| {
+                start
+                    .checked_add(member.compressed)
+                    .is_some_and(|end| end <= member.limit)
+            });
+        let Some(start) = start else {
+            return false;
+        };
+        if source.seek(SeekFrom::Start(start)).is_err() {
+            return false;
+        }
+        let data = source.take(member.compressed);
+        let mut head = [0; appledouble::START.len()];
+        // The two methods the Mac's tools write. Neither needs memory to speak
+        // of.
+        let read = match Method::from_code(record.method) {
+            Some(Method::Stored) => {
+                let mut data = data;
+                data.read_exact(&mut head)
+            }
+            Some(Method::Deflate) => {
+                let data = BufReader::with_capacity(256, data);
+                flate2::bufread::DeflateDecoder::new(data).read_exact(&mut head)
+            }
+            _ => return false,
+        };
+        read.is_ok() && head == appledouble::START
     }
 
     /// What the directory says about an entry. A link's target is its data, so
@@ -494,6 +590,8 @@ impl ZipArchive {
 
         let mut entry = Entry::new(index as u64, path, kind);
         entry.unix_mode = (mode != 0).then_some(mode & 0o7777);
+        entry.dos_attributes = dos.then_some(record.external & 0xff);
+        entry.macos_metadata = member.apple_double || in_macosx(&entry);
         entry.encrypted = record.flags & 1 != 0;
         if entry.kind == EntryKind::File {
             entry.size = (!member.unknown).then_some(member.uncompressed);
@@ -590,6 +688,7 @@ mod tests {
             wraps: false,
             unknown: false,
             compressed_unknown: false,
+            apple_double: false,
         }
     }
 

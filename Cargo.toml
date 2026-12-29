@@ -15,6 +15,7 @@ publish = false
 # Each binary says whether it has RAR: see crates/cli/Cargo.toml.
 tinker-archive-core = { path = "crates/core", default-features = false }
 tinker-archive-testkit = { path = "crates/testkit" }
+crc32fast = "1"
 tinker-archive-unrar = { path = "crates/unrar" }
 flate2 = { version = "1.2", default-features = false, features = ["zlib-rs", "runtime_detection"] }
 libc = "0.2"

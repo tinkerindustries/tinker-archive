@@ -2,6 +2,9 @@
 
 #![allow(dead_code, unused_imports)]
 
+pub mod fake;
+pub mod formats;
+
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
