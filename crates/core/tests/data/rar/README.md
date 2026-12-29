@@ -9,13 +9,20 @@ None of them was made by tinker-archive. Coverage and gaps are listed in `docs/r
 | `rarfile/` | `test/files/` in https://github.com/markokr/rarfile | d2f7df6fc843dae356fd6b0a85971dc36fd6e757 | ISC |
 | `sharpcompress/` | `tests/TestArchives/Archives/` in https://github.com/adamhathcock/sharpcompress | a4f65fdd1c4c8eae0b397293c786ae574d1fc780 | MIT |
 
-Passwords: `password` for rarfile's `*psw*`, `test` for SharpCompress's `Rar5.solid.encrypted_headers.rar`,
-`Abcdefghij0123456789KLMNOPQRS` and `パスワード` for its two `Rar.encrypted_*_password.rar`, and `12345678` for
-libarchive's encrypted RAR4 files (the two libarchive RAR5 encrypted files use `password`).
+Passwords, as the sources' own tests give them: `12345678` for libarchive's three
+`test_read_format_rar_encryption_*` files and `password` for its other encrypted ones; `password` for rarfile's `*psw*`;
+for SharpCompress, `test` for `Rar5.solid.encrypted_headers.rar`, and `Abcdefghij0123456789KLMNOPQRS` and `パスワード`
+for the two `Rar.encrypted_*_password.rar`. In `test_read_format_rar4_encrypted.rar`, `d.txt` has a password of its own
+that is not known; 7-Zip rejects `password` for it too.
+
+`expected.txt` records what comes out of every sample: see `tests/rar.rs`.
 
 ## Licences
 
 ### libarchive
+
+    Copyright (c) 2003-2018 <author(s)>
+    All rights reserved.
 
     Redistribution and use in source and binary forms, with or without
     modification, are permitted provided that the following conditions

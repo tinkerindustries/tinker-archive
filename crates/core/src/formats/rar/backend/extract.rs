@@ -413,12 +413,39 @@ impl Run<'_> {
         }
     }
 
-    /// Settles the password for entries that only decoding can check, before
-    /// the main pass allocates anything.
-    fn unlock_unchecked(&mut self) -> Result<()> {
+    /// Asks for the password before the memory for the decoder is reserved, so
+    /// that a job waiting for a person keeps none from others.
+    fn ask_ahead(&mut self) -> Result<()> {
         if self.password.is_some() {
-            return Ok(());
+            Ok(())
+        } else if self.plan.unchecked.is_empty() {
+            self.unlock_checked()
+        } else {
+            self.unlock_unchecked()
         }
+    }
+
+    /// Settles the password if the archive can check it: with the first entry
+    /// that needs one.
+    fn unlock_checked(&mut self) -> Result<()> {
+        let Some(wanted) = self.plan.slots.iter().position(|slot| {
+            slot.encrypted && slot.password_check && (slot.selected || slot.decode)
+        }) else {
+            return Ok(());
+        };
+        let mut cursor = Cursor::open(self.archive, self.job, None).map_err(|f| f.error)?;
+        while let Some((index, item)) = cursor.next().map_err(|f| f.error)? {
+            if index == wanted {
+                self.locked = self.unlock(&mut cursor.reader, &item)?;
+                break;
+            }
+            cursor.reader.skip().map_err(|f| f.error)?;
+        }
+        Ok(())
+    }
+
+    /// Settles the password for entries that only decoding can check.
+    fn unlock_unchecked(&mut self) -> Result<()> {
         let cost = self.plan.decoding_costs();
         let mut wanted: Vec<(usize, &String)> = self
             .plan
@@ -438,6 +465,11 @@ impl Run<'_> {
         let found = self
             .job
             .unlock(&self.archive.first, Some(name), |password| {
+                // Held for the trial only, not while the next one is asked for.
+                let _decoder = self
+                    .job
+                    .memory()
+                    .reserve(self.plan.memory(), self.job.cancel_token())?;
                 for &(index, _) in &wanted {
                     if self.opens(index, password)? {
                         return Ok(Trial::Opened(password.clone()));
@@ -463,6 +495,12 @@ impl Run<'_> {
             if !item.password_check || reader.check_password() != Some(false) {
                 return Ok(None);
             }
+        }
+        // Once there is no password to be had, that is not asked again.
+        if self.password.is_none()
+            && let Some(locked) = &self.locked
+        {
+            return Ok(Some(locked.clone()));
         }
         if !item.password_check {
             return Ok(Some(self.locked.clone().unwrap_or(Error::PasswordRequired)));
@@ -495,7 +533,6 @@ impl Run<'_> {
         let Some(last) = self.plan.last() else {
             return Ok(());
         };
-        self.unlock_unchecked()?;
         let mut cursor = Cursor::open(self.archive, self.job, self.password.as_ref())
             .map_err(|failure| failure.error)?;
         let widest = self
@@ -736,19 +773,6 @@ pub(super) fn run(
         .fold(0u64, u64::saturating_add);
     progress.output_total.store(output, Ordering::Relaxed);
 
-    let needed = plan.memory();
-    let _decoder = (needed > 0)
-        .then(|| job.memory().reserve(needed, job.cancel_token()))
-        .transpose()?;
-    // Nothing else is reserved while waiting, so this cannot deadlock.
-    let kept_room = if plan.sources.is_empty() {
-        0
-    } else {
-        (job.memory().available() / 4).min(MAX_KEPT)
-    };
-    let _kept = job.memory().try_reserve(kept_room);
-    let room = _kept.as_ref().map_or(0, |_| kept_room);
-
     let mut run = Run {
         archive,
         job,
@@ -759,8 +783,23 @@ pub(super) fn run(
         broken: None,
         restarts: 0,
         kept: HashMap::new(),
-        room,
+        room: 0,
     };
+    run.ask_ahead()?;
+
+    // Nothing else is reserved while waiting, so this cannot deadlock.
+    let needed = plan.memory();
+    let _decoder = (needed > 0)
+        .then(|| job.memory().reserve(needed, job.cancel_token()))
+        .transpose()?;
+    let kept_room = if plan.sources.is_empty() {
+        0
+    } else {
+        (job.memory().available() / 4).min(MAX_KEPT)
+    };
+    let _kept = job.memory().try_reserve(kept_room);
+    run.room = _kept.as_ref().map_or(0, |_| kept_room);
+
     sink.pipelined(|pipeline| run.run(pipeline))?;
     match plan.error {
         Some(error) => Err(error),

@@ -852,12 +852,15 @@ fn a_job_waiting_for_a_password_holds_up_no_other() {
     ] {
         let (stuck, was_asked, answer) = Stuck::new();
         let path = sample(name);
+        let job = engine::JobContext::new().with_password_provider(stuck);
+        let memory = job.memory().clone();
         let waiting = std::thread::spawn(move || {
-            let job = engine::JobContext::new().with_password_provider(stuck);
             let out = tempfile::tempdir().unwrap();
             extract(&path, &job, out.path()).map(drop)
         });
         was_asked.recv_timeout(PATIENCE).expect("no question");
+        // Nothing is reserved while the question is open.
+        assert_eq!(memory.available(), memory.total(), "{name}");
         another_job_runs();
         answer.send(()).unwrap();
         let _ = waiting.join().unwrap();
