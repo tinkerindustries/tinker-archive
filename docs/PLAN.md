@@ -69,11 +69,11 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | # | Phase | Depends on | Status |
 |---|---|---|---|
 | 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | done |
-| 2 | ZIP | 1 | in review |
-| 3 | 7z | 1 | in review |
-| 4 | RAR | 1 | in review |
-| 5a | Engine support for the app | 1 | in review |
-| 5 | Desktop app | 1 to 4, 5a | todo |
+| 2 | ZIP | 1 | done (#8) |
+| 3 | 7z | 1 | done (#7) |
+| 4 | RAR | 1 | done (#12) |
+| 5a | Engine support for the app | 1 | done (#11) |
+| 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) done, its hand tests remain |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | todo |
 | 7 | Packaging and shell integration | 5, 6 | todo |
 
@@ -144,7 +144,8 @@ can be run through, `discard` is shown never to touch a file that was there befo
 ### 5. Desktop app
 Built to `docs/design/gui.md`, starting from the Slint files in `docs/design/gui/ui/`. Spike first, as listed in section
 22 of that document. It covers drop-in, drag-out, startup and scrolling speed, screen readers, and files opened from
-Finder, which macOS does not pass to a Slint app without our own application delegate. If drop-in does not work on
+Finder. Neither Slint nor winit passes those on, and winit's application delegate cannot be replaced, so the app adds
+`application:openURLs:` to it, which the spike showed working. If drop-in does not work on
 Windows or macOS, stop and report before building on it. On Linux it works on X11 only, and its absence is not a reason
 to stop. Drag-out is optional on Windows and macOS and not planned for Linux; nothing may depend on it.
 Then: open or drop an archive, browse as a tree with sort and search, extract all or a selection, password prompt,

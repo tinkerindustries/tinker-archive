@@ -665,3 +665,56 @@ fn a_refused_name_is_not_blamed_on_the_folder() {
     let hint = "hint: this disk cannot hold that name. Leave the file out with -e";
     assert!(run.err.contains(hint), "{run:?}");
 }
+
+/// Two names that the disk takes for one leave one file: `tka` says so, naming
+/// both, and counts one. The test goes by what the disk does.
+#[test]
+fn names_that_become_one_are_warned_of() {
+    let mut work = Work::new();
+    let tar = Tar::new()
+        .file("d/Name.txt", "first")
+        .file("d/name.txt", "two");
+    work.archive("a.tar", tar.finish());
+    work.write("probe", "");
+    let folds = work.path("PROBE").exists();
+
+    let run = work.run("a.tar -o out --overwrite replace");
+    let line = |files: &str| format!("Extracted a.tar to {} ({files}, T)\n", native("out/d/"));
+    if folds {
+        let warning = "warning: a.tar: d/name.txt: replaced d/Name.txt: \
+                       this disk takes the two names for one\n";
+        run.is(0, &line("1 file, 3 B"), warning);
+    } else {
+        run.is(0, &line("2 files, 8 B"), "");
+    }
+
+    let (run, lines) = work.json("a.tar -o json --overwrite replace");
+    assert_eq!(run.code, 0, "{run:?}");
+    let done = of(&lines, "done")[0];
+    assert_eq!(done["files"], if folds { 1 } else { 2 });
+    assert_eq!(done["bytes"], if folds { 3 } else { 8 });
+    let warnings = of(&lines, "warning");
+    assert_eq!(warnings.len(), usize::from(folds), "{run:?}");
+    if let [warning] = warnings[..] {
+        assert_eq!(warning["kind"], "merged_names");
+        assert_eq!(warning["index"], 1);
+        assert_eq!(warning["path"], "d/name.txt");
+    }
+
+    // Like errors, only so many are printed.
+    let mut tar = Tar::new();
+    for i in 0..25 {
+        tar = tar.file(format!("N{i}"), "").file(format!("n{i}"), "");
+    }
+    work.archive("many.tar", tar.finish());
+    let run = work.run("many.tar -o many --overwrite replace");
+    assert_eq!(run.code, 0, "{run:?}");
+    let warnings = run
+        .err
+        .lines()
+        .filter(|l| l.starts_with("warning:"))
+        .count();
+    assert_eq!(warnings, if folds { 20 } else { 0 }, "{run:?}");
+    let rest = "and 5 more warnings. Use -v or --json to see them all";
+    assert_eq!(run.err.contains(rest), folds, "{run:?}");
+}

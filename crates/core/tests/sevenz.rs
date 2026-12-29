@@ -440,7 +440,7 @@ fn unix_modes_and_links() {
         .solid(&[Coding::Lzma2], &[("real", "contents")])
         .symlink(&[Coding::Lzma2], "link", "real")
         .symlink(&[Coding::Lzma2], "out", "../../etc/passwd")
-        .file(&[Coding::Copy], "pipe", "x")
+        .empty_file("pipe")
         .unix_mode(0o010_644)
         .build();
     let fixture = Fixture::new();
@@ -474,6 +474,66 @@ fn unix_modes_and_links() {
             .permissions()
             .mode();
         assert_eq!(mode & 0o111, 0o111);
+    }
+}
+
+/// What `7zz a -si` writes is marked with the mode of the pipe it read. A device
+/// or socket mark on an entry with data means no more than that.
+#[test]
+fn data_marked_as_a_pipe_or_device_is_a_file() {
+    let marked = [
+        ("pipe", 0o010_600),
+        ("character", 0o020_640),
+        ("block", 0o060_660),
+        ("socket", 0o140_700),
+    ];
+    let mut archive = SevenZ::new();
+    for (name, mode) in marked {
+        archive = archive
+            .file(&[Coding::Lzma2], name, "from a pipe")
+            .unix_mode(mode)
+            .empty_file(&format!("{name}-empty"))
+            .unix_mode(mode)
+            // A stream of no length is no data either.
+            .file(&[Coding::Copy], &format!("{name}-nothing"), "")
+            .unix_mode(mode);
+    }
+    let fixture = Fixture::new();
+    let path = fixture.archive("a.7z", &archive.build());
+
+    let listed = entries(&path, &JobContext::new());
+    assert_eq!(listed.len(), 12);
+    let mut refused = Vec::new();
+    for (three, (name, mode)) in listed.chunks(3).zip(marked) {
+        assert_eq!(three[0].kind, EntryKind::File, "{name}");
+        assert_eq!(three[0].size, Some(11));
+        assert_eq!(three[0].unix_mode, Some(mode & 0o777));
+        for empty in &three[1..] {
+            assert_eq!(empty.kind, EntryKind::Other("device files"), "{name}");
+            refused.push((empty.path.as_str(), ErrorKind::UnsupportedEntry));
+        }
+    }
+
+    let job = JobContext::new();
+    let mut opened = engine::open(&path, &job).unwrap();
+    let options = SinkOptions::for_archive(opened.as_ref());
+    let tested = engine::test(opened.as_mut(), &Selection::All, options, &job);
+    assert_eq!(failures(&tested), refused);
+    assert_eq!(tested.report.files, 4);
+
+    let outcome = fixture.run(&path);
+    assert_eq!(failures(&outcome), refused);
+    assert_eq!(fixture.names(), ["block", "character", "pipe", "socket"]);
+    for entry in listed.iter().step_by(3) {
+        assert_eq!(fixture.read(entry.path.as_str()), "from a pipe");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let out = fixture.out().join(entry.path.as_str());
+            let mode = fs::metadata(out).unwrap().permissions().mode();
+            // The umask may take from the group and others.
+            assert_eq!(Some(mode & 0o700), entry.unix_mode.map(|m| m & 0o700));
+        }
     }
 }
 

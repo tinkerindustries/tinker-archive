@@ -248,13 +248,15 @@ enum Held {
     },
 }
 
-/// Most entry errors printed for one archive.
+/// Most entry errors, and most entry warnings, printed for one archive.
 const MOST: u32 = 20;
 
 #[derive(Default)]
 struct State {
     printed: u32,
     unprinted: u64,
+    warned: u32,
+    unwarned: u64,
     /// The hint the errors just printed share, to be printed after the last.
     pending: Option<(&'static str, String)>,
     exit: u8,
@@ -453,9 +455,40 @@ impl Log {
             .err(&format!("{label}{name} {}", safe(message)));
     }
 
-    /// Prints what is owed: the count of errors left out, and the last hint.
+    /// A warning about one entry.
+    pub fn entry_warning(&self, kind: &'static str, message: &str, about: &About<'_>) {
+        if self.json {
+            let problem = Problem {
+                kind,
+                message: message.to_owned(),
+                hint: None,
+                exit: exit::OK,
+            };
+            let line = self.line("warning", &problem, Some(about));
+            self.emit(Held::Line(line), None);
+            return;
+        }
+        {
+            let mut state = self.state();
+            if !self.all && state.warned >= MOST {
+                state.unwarned += 1;
+                return;
+            }
+            state.warned += 1;
+        }
+        self.warning(kind, &format!("{}: {message}", about.shown));
+    }
+
+    /// Prints what is owed: the counts of what was left out, and the last hint.
     pub fn close(&self) {
         let mut state = self.state();
+        let unwarned = std::mem::take(&mut state.unwarned);
+        if unwarned > 0 {
+            self.console.err(&format!(
+                "and {} more warnings. Use -v or --json to see them all",
+                text::number(unwarned)
+            ));
+        }
         let unprinted = std::mem::take(&mut state.unprinted);
         if unprinted > 0 {
             self.console.err(&format!(
