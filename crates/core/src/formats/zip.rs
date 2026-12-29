@@ -26,6 +26,6 @@ pub(crate) fn probe_unmarked(_path: &Path, _file: &mut File) -> Result<bool> {
 
 impl Backend for ZipBackend {
     fn open(&self, _path: &Path, _format: Format, _job: &JobContext) -> Result<Box<dyn Archive>> {
-        Err(Error::unsupported("ZIP archives are not supported yet"))
+        Err(Error::UnsupportedFormat { format: "zip" })
     }
 }

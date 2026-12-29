@@ -12,12 +12,19 @@ publish.workspace = true
 flate2.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
+zeroize.workspace = true
 
 # Phase 2 (ZIP): add ZIP dependencies directly below this line.
 
 # Phase 3 (7z): add 7z dependencies directly below this line.
 
 # Phase 4 (RAR): add RAR dependencies directly below this line.
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
+
+[target.'cfg(unix)'.dependencies]
+libc.workspace = true
 
 [target.'cfg(target_os = "macos")'.dependencies]
 xattr = "1"

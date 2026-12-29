@@ -9,10 +9,10 @@ use crate::util::lock;
 /// in order.
 ///
 /// Use it for backends whose entries (ZIP) or blocks (7z) decode independently:
-/// claim tickets in archive order first, then let each item carry its tickets
-/// and have `work` open them in order. That order is what keeps a worker that
-/// waits for an earlier entry from deadlocking, which work-stealing pools such
-/// as rayon do not give.
+/// claim tickets in archive order, give each item a consecutive run of them,
+/// keep the items in that order, and have `work` open each item's tickets in
+/// order. That is what keeps a worker that waits for an earlier entry from
+/// deadlocking, which work-stealing pools such as rayon do not give.
 ///
 /// After the first error no more items are handed out, and that error is
 /// returned once the running ones finish.

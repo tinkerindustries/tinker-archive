@@ -1,20 +1,18 @@
-//! What a job carries with it: threads, memory, cancellation, passwords, progress.
+//! What a job carries with it: threads, memory, cancellation, passwords,
+//! warnings and progress.
 
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use crate::error::{Error, Limit, Result};
+use crate::password::{PasswordProvider, Passwords, Trial};
 use crate::util::lock;
 
-/// Default [`MemoryBudget`], in bytes.
-pub const DEFAULT_MEMORY_BUDGET: u64 = 1 << 30;
-
-/// Settings and shared state for one listing, test or extraction.
+/// Settings and shared state for listing, testing or extracting one archive.
 ///
 /// Cloning is cheap and the clones share cancellation, progress, the memory
-/// budget and the password cache.
+/// budget, the passwords and the warnings.
 #[derive(Clone, Debug)]
 pub struct JobContext {
     threads: usize,
@@ -22,6 +20,7 @@ pub struct JobContext {
     cancel: CancelToken,
     passwords: Passwords,
     progress: Arc<Progress>,
+    warnings: Arc<Mutex<Vec<Warning>>>,
 }
 
 impl Default for JobContext {
@@ -30,16 +29,32 @@ impl Default for JobContext {
     }
 }
 
+/// Something worth telling the user that does not make the job fail.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum Warning {
+    /// There was other data after the end of the archive; it was ignored.
+    TrailingData,
+    /// The declared sizes do not fit in the free space. The job carries on.
+    LowSpace {
+        /// Bytes the archive says it needs.
+        needed: u64,
+        /// Bytes free.
+        free: u64,
+    },
+}
+
 impl JobContext {
     /// A job that uses every core, the default memory budget and no password.
     pub fn new() -> Self {
         let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
         Self {
             threads,
-            memory: MemoryBudget::new(DEFAULT_MEMORY_BUDGET),
+            memory: MemoryBudget::new(default_memory_budget()),
             cancel: CancelToken::new(),
             passwords: Passwords::default(),
             progress: Arc::new(Progress::default()),
+            warnings: Arc::default(),
         }
     }
 
@@ -94,22 +109,38 @@ impl JobContext {
         &self.progress
     }
 
-    /// Asks for the password of `archive`, or of one `entry` in it.
+    /// Records a warning.
+    pub fn warn(&self, warning: Warning) {
+        let mut warnings = lock(&self.warnings);
+        if !warnings.contains(&warning) {
+            warnings.push(warning);
+        }
+    }
+
+    /// Takes the warnings recorded so far.
+    pub fn take_warnings(&self) -> Vec<Warning> {
+        std::mem::take(&mut lock(&self.warnings))
+    }
+
+    /// Finds the password for `archive`, or for one `entry` in it.
     ///
-    /// Call with `rejected: None` first. If the password does not work, call
-    /// again with it as `rejected` to get another. Returns
-    /// [`Error::PasswordRequired`] if there is none to give, and
-    /// [`Error::WrongPassword`] once the caller has rejected the last one.
+    /// `try_password` says whether a password opens the data. Passwords that
+    /// have already worked are tried first, without asking anyone; then the
+    /// provider is asked until one works or it gives up. Returns what
+    /// `try_password` made of the password that worked.
     ///
-    /// Safe to call from several workers at once: the provider is asked by one
-    /// at a time, and the others get the answer it gave.
-    pub fn password(
+    /// Fails with [`Error::PasswordRequired`] if there was nothing to try,
+    /// [`Error::WrongPassword`] if nothing that was tried worked, and
+    /// [`Error::Cancelled`] if the provider asked to cancel. Safe to call from
+    /// several workers at once; only one question is asked at a time.
+    pub fn unlock<T>(
         &self,
-        archive: &Path,
+        archive: &std::path::Path,
         entry: Option<&str>,
-        rejected: Option<&Password>,
-    ) -> Result<Password> {
-        self.passwords.get(archive, entry, rejected)
+        try_password: impl FnMut(&crate::Password) -> Result<Trial<T>>,
+    ) -> Result<T> {
+        self.passwords
+            .unlock(&self.cancel, archive, entry, try_password)
     }
 }
 
@@ -145,13 +176,12 @@ impl CancelToken {
 
 /// Counters a front end polls, for instance ten times a second.
 ///
-/// A total of 0 means it is not known. `input_done / input_total` is always
-/// meaningful when `input_total` is set, so prefer it for a progress bar.
+/// A total of 0 means it is not known.
 #[derive(Debug, Default)]
 pub struct Progress {
     /// Size of the archive in bytes.
     pub input_total: AtomicU64,
-    /// Bytes of the archive consumed.
+    /// Bytes of the archive read.
     pub input_done: AtomicU64,
     /// Total output bytes, if the format records it.
     pub output_total: AtomicU64,
@@ -164,6 +194,21 @@ pub struct Progress {
 }
 
 impl Progress {
+    /// Zeroes the counters for a new listing or extraction of `input_total`
+    /// bytes. A backend calls it first thing.
+    pub fn start(&self, input_total: u64) {
+        for counter in [
+            &self.input_done,
+            &self.output_total,
+            &self.output_done,
+            &self.entries_total,
+            &self.entries_done,
+        ] {
+            counter.store(0, Ordering::Relaxed);
+        }
+        self.input_total.store(input_total, Ordering::Relaxed);
+    }
+
     /// Reads all the counters. They are not read as one atomic step.
     pub fn snapshot(&self) -> ProgressSnapshot {
         let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
@@ -188,117 +233,6 @@ pub struct ProgressSnapshot {
     pub output_done: u64,
     pub entries_total: u64,
     pub entries_done: u64,
-}
-
-/// A password. Its `Debug` output does not show it, and it has no `Display`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Password(String);
-
-impl Password {
-    /// Wraps a password.
-    pub fn new(password: impl Into<String>) -> Self {
-        Self(password.into())
-    }
-
-    /// The password itself. Never log it or put it in an error message.
-    pub fn expose(&self) -> &str {
-        &self.0
-    }
-}
-
-impl std::fmt::Debug for Password {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Password(***)")
-    }
-}
-
-/// What a [`PasswordProvider`] is asked for.
-#[derive(Debug)]
-pub struct PasswordRequest<'a> {
-    /// The archive being read.
-    pub archive: &'a Path,
-    /// The encrypted entry, or `None` for the archive's headers.
-    pub entry: Option<&'a str>,
-    /// 0 the first time; higher means the previous answer was wrong.
-    pub attempt: u32,
-}
-
-/// Supplies passwords: a prompt in a front end, or a fixed value.
-pub trait PasswordProvider: Send + Sync {
-    /// Returns a password, or `None` to give up.
-    fn password(&self, request: &PasswordRequest<'_>) -> Option<Password>;
-}
-
-/// A provider that offers one password, once.
-impl PasswordProvider for Password {
-    fn password(&self, request: &PasswordRequest<'_>) -> Option<Password> {
-        (request.attempt == 0).then(|| self.clone())
-    }
-}
-
-#[derive(Clone, Default)]
-struct Passwords {
-    provider: Option<Arc<dyn PasswordProvider>>,
-    state: Arc<Mutex<PasswordState>>,
-}
-
-#[derive(Default)]
-struct PasswordState {
-    current: Option<Password>,
-    attempts: u32,
-}
-
-impl std::fmt::Debug for Passwords {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Passwords")
-            .field("has_provider", &self.provider.is_some())
-            .finish()
-    }
-}
-
-impl Passwords {
-    fn new(provider: Arc<dyn PasswordProvider>) -> Self {
-        Self {
-            provider: Some(provider),
-            state: Arc::default(),
-        }
-    }
-
-    fn get(
-        &self,
-        archive: &Path,
-        entry: Option<&str>,
-        rejected: Option<&Password>,
-    ) -> Result<Password> {
-        // Held while asking, so that only one prompt is open at a time.
-        let mut state = lock(&self.state);
-        if let Some(current) = &state.current
-            && rejected != Some(current)
-        {
-            return Ok(current.clone());
-        }
-        let none_left = if rejected.is_some() {
-            Error::WrongPassword
-        } else {
-            Error::PasswordRequired
-        };
-        let Some(provider) = &self.provider else {
-            return Err(none_left);
-        };
-        let request = PasswordRequest {
-            archive,
-            entry,
-            attempt: state.attempts,
-        };
-        match provider.password(&request) {
-            Some(password) => {
-                state.attempts += 1;
-                state.current = Some(password.clone());
-                Ok(password)
-            }
-            None => Err(none_left),
-        }
-    }
 }
 
 /// How much memory a job may hold in large buffers.
@@ -355,7 +289,10 @@ impl MemoryBudget {
     /// while holding another reservation, or two workers can wait on each other.
     pub fn reserve(&self, bytes: u64, cancel: &CancelToken) -> Result<MemoryReservation> {
         if bytes > self.0.total {
-            return Err(Error::LimitExceeded(Limit::Memory));
+            return Err(Error::LimitExceeded(Limit::Memory {
+                needed: bytes,
+                max: self.0.total,
+            }));
         }
         loop {
             cancel.check()?;
@@ -399,10 +336,49 @@ impl Drop for MemoryReservation {
     }
 }
 
+/// A quarter of the machine's memory, but at least 512 MB and at most 4 GB.
+pub fn default_memory_budget() -> u64 {
+    let quarter = physical_memory().map_or(1_000_000_000, |total| total / 4);
+    quarter.clamp(512_000_000, 4_000_000_000)
+}
+
+#[cfg(windows)]
+fn physical_memory() -> Option<u64> {
+    use windows_sys::Win32::System::SystemInformation::{GlobalMemoryStatusEx, MEMORYSTATUSEX};
+
+    let mut status = MEMORYSTATUSEX {
+        dwLength: size_of::<MEMORYSTATUSEX>() as u32,
+        ..Default::default()
+    };
+    // SAFETY: the pointer is to a live structure whose length field is set, as
+    // the function requires. There is no safe way to ask in the standard library.
+    #[allow(unsafe_code)]
+    let ok = unsafe { GlobalMemoryStatusEx(&mut status) };
+    (ok != 0).then_some(status.ullTotalPhys)
+}
+
+#[cfg(unix)]
+fn physical_memory() -> Option<u64> {
+    // SAFETY: sysconf reads a system value and takes no pointers. There is no
+    // safe way to ask in the standard library.
+    #[allow(unsafe_code)]
+    let (pages, page_size) = unsafe {
+        (
+            libc::sysconf(libc::_SC_PHYS_PAGES),
+            libc::sysconf(libc::_SC_PAGESIZE),
+        )
+    };
+    let pages = u64::try_from(pages).ok()?;
+    pages.checked_mul(u64::try_from(page_size).ok()?)
+}
+
+#[cfg(not(any(windows, unix)))]
+fn physical_memory() -> Option<u64> {
+    None
+}
+
 #[cfg(test)]
 mod tests {
-    use std::sync::atomic::AtomicU32;
-
     use super::*;
 
     #[test]
@@ -412,42 +388,13 @@ mod tests {
         assert!(budget.try_reserve(60).is_none());
         drop(first);
         assert!(budget.try_reserve(60).is_some());
-        assert_eq!(
-            budget.reserve(101, &CancelToken::new()).unwrap_err().kind(),
-            crate::ErrorKind::LimitExceeded
-        );
+        let error = budget.reserve(101, &CancelToken::new()).unwrap_err();
+        assert_eq!(error.kind(), crate::ErrorKind::LimitExceeded);
     }
 
     #[test]
-    fn password_is_asked_once_and_again_only_when_rejected() {
-        struct Counting(AtomicU32);
-        impl PasswordProvider for Counting {
-            fn password(&self, request: &PasswordRequest<'_>) -> Option<Password> {
-                self.0.fetch_add(1, Ordering::Relaxed);
-                (request.attempt < 2).then(|| Password::new(format!("secret{}", request.attempt)))
-            }
-        }
-        let provider = Arc::new(Counting(AtomicU32::new(0)));
-        let job = JobContext::new().with_password_provider(provider.clone());
-        let archive = Path::new("a.zip");
-
-        let first = job.password(archive, None, None).unwrap();
-        assert_eq!(job.password(archive, None, None).unwrap(), first);
-        assert_eq!(provider.0.load(Ordering::Relaxed), 1);
-
-        let second = job.password(archive, None, Some(&first)).unwrap();
-        assert_ne!(first, second);
-        // A worker that was still trying the first one just gets the second.
-        assert_eq!(job.password(archive, None, Some(&first)).unwrap(), second);
-        let error = job.password(archive, None, Some(&second)).unwrap_err();
-        assert_eq!(error.kind(), crate::ErrorKind::WrongPassword);
-    }
-
-    #[test]
-    fn password_is_not_shown_by_debug() {
-        let job = JobContext::new().with_password_provider(Arc::new(Password::new("hunter2")));
-        job.password(Path::new("a.zip"), None, None).unwrap();
-        let shown = format!("{job:?} {:?}", Password::new("hunter2"));
-        assert!(!shown.contains("hunter2"), "{shown}");
+    fn default_budget_is_bounded() {
+        assert!(physical_memory().is_some_and(|total| total > 100_000_000));
+        assert!((512_000_000..=4_000_000_000).contains(&default_memory_budget()));
     }
 }

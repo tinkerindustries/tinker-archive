@@ -18,8 +18,8 @@ use std::path::{Path, PathBuf};
 
 use super::disk::{Disk, Made};
 use super::platform;
-use super::{Overwrite, Sink};
-use crate::error::{Error, Result, UnsafeReason};
+use super::{Output, Overwrite, Sink};
+use crate::error::{Error, IoOp, Result, UnsafeReason};
 use crate::safety::{self, Rules};
 
 /// Most links followed while resolving one target.
@@ -44,57 +44,57 @@ pub(super) enum LinkKind {
 
 /// Makes the links, hard links first, then checks the symbolic ones on disk.
 pub(super) fn make(sink: &Sink, mut links: Vec<Link>) {
+    // Links mean nothing in a stream of file contents.
+    if matches!(sink.output, Output::Stream(_)) {
+        return;
+    }
     links.sort_by_key(|link| link.seq);
     let (hard, symbolic): (Vec<_>, Vec<_>) = links
         .into_iter()
         .partition(|link| matches!(link.kind, LinkKind::Hard(_)));
 
-    for link in hard.iter().chain(&symbolic) {
+    for link in &hard {
         if superseded(sink, link) {
-            sink.count(|report| report.skipped += 1);
-            continue;
-        }
-        match &link.kind {
-            LinkKind::Hard(target) => hard_link(sink, link, target),
-            LinkKind::Symbolic(_) => {}
+            sink.skip(link.index, &link.name);
+        } else if let LinkKind::Hard(target) = &link.kind {
+            hard_link(sink, link, target);
         }
     }
 
-    let Some(disk) = &sink.disk else {
-        // Testing: the lexical checks made when the links were claimed are all
-        // there is to do.
-        let count = symbolic.len() as u64;
-        sink.count(|report| report.symlinks += count);
-        return;
-    };
     let mut made: Vec<(PathBuf, &Link, &OsStr)> = Vec::new();
     for link in &symbolic {
         let LinkKind::Symbolic(target) = &link.kind else {
             continue;
         };
         if superseded(sink, link) {
+            sink.skip(link.index, &link.name);
             continue;
         }
-        match symbolic_link(disk, &link.at, target) {
+        let Some(disk) = sink.disk() else {
+            // Testing: the lexical checks made when the link was claimed are
+            // all there is to do.
+            sink.count(|report| report.symlinks += 1);
+            sink.made(link.index, &link.name, &link.at, false);
+            continue;
+        };
+        match symbolic_link(sink, disk, link, target) {
             Ok(Made::Done(at)) => {
-                let renamed = at != link.at;
-                sink.count(|report| {
-                    report.symlinks += 1;
-                    report.renamed += u64::from(renamed);
-                });
+                sink.count(|report| report.symlinks += 1);
                 made.push((at, link, target));
             }
-            Ok(Made::Skipped) => sink.count(|report| report.skipped += 1),
+            Ok(Made::Skipped) => sink.skip(link.index, &link.name),
             Err(error) => sink.record_failure(link.index, &link.name, error),
         }
     }
-    verify(sink, disk, made);
+    if let Some(disk) = sink.disk() {
+        verify(sink, disk, made);
+    }
 }
 
 /// Whether a later file took this link's place, so that the link must not
 /// replace it.
 fn superseded(sink: &Sink, link: &Link) -> bool {
-    sink.overwrite == Overwrite::Replace
+    matches!(sink.options.overwrite, Overwrite::Replace)
         && sink
             .written(&link.at)
             .is_some_and(|(seq, _)| seq > link.seq)
@@ -106,63 +106,80 @@ fn hard_link(sink: &Sink, link: &Link, target: &Path) {
             io::ErrorKind::NotFound,
             "the hard link target was not extracted",
         );
-        Error::io(format!("linking {}", link.name), why)
+        Error::io(IoOp::Create, &link.at, why)
     };
+    let skip = matches!(sink.options.overwrite, Overwrite::Skip);
     let result = (|| {
         // Under Skip, keeping what is there needs no target.
-        if let Some(disk) = &sink.disk
-            && sink.overwrite == Overwrite::Skip
-            && fs::symlink_metadata(disk.path(&link.at)).is_ok()
+        if let Some(disk) = sink.disk()
+            && skip
+            && fs::symlink_metadata(disk.root()?.join(&link.at)).is_ok()
         {
             return Ok(Made::Skipped);
         }
         // Only to a file this job produced, so that an archive cannot give a
         // new name to a file that was already in the destination.
         let (_, target) = sink.written(target).ok_or_else(missing)?;
-        let Some(disk) = &sink.disk else {
+        let Some(disk) = sink.disk() else {
             return Ok(Made::Done(link.at.clone()));
         };
         if !disk.is_plain_file(&target) {
             return Err(missing());
         }
-        let target = disk.path(&target);
-        disk.place_link(&link.at, |at| fs::hard_link(&target, at))
+        let target = disk.root()?.join(target);
+        let decide = sink.decider(&link.name, None, None);
+        disk.place_link(&link.at, skip, &decide, |at| fs::hard_link(&target, at))
     })();
     match result {
         Ok(Made::Done(at)) => {
-            let renamed = (at != link.at).then_some(at);
+            let renamed = (at != link.at).then(|| at.clone());
             sink.count(|report| report.hardlinks += 1);
+            sink.made(link.index, &link.name, &at, renamed.is_some());
             // A later hard link may name this one.
             sink.record_written(&link.at, link.seq, renamed);
         }
-        Ok(Made::Skipped) => sink.count(|report| report.skipped += 1),
+        Ok(Made::Skipped) => sink.skip(link.index, &link.name),
         Err(error) => sink.record_failure(link.index, &link.name, error),
     }
 }
 
-fn symbolic_link(disk: &Disk, at: &Path, target: &OsStr) -> Result<Made<PathBuf>> {
+fn symbolic_link(sink: &Sink, disk: &Disk, link: &Link, target: &OsStr) -> Result<Made<PathBuf>> {
     // Windows has two kinds of link and has to be told which.
-    let directory = cfg!(windows) && resolve(disk.root(), at, target).unwrap_or(false);
-    disk.place_link(at, |path| platform::symlink(target, path, directory))
+    let directory = cfg!(windows) && resolve(&disk.root()?, &link.at, target).unwrap_or(false);
+    let skip = matches!(sink.options.overwrite, Overwrite::Skip);
+    let decide = sink.decider(&link.name, None, None);
+    disk.place_link(&link.at, skip, &decide, |path| {
+        platform::symlink(target, path, directory)
+    })
 }
 
 /// Removes every link that turns out not to stay inside, until those that
 /// remain all do. Only now, with all of them in place, can that be known.
 fn verify(sink: &Sink, disk: &Disk, mut made: Vec<(PathBuf, &Link, &OsStr)>) {
+    if made.is_empty() {
+        return;
+    }
+    // Links have been made, so the destination exists.
+    let Ok(root) = disk.root() else {
+        return;
+    };
     loop {
         let mut removed = false;
         made.retain(|(at, link, target)| {
-            let Err(reason) = resolve(disk.root(), at, target) else {
+            let Err(reason) = resolve(&root, at, target) else {
                 return true;
             };
             removed = true;
-            let path = disk.path(at);
-            if let Err(e) = platform::remove_link(&path) {
-                let context = format!("removing the unsafe link {}", at.display());
-                sink.record_failure(link.index, &link.name, Error::io(context, e));
+            if let Err(e) = platform::remove_link(&root.join(at)) {
+                let error = Error::io(IoOp::Remove, disk.shown(at), e);
+                sink.record_failure(link.index, &link.name, error);
             }
             sink.count(|report| report.symlinks -= 1);
-            sink.record_failure(link.index, &link.name, Error::Unsafe(reason));
+            let error = Error::UnsafeLink {
+                reason,
+                target: target.to_string_lossy().into_owned(),
+            };
+            sink.record_failure(link.index, &link.name, error);
             false
         });
         if !removed {
@@ -170,16 +187,22 @@ fn verify(sink: &Sink, disk: &Disk, mut made: Vec<(PathBuf, &Link, &OsStr)>) {
         }
     }
     if cfg!(windows) {
-        correct_kinds(sink, disk, &made);
+        correct_kinds(sink, disk, &root, &made);
+    }
+    for (at, link, _) in &made {
+        sink.made(link.index, &link.name, at, *at != link.at);
+        if *at != link.at {
+            sink.count(|report| report.renamed += 1);
+        }
     }
 }
 
 /// A link to a link that did not exist yet was made as a file link. Now that
 /// they all exist, remake those that lead to a directory.
-fn correct_kinds(sink: &Sink, disk: &Disk, made: &[(PathBuf, &Link, &OsStr)]) {
+fn correct_kinds(sink: &Sink, disk: &Disk, root: &Path, made: &[(PathBuf, &Link, &OsStr)]) {
     for (at, link, target) in made {
-        let path = disk.path(at);
-        let Ok(true) = resolve(disk.root(), at, target) else {
+        let path = root.join(at);
+        let Ok(true) = resolve(root, at, target) else {
             continue;
         };
         // Following it fails, or finds no directory, if the kind is wrong.
@@ -189,8 +212,8 @@ fn correct_kinds(sink: &Sink, disk: &Disk, made: &[(PathBuf, &Link, &OsStr)]) {
         let remade =
             platform::remove_link(&path).and_then(|()| platform::symlink(target, &path, true));
         if let Err(e) = remade {
-            let context = format!("linking {}", at.display());
-            sink.record_failure(link.index, &link.name, Error::io(context, e));
+            let error = Error::io(IoOp::Create, disk.shown(at), e);
+            sink.record_failure(link.index, &link.name, error);
         }
     }
 }

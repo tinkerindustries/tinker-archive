@@ -3,6 +3,8 @@
 use std::borrow::Cow;
 use std::time::SystemTime;
 
+use crate::error::UnsafeReason;
+
 /// A path as stored in an archive. Nothing here has been checked for safety:
 /// the sink does that.
 ///
@@ -34,7 +36,7 @@ impl EntryPath {
     }
 
     /// For formats that say how names are encoded (ZIP, 7z, RAR). `text` is
-    /// what gets written to disk; `raw` is kept for display and debugging.
+    /// what gets written to disk; `raw` is kept for display.
     pub fn decoded(raw: impl Into<Vec<u8>>, text: impl Into<String>) -> Self {
         Self {
             raw: raw.into(),
@@ -48,9 +50,15 @@ impl EntryPath {
         &self.raw
     }
 
-    /// The decoded path, for display. Lossy if the stored bytes are not text.
+    /// The decoded path. Not exact when [`is_exact`](Self::is_exact) is false.
     pub fn as_str(&self) -> &str {
         &self.text
+    }
+
+    /// False if the stored bytes could not be decoded, so that
+    /// [`as_str`](Self::as_str) has replacement characters.
+    pub fn is_exact(&self) -> bool {
+        !self.bytes_are_name
     }
 
     /// The bytes the sink splits into components and writes.
@@ -87,17 +95,17 @@ pub enum EntryKind {
     Symlink(EntryPath),
     /// A hard link. The target is the path of an earlier entry in the archive.
     Hardlink(EntryPath),
-    /// Something the sink cannot create. The sink records it as unsupported,
-    /// naming this description.
+    /// Something the sink cannot create, named in the plural, such as
+    /// `named pipes`.
     Other(&'static str),
 }
 
 impl EntryKind {
-    /// A stable lower-case identifier, for machine-readable output.
+    /// The identifier used in machine-readable output.
     pub fn as_str(&self) -> &'static str {
         match self {
             Self::File => "file",
-            Self::Directory => "directory",
+            Self::Directory => "dir",
             Self::Symlink(_) => "symlink",
             Self::Hardlink(_) => "hardlink",
             Self::Other(_) => "other",
@@ -105,10 +113,22 @@ impl EntryKind {
     }
 }
 
+/// A date and time with no time zone, as ZIP stores them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs)]
+pub struct CivilTime {
+    pub year: u16,
+    pub month: u8,
+    pub day: u8,
+    pub hour: u8,
+    pub minute: u8,
+    pub second: u8,
+}
+
 /// One member of an archive.
 #[derive(Clone, Debug)]
 pub struct Entry {
-    /// Position in the archive, counting from 0. [`crate::Selection`] uses it.
+    /// Position in the archive, counting from 0.
     pub index: u64,
     /// Where the entry says it goes.
     pub path: EntryPath,
@@ -118,12 +138,20 @@ pub struct Entry {
     pub size: Option<u64>,
     /// Size of the data in the archive, if the format records it per entry.
     pub compressed_size: Option<u64>,
-    /// Modification time.
+    /// Modification time, and what the sink gives the file.
     pub modified: Option<SystemTime>,
+    /// Set when the archive stores no time zone: the time exactly as stored, for
+    /// display. `modified` is then that time read as local time.
+    pub civil_modified: Option<CivilTime>,
     /// Unix permission bits, if the archive records them.
     pub unix_mode: Option<u32>,
     /// Whether the data needs a password.
     pub encrypted: bool,
+    /// How the data is stored, in lower case (`deflate`, `aes256+lzma2`), if
+    /// the format records it per entry.
+    pub method: Option<Cow<'static, str>>,
+    /// CRC-32 of the data, if recorded.
+    pub crc32: Option<u32>,
 }
 
 impl Entry {
@@ -136,8 +164,18 @@ impl Entry {
             size: None,
             compressed_size: None,
             modified: None,
+            civil_modified: None,
             unix_mode: None,
             encrypted: false,
+            method: None,
+            crc32: None,
         }
+    }
+
+    /// Why extraction on this platform would refuse the entry's name or link
+    /// target, or `None`. The sink uses the same check; it can also refuse for
+    /// what it finds on disk.
+    pub fn unsafe_reason(&self) -> Option<UnsafeReason> {
+        crate::sink::refusal(self)
     }
 }

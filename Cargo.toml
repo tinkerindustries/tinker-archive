@@ -15,9 +15,12 @@ publish = false
 tinker-archive-core = { path = "crates/core" }
 tinker-archive-testkit = { path = "crates/testkit" }
 flate2 = { version = "1.2", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+libc = "0.2"
 tempfile = "3"
 thiserror = "2"
 unicode-normalization = "0.1"
+windows-sys = "0.101"
+zeroize = "1"
 
 [workspace.lints.rust]
 unsafe_code = "warn"

@@ -23,6 +23,6 @@ pub(crate) fn probe_unmarked(_path: &Path, _file: &mut File) -> Result<bool> {
 
 impl Backend for RarBackend {
     fn open(&self, _path: &Path, _format: Format, _job: &JobContext) -> Result<Box<dyn Archive>> {
-        Err(Error::unsupported("RAR archives are not supported yet"))
+        Err(Error::UnsupportedFormat { format: "rar" })
     }
 }

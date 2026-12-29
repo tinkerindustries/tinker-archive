@@ -5,20 +5,24 @@
 //! already in the way, and things that already exist.
 
 use std::collections::HashSet;
-use std::fs::{self, File, FileTimes};
+use std::ffi::OsStr;
+use std::fs::{self, File, FileTimes, Metadata};
 use std::io::{self, BufWriter, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, RwLock};
-use std::time::SystemTime;
+use std::time::{Duration, Instant, SystemTime};
 
-use super::Overwrite;
 use super::platform::{self, DownloadMark};
-use crate::error::{Error, Result, UnsafeReason};
+use crate::error::{Error, Existing, IoOp, Result, UnsafeReason};
+use crate::job::CancelToken;
 use crate::util::lock;
 
-/// Highest number tried by [`Overwrite::Rename`].
+/// Highest number tried when renaming.
 const MAX_RENAMES: u32 = 10_000;
+/// How long a move into the archive's folder is retried. Virus scanners and
+/// indexers hold new files open for a moment.
+const MOVE_PATIENCE: Duration = Duration::from_secs(2);
 
 /// What happened to a request to create something.
 pub(super) enum Made<T> {
@@ -27,10 +31,38 @@ pub(super) enum Made<T> {
     Skipped,
 }
 
+/// What to do about something in the way, decided by the sink.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Decision {
+    Fail,
+    Skip,
+    Replace,
+    Rename,
+}
+
+/// Asks what to do about the file or link at a path. The flag says it must not
+/// be replaced, so there is nothing to ask a person.
+pub(super) type Decide<'a> = dyn Fn(&Path, &Metadata, bool) -> Result<Decision> + 'a;
+
+/// How moving into the archive's folder ended.
+pub(super) enum Nest {
+    Done,
+    /// The move failed and what had been written is gone.
+    Restart,
+    Failed(Error),
+}
+
+struct Root {
+    /// The destination as the caller knows it.
+    given: PathBuf,
+    /// Its canonical form, once it exists.
+    real: Option<PathBuf>,
+}
+
 pub(super) struct Disk {
-    root: PathBuf,
-    overwrite: Overwrite,
+    root: RwLock<Root>,
     mark: Option<DownloadMark>,
+    protected: Vec<PathBuf>,
     /// Directories known to be real directories. They stay so: nothing here
     /// ever removes or replaces a directory.
     verified: RwLock<HashSet<PathBuf>>,
@@ -38,41 +70,86 @@ pub(super) struct Disk {
     temporaries: AtomicU64,
 }
 
+fn read<T>(lock: &RwLock<T>) -> std::sync::RwLockReadGuard<'_, T> {
+    lock.read().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn write<T>(lock: &RwLock<T>) -> std::sync::RwLockWriteGuard<'_, T> {
+    lock.write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
 impl Disk {
-    /// Creates `destination` if it is not there. Links in the destination path
-    /// itself are followed: the caller chose it.
+    /// The destination is created on first use. Links in its own path are
+    /// followed: the caller chose it.
     pub(super) fn new(
         destination: &Path,
-        overwrite: Overwrite,
         mark_from: Option<&Path>,
+        protected: &[PathBuf],
     ) -> Result<Self> {
-        let context = || format!("opening the destination {}", destination.display());
-        fs::create_dir_all(destination).map_err(|e| Error::io(context(), e))?;
-        let root = fs::canonicalize(destination).map_err(|e| Error::io(context(), e))?;
+        if fs::metadata(destination).is_ok_and(|m| !m.is_dir()) {
+            let why = io::Error::new(io::ErrorKind::NotADirectory, "not a folder");
+            return Err(Error::io(IoOp::Create, destination, why));
+        }
         let mark = match mark_from {
-            Some(archive) => DownloadMark::read(archive)
-                .map_err(|e| Error::io("reading the download mark of the archive", e))?,
+            Some(archive) => {
+                DownloadMark::read(archive).map_err(|e| Error::io(IoOp::Read, archive, e))?
+            }
             None => None,
         };
         Ok(Self {
-            root,
-            overwrite,
+            root: RwLock::new(Root {
+                given: destination.to_owned(),
+                real: None,
+            }),
             mark,
+            protected: protected
+                .iter()
+                .filter_map(|path| fs::canonicalize(path).ok())
+                .collect(),
             verified: RwLock::default(),
             created_directories: Mutex::default(),
             temporaries: AtomicU64::new(0),
         })
     }
 
-    pub(super) fn root(&self) -> &Path {
-        &self.root
+    /// The canonical destination, created if it is not there.
+    pub(super) fn root(&self) -> Result<PathBuf> {
+        if let Some(real) = &read(&self.root).real {
+            return Ok(real.clone());
+        }
+        let mut root = write(&self.root);
+        if let Some(real) = &root.real {
+            return Ok(real.clone());
+        }
+        let given = if root.given.as_os_str().is_empty() {
+            Path::new(".")
+        } else {
+            &root.given
+        };
+        let io_error = |e| Error::io(IoOp::Create, given, e);
+        let existed = given.is_dir();
+        fs::create_dir_all(given).map_err(io_error)?;
+        let real = fs::canonicalize(given).map_err(io_error)?;
+        if !existed {
+            lock(&self.created_directories).push(PathBuf::new());
+        }
+        root.real = Some(real.clone());
+        Ok(real)
     }
 
-    pub(super) fn path(&self, relative: &Path) -> PathBuf {
-        if relative.as_os_str().is_empty() {
-            self.root.clone()
+    /// The destination as the caller named it.
+    pub(super) fn destination(&self) -> PathBuf {
+        read(&self.root).given.clone()
+    }
+
+    /// `relative` as the caller would name it.
+    pub(super) fn shown(&self, relative: &Path) -> PathBuf {
+        let root = read(&self.root);
+        if root.given.as_os_str().is_empty() || root.given == Path::new(".") {
+            relative.to_owned()
         } else {
-            self.root.join(relative)
+            root.given.join(relative)
         }
     }
 
@@ -84,9 +161,11 @@ impl Disk {
         std::mem::take(&mut lock(&self.created_directories))
     }
 
-    /// Makes `relative` and its parents real directories.
-    pub(super) fn ensure_directory(&self, relative: &Path) -> Result<Made<()>> {
-        if relative.as_os_str().is_empty() || self.is_verified(relative) {
+    /// Makes `relative` and its parents real directories. With `skip`, a file in
+    /// the way is left and the answer is `Skipped`.
+    pub(super) fn ensure_directory(&self, relative: &Path, skip: bool) -> Result<Made<()>> {
+        let root = self.root()?;
+        if relative.as_os_str().is_empty() || read(&self.verified).contains(relative) {
             return Ok(Made::Done(()));
         }
         let mut prefix = PathBuf::new();
@@ -95,8 +174,8 @@ impl Disk {
                 return Err(Error::Unsafe(UnsafeReason::ParentComponent));
             };
             prefix.push(name);
-            if !self.is_verified(&prefix)
-                && let Made::Skipped = self.one_directory(&prefix)?
+            if !read(&self.verified).contains(&prefix)
+                && let Made::Skipped = self.one_directory(&root, &prefix, skip)?
             {
                 return Ok(Made::Skipped);
             }
@@ -104,63 +183,54 @@ impl Disk {
         Ok(Made::Done(()))
     }
 
-    fn is_verified(&self, relative: &Path) -> bool {
-        self.verified
-            .read()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .contains(relative)
-    }
-
-    fn set_verified(&self, relative: &Path) {
-        self.verified
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(relative.to_owned());
-    }
-
     /// The parent of `relative` is already verified.
-    fn one_directory(&self, relative: &Path) -> Result<Made<()>> {
-        let path = self.path(relative);
-        let io_error = |e| Error::io(format!("creating the directory {}", relative.display()), e);
-        let mut replaced = false;
-        loop {
-            let error = match fs::create_dir(&path) {
-                Ok(()) => {
-                    lock(&self.created_directories).push(relative.to_owned());
-                    break;
+    fn one_directory(&self, root: &Path, relative: &Path, skip: bool) -> Result<Made<()>> {
+        let path = root.join(relative);
+        match fs::create_dir(&path) {
+            Ok(()) => lock(&self.created_directories).push(relative.to_owned()),
+            Err(error) => {
+                let Ok(metadata) = fs::symlink_metadata(&path) else {
+                    return Err(Error::io(IoOp::Create, self.shown(relative), error));
+                };
+                if platform::is_link(&metadata) {
+                    return Err(Error::Unsafe(UnsafeReason::ThroughLink));
                 }
-                Err(error) => error,
-            };
-            let Ok(metadata) = fs::symlink_metadata(&path) else {
-                return Err(io_error(error));
-            };
-            if platform::is_link(&metadata) {
-                return Err(Error::Unsafe(UnsafeReason::ThroughLink));
-            }
-            if metadata.is_dir() {
-                break;
-            }
-            match self.overwrite {
-                Overwrite::Replace if !replaced => {
-                    platform::remove_existing(&path).map_err(io_error)?;
-                    replaced = true;
+                if !metadata.is_dir() {
+                    return if skip {
+                        Ok(Made::Skipped)
+                    } else {
+                        Err(Error::Exists(Existing::FileInTheWay))
+                    };
                 }
-                Overwrite::Skip => return Ok(Made::Skipped),
-                _ => return Err(Error::AlreadyExists),
             }
         }
-        self.set_verified(relative);
+        write(&self.verified).insert(relative.to_owned());
         Ok(Made::Done(()))
     }
 
-    /// Creates the file for an entry, applying the overwrite policy.
-    pub(super) fn create_file(&self, relative: &Path, mode: Option<u32>) -> Result<Made<FileOut>> {
+    /// Whether replacing what is at `path` would replace a protected file.
+    fn is_protected(&self, path: &Path, metadata: &Metadata) -> bool {
+        !self.protected.is_empty()
+            && !platform::is_link(metadata)
+            && fs::canonicalize(path).is_ok_and(|real| self.protected.contains(&real))
+    }
+
+    /// Creates the file for an entry. `decide` is asked about whatever is in the
+    /// way.
+    pub(super) fn create_file(
+        &self,
+        relative: &Path,
+        mode: Option<u32>,
+        skip: bool,
+        decide: &Decide<'_>,
+    ) -> Result<Made<FileOut>> {
         let parent = relative.parent().unwrap_or(Path::new(""));
-        if let Made::Skipped = self.ensure_directory(parent)? {
+        if let Made::Skipped = self.ensure_directory(parent, skip)? {
             return Ok(Made::Skipped);
         }
-        let io_error = |e| Error::io(format!("creating {}", relative.display()), e);
-        let path = self.path(relative);
+        let root = self.root()?;
+        let io_error = |e| Error::io(IoOp::Create, self.shown(relative), e);
+        let path = root.join(relative);
         let error = match platform::create_new_file(&path, mode) {
             Ok(file) => return Ok(Made::Done(FileOut::new(file, path, relative, mode))),
             Err(error) => error,
@@ -168,25 +238,31 @@ impl Disk {
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             return Err(io_error(error));
         };
-        match self.overwrite {
-            Overwrite::Fail => Err(Error::AlreadyExists),
-            Overwrite::Skip => Ok(Made::Skipped),
-            Overwrite::Rename => {
-                let (renamed, file) = self.first_free(relative, |candidate| {
+        // A folder is never replaced, so there is nothing to ask about.
+        let is_folder = metadata.is_dir();
+        let protected = self.is_protected(&path, &metadata);
+        let in_the_way = Error::Exists(if is_folder {
+            Existing::Folder
+        } else {
+            Existing::File
+        });
+        match decide(&path, &metadata, protected || is_folder)? {
+            Decision::Fail => Err(in_the_way),
+            Decision::Skip => Ok(Made::Skipped),
+            Decision::Rename => {
+                let (renamed, file) = self.first_free(&root, relative, |candidate| {
                     platform::create_new_file(candidate, mode)
                 })?;
-                let mut out = FileOut::new(file, self.path(&renamed), relative, mode);
+                let mut out = FileOut::new(file, root.join(&renamed), relative, mode);
                 out.renamed = Some(renamed);
                 Ok(Made::Done(out))
             }
-            Overwrite::Replace => {
-                if metadata.is_dir() {
-                    return Err(Error::AlreadyExists);
-                }
+            Decision::Replace if is_folder || protected => Err(in_the_way),
+            Decision::Replace => {
                 // Written beside the old file and moved over it when complete,
                 // so that a failure leaves the old one, and nothing is ever
                 // written through a link or into a hard-linked file.
-                let temporary = self.temporary_path(parent);
+                let temporary = self.temporary_path(&root.join(parent));
                 let file = platform::create_new_file(&temporary, mode).map_err(io_error)?;
                 let mut out = FileOut::new(file, temporary, relative, mode);
                 out.replaces = Some(path);
@@ -195,85 +271,102 @@ impl Disk {
         }
     }
 
-    /// Creates a link with `make`, applying the overwrite policy. Returns where
-    /// it went, relative to the destination.
+    /// Creates a link with `make`. Returns where it went, relative to the
+    /// destination.
     pub(super) fn place_link(
         &self,
         relative: &Path,
+        skip: bool,
+        decide: &Decide<'_>,
         make: impl Fn(&Path) -> io::Result<()>,
     ) -> Result<Made<PathBuf>> {
         let parent = relative.parent().unwrap_or(Path::new(""));
-        if let Made::Skipped = self.ensure_directory(parent)? {
+        if let Made::Skipped = self.ensure_directory(parent, skip)? {
             return Ok(Made::Skipped);
         }
-        let io_error = |e| Error::io(format!("linking {}", relative.display()), e);
-        let path = self.path(relative);
+        let root = self.root()?;
+        let io_error = |e: io::Error| {
+            if platform::is_privilege_error(&e) {
+                Error::LinkNotPermitted
+            } else {
+                Error::io(IoOp::Create, self.shown(relative), e)
+            }
+        };
+        let path = root.join(relative);
         let error = match make(&path) {
             Ok(()) => return Ok(Made::Done(relative.to_owned())),
             Err(error) => error,
         };
+        // Without the right to make links, whether something is there is moot.
+        if platform::is_privilege_error(&error) {
+            return Err(Error::LinkNotPermitted);
+        }
         let Ok(metadata) = fs::symlink_metadata(&path) else {
             return Err(io_error(error));
         };
-        match self.overwrite {
-            Overwrite::Fail => Err(Error::AlreadyExists),
-            Overwrite::Skip => Ok(Made::Skipped),
-            Overwrite::Rename => Ok(Made::Done(self.first_free(relative, make)?.0)),
-            Overwrite::Replace => {
-                if metadata.is_dir() {
-                    return Err(Error::AlreadyExists);
-                }
-                if platform::is_link(&metadata) {
-                    platform::remove_link(&path).map_err(io_error)?;
-                    make(&path).map_err(io_error)?;
+        let is_folder = metadata.is_dir();
+        let protected = self.is_protected(&path, &metadata);
+        let in_the_way = Error::Exists(if is_folder {
+            Existing::Folder
+        } else {
+            Existing::File
+        });
+        match decide(&path, &metadata, protected || is_folder)? {
+            Decision::Fail => Err(in_the_way),
+            Decision::Skip => Ok(Made::Skipped),
+            Decision::Rename => Ok(Made::Done(self.first_free(&root, relative, make)?.0)),
+            Decision::Replace if is_folder || protected => Err(in_the_way),
+            Decision::Replace => {
+                // Made beside the old one first, so that it survives a failure.
+                let temporary = self.temporary_path(&root.join(parent));
+                make(&temporary).map_err(io_error)?;
+                let moved = if platform::is_link(&metadata) {
+                    platform::remove_link(&path).and_then(|()| fs::rename(&temporary, &path))
                 } else {
-                    let temporary = self.temporary_path(parent);
-                    make(&temporary).map_err(io_error)?;
-                    let moved = platform::replace(&temporary, &path);
-                    // Still there if the move failed, or if both names were
-                    // already the same file, which makes renaming do nothing.
-                    let _ = fs::remove_file(&temporary);
-                    moved.map_err(io_error)?;
-                }
+                    platform::replace(&temporary, &path)
+                };
+                // Still there if the move failed, or if both names were already
+                // the same file, which makes renaming do nothing.
+                let _ = platform::remove_existing(&temporary);
+                moved.map_err(io_error)?;
                 Ok(Made::Done(relative.to_owned()))
             }
         }
     }
 
-    /// Runs `create` on `name (2).ext`, `name (3).ext`, ... until one is free.
+    /// Runs `create` on `name (1).ext`, `name (2).ext`, ... until one is free.
     fn first_free<T>(
         &self,
+        root: &Path,
         relative: &Path,
         create: impl Fn(&Path) -> io::Result<T>,
     ) -> Result<(PathBuf, T)> {
-        for number in 2..=MAX_RENAMES {
+        for number in 1..=MAX_RENAMES {
             let candidate = numbered(relative, number);
-            let path = self.path(&candidate);
+            let path = root.join(&candidate);
             match create(&path) {
                 Ok(made) => return Ok((candidate, made)),
                 Err(error) => {
                     if fs::symlink_metadata(&path).is_err() {
-                        return Err(Error::io(
-                            format!("creating {}", candidate.display()),
-                            error,
-                        ));
+                        return Err(Error::io(IoOp::Create, self.shown(&candidate), error));
                     }
                 }
             }
         }
-        Err(Error::AlreadyExists)
+        Err(Error::Exists(Existing::File))
     }
 
-    fn temporary_path(&self, parent: &Path) -> PathBuf {
+    fn temporary_path(&self, directory: &Path) -> PathBuf {
         let number = self.temporaries.fetch_add(1, Ordering::Relaxed);
-        self.path(parent)
-            .join(format!(".tka-{}-{number}.tmp", std::process::id()))
+        directory.join(format!(".tka-{}-{number}.tmp", std::process::id()))
     }
 
     /// Whether `relative` is a regular file reached only through real
     /// directories.
     pub(super) fn is_plain_file(&self, relative: &Path) -> bool {
-        let mut path = self.root.clone();
+        let Ok(mut path) = self.root() else {
+            return false;
+        };
         let mut components = relative.components().peekable();
         while let Some(component) = components.next() {
             path.push(component);
@@ -289,9 +382,95 @@ impl Disk {
         }
         false
     }
+
+    /// Gives a directory its mark, time and mode. Only a directory this job
+    /// made gets the mark and mode: those of one that was there are the user's.
+    pub(super) fn finish_directory(
+        &self,
+        relative: &Path,
+        is_new: bool,
+        modified: Option<SystemTime>,
+        mode: Option<u32>,
+    ) -> Result<()> {
+        let mut path = self.root()?;
+        if !relative.as_os_str().is_empty() {
+            path.push(relative);
+        }
+        let io_error = |e| Error::io(IoOp::Write, self.shown(relative), e);
+        if is_new && let Some(mark) = &self.mark {
+            mark.apply(&path).map_err(io_error)?;
+        }
+        // Times are best effort, as for files.
+        if let Some(modified) = modified
+            && let Ok(directory) = platform::open_directory(&path)
+        {
+            let _ = directory.set_times(FileTimes::new().set_modified(modified));
+        }
+        if is_new && let Some(mode) = mode {
+            platform::set_directory_mode(&path, mode).map_err(io_error)?;
+        }
+        Ok(())
+    }
+
+    /// Moves the item `top` of the destination into `folder` in it, and makes
+    /// that folder the destination. `same` says both names are one to the file
+    /// system. Nothing is being written while this runs.
+    pub(super) fn nest(
+        &self,
+        top: &OsStr,
+        folder: &OsStr,
+        same: bool,
+        cancel: &CancelToken,
+    ) -> Nest {
+        let mut root = write(&self.root);
+        let given = root.given.join(folder);
+        let Some(base) = root.real.clone() else {
+            // Nothing has been written.
+            root.given = given;
+            return Nest::Done;
+        };
+        let from = base.join(top);
+        let into = base.join(folder);
+        if fs::symlink_metadata(&from).is_err() {
+            root.given = given;
+            root.real = None;
+            return Nest::Done;
+        }
+        let moved = if same {
+            let temporary = self.temporary_path(&base);
+            move_through(&from, &temporary, &into, top, cancel)
+        } else {
+            // Failing if the folder has appeared meanwhile.
+            fs::create_dir(&into).and_then(|()| {
+                rename_patiently(&from, &into.join(top), cancel).inspect_err(|_| {
+                    let _ = fs::remove_dir(&into);
+                })
+            })
+        };
+        match moved {
+            Ok(()) => {
+                root.given = given;
+                root.real = Some(into);
+                // Made here, so it is finished like any folder this job made.
+                lock(&self.created_directories).push(PathBuf::new());
+                Nest::Done
+            }
+            // Cancelled: what is finished stays, as for any cancellation.
+            Err(_) if cancel.is_cancelled() => Nest::Failed(Error::Cancelled),
+            Err(_) => match delete_tree(&from) {
+                Ok(()) => Nest::Restart,
+                Err((path, e)) => {
+                    let shown = path
+                        .strip_prefix(&base)
+                        .map_or_else(|_| path.clone(), |rest| root.given.join(rest));
+                    Nest::Failed(Error::io(IoOp::Remove, shown, e))
+                }
+            },
+        }
+    }
 }
 
-/// `dir/name.ext` becomes `dir/name (2).ext`.
+/// `dir/name.ext` becomes `dir/name (1).ext`.
 fn numbered(relative: &Path, number: u32) -> PathBuf {
     let mut name = relative.file_stem().unwrap_or_default().to_owned();
     name.push(format!(" ({number})"));
@@ -302,6 +481,76 @@ fn numbered(relative: &Path, number: u32) -> PathBuf {
     relative.with_file_name(name)
 }
 
+/// Makes `from` into `into/top` by way of `temporary`, for when `from` and
+/// `into` are one name. On failure the item is put back.
+fn move_through(
+    from: &Path,
+    temporary: &Path,
+    into: &Path,
+    top: &OsStr,
+    cancel: &CancelToken,
+) -> io::Result<()> {
+    rename_patiently(from, temporary, cancel)?;
+    let moved = fs::create_dir(into).and_then(|()| {
+        rename_patiently(temporary, &into.join(top), cancel).inspect_err(|_| {
+            let _ = fs::remove_dir(into);
+        })
+    });
+    if moved.is_err() {
+        // Back where it came from, so that it can be found.
+        rename_patiently(temporary, from, &CancelToken::new())?;
+    }
+    moved
+}
+
+fn rename_patiently(from: &Path, to: &Path, cancel: &CancelToken) -> io::Result<()> {
+    let deadline = Instant::now() + MOVE_PATIENCE;
+    let mut pause = Duration::from_millis(10);
+    loop {
+        let result = rename(from, to);
+        if result.is_ok() || cancel.is_cancelled() || Instant::now() >= deadline {
+            return result;
+        }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Makes every move of a directory fail, to test what happens then.
+    pub(crate) static FAIL_MOVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(test)]
+    if FAIL_MOVES.get() {
+        return Err(io::Error::from(io::ErrorKind::PermissionDenied));
+    }
+    fs::rename(from, to)
+}
+
+/// Removes a tree without following links, going on past failures and
+/// reporting the first.
+fn delete_tree(path: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let at = |e| (path.to_owned(), e);
+    let metadata = match fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(at(e)),
+    };
+    if !metadata.is_dir() || platform::is_link(&metadata) {
+        return platform::remove_existing(path).map_err(at);
+    }
+    let mut first_failure = Ok(());
+    for child in fs::read_dir(path).map_err(at)? {
+        let removed = delete_tree(&child.map_err(at)?.path());
+        first_failure = first_failure.and(removed);
+    }
+    first_failure?;
+    fs::remove_dir(path).map_err(at)
+}
+
 /// A file being written. Unless committed, it is removed when dropped.
 pub(super) struct FileOut {
     file: Option<BufWriter<File>>,
@@ -310,10 +559,18 @@ pub(super) struct FileOut {
     replaces: Option<PathBuf>,
     /// The entry's path, relative to the destination.
     relative: PathBuf,
-    /// The path used instead, under [`Overwrite::Rename`].
+    /// The path used instead, when renamed.
     renamed: Option<PathBuf>,
     mode: Option<u32>,
     committed: bool,
+}
+
+/// A committed file.
+pub(super) struct Committed {
+    /// The entry's path, relative to the destination.
+    pub(super) relative: PathBuf,
+    /// The path it got instead, if renamed.
+    pub(super) renamed: Option<PathBuf>,
 }
 
 impl FileOut {
@@ -336,13 +593,12 @@ impl FileOut {
         }
     }
 
-    /// Flushes, applies metadata, and puts the file in its final place. Returns
-    /// the entry's path and, if it was renamed, the path it got.
+    /// Flushes, applies metadata, and puts the file in its final place.
     pub(super) fn commit(
         mut self,
         mark: Option<&DownloadMark>,
         modified: Option<SystemTime>,
-    ) -> io::Result<(PathBuf, Option<PathBuf>)> {
+    ) -> io::Result<Committed> {
         let Some(writer) = self.file.take() else {
             return Err(io::Error::other("the file is already closed"));
         };
@@ -360,10 +616,10 @@ impl FileOut {
             platform::replace(&self.path, target)?;
         }
         self.committed = true;
-        Ok((
-            std::mem::take(&mut self.relative),
-            std::mem::take(&mut self.renamed),
-        ))
+        Ok(Committed {
+            relative: std::mem::take(&mut self.relative),
+            renamed: std::mem::take(&mut self.renamed),
+        })
     }
 
     fn apply_mark(&self, mark: &DownloadMark, file: &File) -> io::Result<()> {
@@ -398,12 +654,12 @@ mod tests {
     #[test]
     fn renaming_numbers_the_stem() {
         for (from, to) in [
-            ("a.txt", "a (2).txt"),
-            ("d/e/a.tar.gz", "d/e/a.tar (2).gz"),
-            ("noext", "noext (2)"),
-            (".hidden", ".hidden (2)"),
+            ("a.txt", "a (1).txt"),
+            ("d/e/a.tar.gz", "d/e/a.tar (1).gz"),
+            ("noext", "noext (1)"),
+            (".env", ".env (1)"),
         ] {
-            assert_eq!(numbered(Path::new(from), 2), Path::new(to));
+            assert_eq!(numbered(Path::new(from), 1), Path::new(to));
         }
     }
 }

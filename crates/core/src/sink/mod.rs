@@ -1,165 +1,50 @@
 //! The extraction sink: the only route from archive data to the disk, and the
 //! security boundary.
 //!
-//! A backend [`claim`](Sink::claim)s every entry in archive order, then
-//! [`open`](Sink::open)s the ticket and writes into the [`EntryWriter`]. The
-//! front end calls [`finish`](Sink::finish), which makes the links and applies
-//! directory metadata. `docs/architecture.md` has the rules in full.
+//! A backend [`claim`](Sink::claim)s every selected entry in archive order, then
+//! [`open`](Sink::open)s the ticket and writes into the [`EntryWriter`].
+//! [`finish`](Sink::finish) makes the links, applies directory metadata and
+//! returns what happened. `docs/architecture.md` has the rules in full.
 
 mod disk;
 mod links;
+mod options;
 mod order;
 mod pipeline;
+mod plan;
 mod platform;
 mod writer;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::hash::{BuildHasher, RandomState};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-use crate::archive::Archive;
+use crate::archive::Outcome;
 use crate::entry::{Entry, EntryKind};
-use crate::error::{Error, Limit, Result, UnsafeReason};
+use crate::error::{Error, IoOp, Limit, Result};
 use crate::job::{CancelToken, JobContext, MemoryBudget, Progress};
-use crate::safety::{self, Rules};
 use crate::util::lock;
 
-use disk::Disk;
+use disk::{Disk, Nest};
 use links::Link;
+use options::MAX_FAILURES;
 use order::{Names, Order, Turn};
+use plan::Action;
+
+#[cfg(test)]
+pub(crate) use disk::FAIL_MOVES;
+pub use options::{
+    Conflict, ConflictResolver, EntryEvent, EntryStatus, Failure, Limits, Observer, Overwrite,
+    Report, Resolution, SinkOptions, TopLevel,
+};
 pub use pipeline::Pipeline;
+pub(crate) use plan::{Plan, plan, refusal, same_name_key};
 pub use writer::EntryWriter;
-
-/// Most failures kept with their details; the rest are only counted.
-const MAX_FAILURES: usize = 10_000;
-
-/// What to do when something is already at an entry's path.
-///
-/// It applies the same way to things that were there before and to two entries
-/// of one archive, in archive order. A directory is never replaced or removed,
-/// and an entry for a directory that already exists merges with it.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Overwrite {
-    /// Report the entry as failed and keep what is there.
-    #[default]
-    Fail,
-    /// Keep what is there, without reporting an error.
-    Skip,
-    /// Replace it. A later entry of the archive wins over an earlier one.
-    Replace,
-    /// Keep it and write the entry as `name (2).ext`.
-    Rename,
-}
-
-/// Bounds on what an extraction may produce, measured on actual output.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Limits {
-    /// Most bytes of output in total.
-    pub max_total_bytes: Option<u64>,
-    /// Most entries.
-    pub max_entries: Option<u64>,
-    /// Most output bytes per byte of archive.
-    pub max_ratio: Option<u32>,
-    /// The ratio is not checked until the output is larger than this, so that
-    /// small and very repetitive archives are not refused.
-    pub ratio_grace_bytes: u64,
-}
-
-impl Default for Limits {
-    fn default() -> Self {
-        Self {
-            max_total_bytes: Some(1 << 40),
-            max_entries: Some(10_000_000),
-            // Above anything deflate can reach (about 1032), so it cannot
-            // refuse an honest ZIP or gzip file.
-            max_ratio: Some(2000),
-            ratio_grace_bytes: 1 << 30,
-        }
-    }
-}
-
-impl Limits {
-    /// No bounds at all.
-    pub fn unlimited() -> Self {
-        Self {
-            max_total_bytes: None,
-            max_entries: None,
-            max_ratio: None,
-            ratio_grace_bytes: 0,
-        }
-    }
-}
-
-/// How a [`Sink`] behaves.
-#[derive(Clone, Debug, Default)]
-pub struct SinkOptions {
-    /// What to do about existing files.
-    pub overwrite: Overwrite,
-    /// Bounds on the output.
-    pub limits: Limits,
-    /// Size of the archive in bytes, for the ratio limit. 0 if there is no
-    /// archive, which makes every byte count as expansion.
-    pub input_size: u64,
-    /// The file whose download mark is copied to everything extracted.
-    pub mark_from: Option<PathBuf>,
-}
-
-impl SinkOptions {
-    /// Options with `input_size` and `mark_from` taken from the archive.
-    pub fn for_archive(archive: &dyn Archive) -> Self {
-        Self {
-            input_size: archive.input_size(),
-            mark_from: Some(archive.path().to_owned()),
-            ..Self::default()
-        }
-    }
-}
-
-/// One entry that did not work.
-#[derive(Clone, Debug)]
-pub struct Failure {
-    /// [`Entry::index`] of the entry.
-    pub index: u64,
-    /// Its path as the archive names it.
-    pub path: String,
-    /// What went wrong.
-    pub error: Error,
-}
-
-/// What an extraction or test did.
-#[derive(Clone, Debug, Default)]
-pub struct Report {
-    /// Files written, or verified when testing.
-    pub files: u64,
-    /// Directory entries handled.
-    pub directories: u64,
-    /// Symbolic links made.
-    pub symlinks: u64,
-    /// Hard links made.
-    pub hardlinks: u64,
-    /// Entries left alone because of [`Overwrite::Skip`], or because a later
-    /// entry took their place.
-    pub skipped: u64,
-    /// Entries written under another name because of [`Overwrite::Rename`].
-    pub renamed: u64,
-    /// Bytes of file data produced.
-    pub bytes: u64,
-    /// Number of entries that failed.
-    pub failed: u64,
-    /// The first failures, with their details.
-    pub failures: Vec<Failure>,
-}
-
-impl Report {
-    /// Whether every entry worked. A job can still have failed as a whole.
-    pub fn is_clean(&self) -> bool {
-        self.failed == 0
-    }
-}
 
 /// An entry that has passed the path checks and has its place in the order.
 ///
@@ -174,16 +59,9 @@ struct Item {
     index: u64,
     name: String,
     action: Action,
+    size: Option<u64>,
     modified: Option<SystemTime>,
     mode: Option<u32>,
-}
-
-/// Paths here are relative to the destination and already checked.
-enum Action {
-    File(PathBuf),
-    Directory(PathBuf),
-    Symlink { at: PathBuf, target: OsString },
-    Hardlink { at: PathBuf, target: PathBuf },
 }
 
 #[derive(Default)]
@@ -208,13 +86,32 @@ struct Written {
     renamed: HashMap<PathBuf, PathBuf>,
 }
 
-/// Writes entries under a destination directory, or only checks them.
+/// The names at the top of what is extracted.
+#[derive(Default)]
+struct Tops {
+    first: Option<Top>,
+    several: bool,
+}
+
+struct Top {
+    key: Vec<u8>,
+    name: OsString,
+    is_directory: bool,
+}
+
+/// Where the data goes.
+enum Output {
+    Disk(Box<Disk>),
+    /// Nowhere: the entries are only checked.
+    Test,
+    /// All files, one after another, to one writer.
+    Stream(Mutex<Box<dyn Write + Send>>),
+}
+
+/// Takes the entries of one archive.
 pub struct Sink {
-    /// `None` when testing.
-    disk: Option<Disk>,
-    overwrite: Overwrite,
-    limits: Limits,
-    input_size: u64,
+    output: Output,
+    options: SinkOptions,
     threads: usize,
     memory: MemoryBudget,
     cancel: CancelToken,
@@ -224,30 +121,51 @@ pub struct Sink {
     stopped: AtomicBool,
     stop_reason: Mutex<Option<Error>>,
     entries: AtomicU64,
+    /// The sizes the claimed entries say they have.
+    declared: AtomicU64,
     bytes: AtomicU64,
     report: Mutex<Report>,
     deferred: Mutex<Deferred>,
     written: Mutex<Written>,
+    tops: Mutex<Tops>,
+    /// The folder to move into if a second top-level name turns up.
+    late_folder: Mutex<Option<OsString>>,
+    restart: AtomicBool,
+    /// Writers dropped unfinished. Failures of their own only if the job as a
+    /// whole does not explain them.
+    abandoned: Mutex<Vec<Failure>>,
+    /// Held while asking about a conflict.
+    asking: Mutex<()>,
 }
 
 impl Sink {
-    /// A sink that writes under `destination`, creating it if needed.
+    /// A sink that writes under `destination`, which is created when there is
+    /// something to put in it.
     pub fn extract(destination: &Path, options: SinkOptions, job: &JobContext) -> Result<Self> {
-        let disk = Disk::new(destination, options.overwrite, options.mark_from.as_deref())?;
-        Ok(Self::new(Some(disk), options, job))
+        let disk = Disk::new(
+            destination,
+            options.mark_from.as_deref(),
+            &options.protected,
+        )?;
+        Ok(Self::new(Output::Disk(Box::new(disk)), options, job))
     }
 
-    /// A sink that writes nothing. It applies the same path checks and limits.
+    /// A sink that writes nothing. The entries' data is decoded and counted
+    /// against the limits; unsafe names are counted, not failed.
     pub fn test(options: SinkOptions, job: &JobContext) -> Self {
-        Self::new(None, options, job)
+        Self::new(Output::Test, options, job)
     }
 
-    fn new(disk: Option<Disk>, options: SinkOptions, job: &JobContext) -> Self {
+    /// A sink that writes the contents of the files to `output`, in archive
+    /// order with nothing in between, and ignores folders and links.
+    pub fn stream(output: Box<dyn Write + Send>, options: SinkOptions, job: &JobContext) -> Self {
+        Self::new(Output::Stream(Mutex::new(output)), options, job)
+    }
+
+    fn new(output: Output, options: SinkOptions, job: &JobContext) -> Self {
         Self {
-            disk,
-            overwrite: options.overwrite,
-            limits: options.limits,
-            input_size: options.input_size,
+            output,
+            options,
             threads: job.threads(),
             memory: job.memory().clone(),
             cancel: job.cancel_token().clone(),
@@ -257,16 +175,42 @@ impl Sink {
             stopped: AtomicBool::new(false),
             stop_reason: Mutex::default(),
             entries: AtomicU64::new(0),
+            declared: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             report: Mutex::default(),
             deferred: Mutex::default(),
             written: Mutex::default(),
+            tops: Mutex::default(),
+            late_folder: Mutex::default(),
+            restart: AtomicBool::new(false),
+            abandoned: Mutex::default(),
+            asking: Mutex::default(),
         }
+    }
+
+    /// Start in the destination, and move into `folder` inside it if a second
+    /// top-level name appears. Only for a backend that claims, writes and
+    /// finishes one entry at a time.
+    pub(crate) fn place_late(&self, folder: OsString) {
+        *lock(&self.late_folder) = Some(folder);
+    }
+
+    /// The move into the folder failed, and what had been written was removed:
+    /// extract again, straight into the folder.
+    pub(crate) fn restart_requested(&self) -> bool {
+        self.restart.load(Ordering::Relaxed)
     }
 
     /// Whether nothing will be written.
     pub fn is_test(&self) -> bool {
-        self.disk.is_none()
+        matches!(self.output, Output::Test)
+    }
+
+    fn disk(&self) -> Option<&Disk> {
+        match &self.output {
+            Output::Disk(disk) => Some(disk),
+            _ => None,
+        }
     }
 
     /// The error that stops the whole job, if there is one: cancellation, a
@@ -293,34 +237,74 @@ impl Sink {
         self.stopped.load(Ordering::Acquire) || self.cancel.is_cancelled()
     }
 
+    /// Whether entries already handed to writer threads are to be left out.
+    /// They were decoded before anything went wrong, so a limit does not take
+    /// them back; cancelling and a full disk do.
+    fn drops_queued_work(&self) -> bool {
+        self.cancel.is_cancelled()
+            || self.stopped.load(Ordering::Acquire)
+                && matches!(
+                    *lock(&self.stop_reason),
+                    Some(Error::Cancelled | Error::NoSpace)
+                )
+    }
+
     /// Checks an entry and reserves its place. Call it in archive order, for
     /// every entry that is to be extracted.
     ///
     /// Returns `None` if there is nothing to do: the entry was refused (and is
-    /// recorded in the report) or names the destination itself. A backend
-    /// reading a stream then skips the entry's data. An error means the whole
-    /// job has to stop.
+    /// recorded), left out, or names the destination itself. A backend reading a
+    /// stream then skips the entry's data. An error means the whole job has to
+    /// stop.
     pub fn claim(&self, entry: &Entry) -> Result<Option<Ticket>> {
         self.check()?;
-        let entries = self.entries.fetch_add(1, Ordering::Relaxed) + 1;
-        if self.limits.max_entries.is_some_and(|max| entries > max) {
-            return Err(self.stop(Error::LimitExceeded(Limit::Entries)));
+        let count = self.entries.fetch_add(1, Ordering::Relaxed) + 1;
+        if let Some(max) = self.options.limits.max_entries
+            && count > max
+        {
+            return Err(self.stop(Error::LimitExceeded(Limit::Entries { max })));
         }
-        let (action, keys, is_directory) = match plan(entry) {
-            Ok(Some(planned)) => planned,
-            Ok(None) => {
+        let (action, keys, is_directory) = match plan(entry, self.options.strip_components) {
+            Plan::Go(planned) => {
+                if matches!(self.output, Output::Disk(_)) {
+                    self.note_top(&planned.components, planned.is_directory)?;
+                }
+                (planned.action, planned.keys, planned.is_directory)
+            }
+            Plan::Root => {
                 self.entry_done();
                 return Ok(None);
             }
-            Err(error) => {
-                self.record_failure(entry.index, entry.path.as_str(), error);
+            Plan::LeftOut => {
+                self.count(|report| report.left_out += 1);
                 self.entry_done();
                 return Ok(None);
+            }
+            Plan::Refused(error) => {
+                let unsafe_name = matches!(error, Error::Unsafe(_) | Error::UnsafeLink { .. });
+                // Writing nothing under that name, testing and streaming still
+                // decode the data.
+                if unsafe_name && !matches!(self.output, Output::Disk(_)) {
+                    self.count(|report| report.unsafe_entries += 1);
+                    if entry.kind == EntryKind::File {
+                        (Action::File(PathBuf::new()), Vec::new(), false)
+                    } else {
+                        self.entry_done();
+                        return Ok(None);
+                    }
+                } else {
+                    self.record_failure(entry.index, entry.path.as_str(), error);
+                    self.entry_done();
+                    return Ok(None);
+                }
             }
         };
+        self.check_declared(entry)?;
         // Both under one lock, so that the two orders agree.
         let mut names = lock(&self.names);
-        let must_wait = names.claim(&keys, is_directory);
+        // A stream has one destination, so everything is written in turn.
+        let must_wait =
+            names.claim(&keys, is_directory) || matches!(self.output, Output::Stream(_));
         let turn = self.order.issue();
         drop(names);
         Ok(Some(Ticket {
@@ -328,12 +312,90 @@ impl Sink {
                 index: entry.index,
                 name: entry.path.as_str().to_owned(),
                 action,
+                size: entry.size,
                 modified: entry.modified,
                 mode: entry.unix_mode,
             },
             turn,
             must_wait,
         }))
+    }
+
+    /// Stops before writing what the entry itself says is over a limit. The
+    /// limits are enforced on real output as well, in [`account`](Self::account).
+    fn check_declared(&self, entry: &Entry) -> Result<()> {
+        let size = match entry.size {
+            Some(size) if entry.kind == EntryKind::File => size,
+            _ => return Ok(()),
+        };
+        let total = self
+            .declared
+            .fetch_add(size, Ordering::Relaxed)
+            .saturating_add(size);
+        // The ratio needs the size of the input to compare with.
+        check_size(
+            &self.options.limits,
+            total,
+            u64::MAX,
+            self.options.input_size,
+        )
+        .map_err(|error| self.stop(error))
+    }
+
+    /// Keeps track of the top-level names, moving into the archive's own folder
+    /// when a second one appears.
+    fn note_top(&self, components: &[OsString], is_directory: bool) -> Result<()> {
+        let Some(name) = components.first() else {
+            return Ok(());
+        };
+        let key = same_name_key(name);
+        let is_directory = is_directory || components.len() > 1;
+        let mut tops = lock(&self.tops);
+        match &mut tops.first {
+            None => {
+                tops.first = Some(Top {
+                    key,
+                    name: name.clone(),
+                    is_directory,
+                });
+                return Ok(());
+            }
+            Some(first) if first.key == key => {
+                first.is_directory |= is_directory;
+                return Ok(());
+            }
+            Some(_) => {}
+        }
+        tops.several = true;
+        let Some(folder) = lock(&self.late_folder).take() else {
+            return Ok(());
+        };
+        let Some(first) = &tops.first else {
+            return Ok(());
+        };
+        let top = first.name.clone();
+        let same = first.key == same_name_key(&folder);
+        drop(tops);
+        self.move_into(&top, &folder, same)
+    }
+
+    fn move_into(&self, top: &std::ffi::OsStr, folder: &std::ffi::OsStr, same: bool) -> Result<()> {
+        // Every earlier entry must be written and closed.
+        let turn = self.order.issue();
+        if !turn.wait_for_earlier(|| self.is_stopped()) {
+            self.check()?;
+        }
+        let Some(disk) = self.disk() else {
+            return Ok(());
+        };
+        match disk.nest(top, folder, same, &self.cancel) {
+            Nest::Done => Ok(()),
+            Nest::Restart => {
+                self.restart.store(true, Ordering::Relaxed);
+                Err(self.stop(Error::Cancelled))
+            }
+            Nest::Failed(error) => Err(self.stop(error)),
+        }
     }
 
     /// Starts an entry on the calling thread. What is written to the returned
@@ -346,6 +408,16 @@ impl Sink {
     pub fn open(&self, ticket: Ticket) -> Result<EntryWriter<'_>> {
         self.wait_for_turn(&ticket)?;
         Ok(EntryWriter::start(self, ticket))
+    }
+
+    /// Fails a claimed entry that cannot be decoded at all, because of its
+    /// method or for want of a password, without touching the destination.
+    pub fn reject(&self, ticket: Ticket, error: Error) {
+        // A stopped job reports its own reason, not one per entry.
+        if !self.is_stopped() {
+            self.record_failure(ticket.item.index, &ticket.item.name, error);
+        }
+        self.entry_done();
     }
 
     fn wait_for_turn(&self, ticket: &Ticket) -> Result<()> {
@@ -362,16 +434,9 @@ impl Sink {
             .bytes
             .fetch_add(bytes, Ordering::Relaxed)
             .saturating_add(bytes);
-        let limits = &self.limits;
-        if limits.max_total_bytes.is_some_and(|max| total > max) {
-            return Err(self.stop(Error::LimitExceeded(Limit::TotalBytes)));
-        }
-        if let Some(ratio) = limits.max_ratio
-            && total > limits.ratio_grace_bytes
-            && total > self.input_size.max(1).saturating_mul(u64::from(ratio))
-        {
-            return Err(self.stop(Error::LimitExceeded(Limit::CompressionRatio)));
-        }
+        let read = self.progress.input_done.load(Ordering::Relaxed);
+        check_size(&self.options.limits, total, read, self.options.input_size)
+            .map_err(|error| self.stop(error))?;
         self.progress
             .output_done
             .fetch_add(bytes, Ordering::Relaxed);
@@ -379,6 +444,7 @@ impl Sink {
     }
 
     fn record_failure(&self, index: u64, path: &str, error: Error) {
+        self.notify(index, path, EntryStatus::Failed(&error));
         let mut report = lock(&self.report);
         report.failed += 1;
         if report.failures.len() < MAX_FAILURES {
@@ -386,6 +452,39 @@ impl Sink {
                 index,
                 path: path.to_owned(),
                 error,
+            });
+        }
+    }
+
+    fn skip(&self, index: u64, path: &str) {
+        self.count(|report| report.skipped += 1);
+        self.notify(index, path, EntryStatus::Skipped);
+    }
+
+    /// Reports an entry that was made at `output`, renamed or not.
+    fn made(&self, index: u64, path: &str, output: &Path, renamed: bool) {
+        let Some(observer) = &self.options.observer else {
+            return;
+        };
+        if !renamed && !observer.wants_all() {
+            return;
+        }
+        let full = self.disk().map(|disk| disk.shown(output));
+        let status = match &full {
+            Some(output) if renamed => EntryStatus::Renamed { output },
+            _ => EntryStatus::Done {
+                output: full.as_deref(),
+            },
+        };
+        self.notify(index, path, status);
+    }
+
+    fn notify(&self, index: u64, path: &str, status: EntryStatus<'_>) {
+        if let Some(observer) = &self.options.observer {
+            observer.entry(&EntryEvent {
+                index,
+                path,
+                status,
             });
         }
     }
@@ -399,8 +498,16 @@ impl Sink {
     }
 
     fn record_written(&self, path: &Path, seq: u64, renamed: Option<PathBuf>) {
-        if renamed.is_some() {
+        if let Some(renamed) = &renamed {
             self.count(|report| report.renamed += 1);
+            // A renamed item that is alone at the top is what the user opens.
+            let mut tops = lock(&self.tops);
+            if !tops.several
+                && path.components().count() == 1
+                && let Some(top) = &mut tops.first
+            {
+                top.name = renamed.as_os_str().to_owned();
+            }
         }
         let mut written = lock(&self.written);
         let hash = written.hasher.hash_one(path);
@@ -422,126 +529,101 @@ impl Sink {
         Some((seq, at))
     }
 
-    /// Makes the links, applies directory metadata and returns what happened.
+    /// Makes the links, applies directory metadata and returns what happened,
+    /// given how the backend's extraction ended.
     ///
-    /// Call it after the backend returns, whether or not it succeeded. If the
-    /// job was stopped, no links are made.
-    pub fn finish(self) -> Report {
+    /// Links are not made if the job was cancelled or stopped by a limit.
+    pub fn finish(self, extraction: Result<()>) -> Outcome {
+        let error = extraction.and_then(|()| self.check()).err();
         if self.check().is_ok() {
             let deferred = std::mem::take(&mut *lock(&self.deferred));
             links::make(&self, deferred.links);
             self.finish_directories(deferred.directories);
         }
+        if error.is_none() {
+            let abandoned = std::mem::take(&mut *lock(&self.abandoned));
+            for failure in abandoned {
+                self.record_failure(failure.index, &failure.path, failure.error);
+            }
+        }
+        if let Output::Stream(output) = &self.output
+            && error.is_none()
+            && let Err(e) = lock(output).flush()
+        {
+            self.stop(Error::io(IoOp::Write, "the output", e));
+        }
+        let error = error.or_else(|| self.check().err());
         let mut report = std::mem::take(&mut *lock(&self.report));
         report.bytes = self.bytes.load(Ordering::Relaxed);
         report.failures.sort_by_key(|failure| failure.index);
-        report
+        report.destination = self.disk().map(Disk::destination);
+        let tops = lock(&self.tops);
+        report.top_level = tops
+            .first
+            .as_ref()
+            .filter(|_| !tops.several)
+            .map(|top| TopLevel {
+                name: top.name.clone(),
+                is_directory: top.is_directory,
+            });
+        Outcome { report, error }
     }
 
     /// Times and modes go on last: writing into a directory changes its time,
     /// and its mode may forbid writing.
     fn finish_directories(&self, mut entries: HashMap<PathBuf, DirectoryEntry>) {
-        let Some(disk) = &self.disk else {
+        let Some(disk) = self.disk() else {
             return;
         };
-        let created: std::collections::HashSet<PathBuf> =
-            disk.take_created_directories().into_iter().collect();
-        let mut paths: Vec<&PathBuf> = created.iter().chain(entries.keys()).collect();
-        // Deepest first.
-        paths.sort_by_key(|path| (std::cmp::Reverse(path.components().count()), *path));
+        let created: HashSet<PathBuf> = disk.take_created_directories().into_iter().collect();
+        let mut paths: Vec<PathBuf> = created.iter().chain(entries.keys()).cloned().collect();
+        // Deepest first. The destination itself, the empty path, is last.
+        paths.sort_by(|a, b| {
+            let depth = |p: &PathBuf| p.components().count();
+            depth(b).cmp(&depth(a)).then_with(|| a.cmp(b))
+        });
         paths.dedup();
-        let paths: Vec<PathBuf> = paths.into_iter().cloned().collect();
 
         for relative in paths {
-            let path = disk.path(&relative);
             let is_new = created.contains(&relative);
             let entry = entries.remove(&relative);
-            let result = (|| {
-                if is_new && let Some(mark) = disk.mark() {
-                    mark.apply(&path)?;
-                }
-                let Some(entry) = &entry else {
-                    return Ok(());
-                };
-                if let Some(modified) = entry.modified
-                    && let Ok(directory) = platform::open_directory(&path)
-                {
-                    // Best effort, as for files.
-                    let _ = directory.set_times(std::fs::FileTimes::new().set_modified(modified));
-                }
-                // Only for directories this job made: the mode of one that was
-                // already there is the user's.
-                if is_new && let Some(mode) = entry.mode {
-                    platform::set_directory_mode(&path, mode)?;
-                }
-                std::io::Result::Ok(())
-            })();
-            if let Err(e) = result {
+            let result = disk.finish_directory(
+                &relative,
+                is_new,
+                entry.as_ref().and_then(|e| e.modified),
+                entry.as_ref().and_then(|e| e.mode),
+            );
+            if let Err(error) = result {
                 let (index, name) = entry.map_or_else(
                     || (u64::MAX, relative.display().to_string()),
                     |entry| (entry.index, entry.name),
                 );
-                let context = format!("setting metadata of {}", relative.display());
-                self.record_failure(index, &name, Error::io(context, e));
+                self.record_failure(index, &name, error);
             }
         }
     }
 }
 
-/// An action, the fold key of each component, and whether it is a directory.
-type Planned = (Action, Vec<String>, bool);
-
-/// Applies the path rules. `Ok(None)` is an entry for the destination itself.
-fn plan(entry: &Entry) -> Result<Option<Planned>> {
-    if let EntryKind::Other(what) = &entry.kind {
-        return Err(Error::unsupported(*what));
+/// The size and ratio limits, for `output` bytes made from `read` bytes of an
+/// input of `input_size`.
+pub(crate) fn check_size(
+    limits: &Limits,
+    output: u64,
+    read: u64,
+    input_size: Option<u64>,
+) -> Result<()> {
+    if let Some(max) = limits.max_total_bytes
+        && output > max
+    {
+        return Err(Error::LimitExceeded(Limit::TotalBytes { max }));
     }
-    let rules = Rules::NATIVE;
-    let path = entry.path.output_bytes();
-    let components = safety::split_path(&path, rules).map_err(Error::Unsafe)?;
-    let is_directory = entry.kind == EntryKind::Directory;
-    if components.is_empty() {
-        return if is_directory {
-            Ok(None)
-        } else {
-            Err(Error::Unsafe(UnsafeReason::EmptyName))
-        };
+    // Reading some part twice must not earn a larger allowance.
+    let read = input_size.map_or(read, |size| read.min(size)).max(1);
+    if let Some(max) = limits.max_ratio
+        && output > limits.ratio_grace_bytes
+        && output > read.saturating_mul(max)
+    {
+        return Err(Error::LimitExceeded(Limit::Ratio { max }));
     }
-    let join = |components: &[&[u8]]| -> PathBuf {
-        components.iter().map(|c| safety::os_name(c)).collect()
-    };
-    let at = join(&components);
-    let keys = components.iter().map(|c| safety::fold_key(c)).collect();
-    let action = match &entry.kind {
-        EntryKind::File => Action::File(at),
-        EntryKind::Directory => Action::Directory(at),
-        EntryKind::Symlink(target) => {
-            let target = target.output_bytes();
-            safety::split_link_target(&target, components.len() - 1, rules)
-                .map_err(Error::Unsafe)?;
-            Action::Symlink {
-                at,
-                target: safety::os_name(&target),
-            }
-        }
-        EntryKind::Hardlink(target) => {
-            let target = target.output_bytes();
-            let target = safety::split_path(&target, rules).map_err(|reason| {
-                Error::Unsafe(match reason {
-                    UnsafeReason::AbsolutePath => UnsafeReason::AbsoluteLinkTarget,
-                    UnsafeReason::ParentComponent => UnsafeReason::LinkOutsideDestination,
-                    other => other,
-                })
-            })?;
-            if target.is_empty() {
-                return Err(Error::Unsafe(UnsafeReason::EmptyName));
-            }
-            Action::Hardlink {
-                at,
-                target: join(&target),
-            }
-        }
-        EntryKind::Other(what) => return Err(Error::unsupported(*what)),
-    };
-    Ok(Some((action, keys, is_directory)))
+    Ok(())
 }

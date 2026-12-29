@@ -1,0 +1,128 @@
+//! What the integration tests share.
+
+#![allow(dead_code, unused_imports)]
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+pub use tinker_archive_core as engine;
+pub use tinker_archive_testkit::tar::{self, Member, Tar};
+pub use tinker_archive_testkit::{Node, gzip, link_dir, skip, symlinks_work, tree};
+
+use engine::{ErrorKind, JobContext, Outcome, Overwrite, Selection, SinkOptions, UnsafeReason};
+
+/// A scratch directory holding the archives in `in/` and the output in `out/`,
+/// so that anything that escapes `out/` can be seen.
+pub struct Fixture {
+    root: tempfile::TempDir,
+}
+
+impl Fixture {
+    pub fn new() -> Self {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir(root.path().join("in")).unwrap();
+        Self { root }
+    }
+
+    pub fn root(&self) -> &Path {
+        self.root.path()
+    }
+
+    pub fn out(&self) -> PathBuf {
+        self.root().join("out")
+    }
+
+    pub fn archive(&self, name: &str, bytes: &[u8]) -> PathBuf {
+        let path = self.root().join("in").join(name);
+        fs::write(&path, bytes).unwrap();
+        path
+    }
+
+    /// Puts a file under `out/`, as something that was there before.
+    pub fn existing(&self, name: &str, data: &str) {
+        let path = self.out().join(name);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, data).unwrap();
+    }
+
+    pub fn run(&self, archive: &Path) -> Outcome {
+        self.run_with(archive, &JobContext::new(), |_| {})
+    }
+
+    pub fn overwriting(&self, archive: &Path, overwrite: Overwrite) -> Outcome {
+        self.run_with(archive, &JobContext::new(), |o| o.overwrite = overwrite)
+    }
+
+    /// Extracts straight into `out/`.
+    pub fn run_with(
+        &self,
+        archive: &Path,
+        job: &JobContext,
+        change: impl FnOnce(&mut SinkOptions),
+    ) -> Outcome {
+        let mut archive = engine::open(archive, job).unwrap();
+        let mut options = SinkOptions::for_archive(archive.as_ref());
+        change(&mut options);
+        let destination = engine::Destination::Folder(self.out());
+        engine::extract(
+            archive.as_mut(),
+            &destination,
+            &Selection::All,
+            options,
+            job,
+        )
+    }
+
+    /// What is in `out/`.
+    pub fn tree(&self) -> BTreeMap<String, Node> {
+        if self.out().exists() {
+            tree(&self.out())
+        } else {
+            BTreeMap::new()
+        }
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.tree().into_keys().collect()
+    }
+
+    /// Checks that nothing was created beside `in/` and `out/`.
+    pub fn assert_contained(&self) {
+        for entry in fs::read_dir(self.root()).unwrap() {
+            let name = entry.unwrap().file_name();
+            assert!(name == "in" || name == "out", "escaped: {name:?}");
+        }
+    }
+
+    pub fn read(&self, name: &str) -> String {
+        fs::read_to_string(self.out().join(name)).unwrap()
+    }
+}
+
+pub fn file(data: &str) -> Node {
+    Node::File(data.as_bytes().to_vec())
+}
+
+/// The entries that failed, with what kind of failure.
+pub fn failures(outcome: &Outcome) -> Vec<(&str, ErrorKind)> {
+    outcome
+        .report
+        .failures
+        .iter()
+        .map(|f| (f.path.as_str(), f.error.kind()))
+        .collect()
+}
+
+/// The reason an entry was refused as unsafe.
+pub fn reason(outcome: &Outcome, path: &str) -> Option<UnsafeReason> {
+    let failure = outcome.report.failures.iter().find(|f| f.path == path)?;
+    match &failure.error {
+        engine::Error::Unsafe(reason) | engine::Error::UnsafeLink { reason, .. } => Some(*reason),
+        _ => None,
+    }
+}
+
+pub fn error_kind(outcome: &Outcome) -> Option<ErrorKind> {
+    outcome.error.as_ref().map(engine::Error::kind)
+}

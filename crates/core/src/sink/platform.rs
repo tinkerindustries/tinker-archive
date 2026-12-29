@@ -121,23 +121,19 @@ pub(super) fn symlink(target: &OsStr, at: &Path, directory: bool) -> io::Result<
     {
         // Windows does not follow `/` inside a link target.
         let target = target.to_string_lossy().replace('/', "\\");
-        let made = if directory {
+        if directory {
             std::os::windows::fs::symlink_dir(&target, at)
         } else {
             std::os::windows::fs::symlink_file(&target, at)
-        };
-        made.map_err(|e| {
-            const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
-            if e.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD) {
-                io::Error::new(
-                    io::ErrorKind::PermissionDenied,
-                    "creating symbolic links needs Developer Mode or administrator rights",
-                )
-            } else {
-                e
-            }
-        })
+        }
     }
+}
+
+/// Whether making a symbolic link failed because the user may not make them:
+/// Windows wants Developer Mode or administrator rights.
+pub(super) fn is_privilege_error(error: &io::Error) -> bool {
+    const ERROR_PRIVILEGE_NOT_HELD: i32 = 1314;
+    cfg!(windows) && error.raw_os_error() == Some(ERROR_PRIVILEGE_NOT_HELD)
 }
 
 /// Applies a directory's mode from the archive, within what the umask left.

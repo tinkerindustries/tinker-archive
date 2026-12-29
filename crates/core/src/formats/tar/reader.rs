@@ -1,53 +1,60 @@
 //! Walks the members of a tar stream.
 
 use std::io::{self, BufRead, BufReader, Read};
+use std::path::PathBuf;
 
-use super::Input;
 use super::header::{BLOCK, EXTENSION_EXTENDED, Header, Pax};
 use crate::entry::{Entry, EntryKind, EntryPath};
 use crate::error::{Error, Limit, Result};
+use crate::formats::gzip::GzipStream;
 use crate::input::InputReader;
 
 /// Largest long name, or set of pax records, accepted.
 const MAX_METADATA: u64 = 1024 * 1024;
 
-/// A tar byte stream that can skip.
-pub(super) trait TarInput: Read {
-    fn skip(&mut self, bytes: u64) -> Result<()>;
+/// How much is read past the end of a tar to check the compressed stream.
+/// Tars are padded to a block or record, far less than this.
+const MAX_AFTER_END: u64 = 1_000_000_000;
 
-    /// Reads whatever follows the end of the tar, so that a compressed stream
-    /// is checked all the way to its end.
-    fn verify_end(&mut self) -> Result<()> {
-        Ok(())
-    }
+/// Where the bytes of a tar come from.
+pub(super) enum Input {
+    /// A file, which can seek past what is not wanted.
+    File(BufReader<InputReader>),
+    Stream(BufReader<InputReader>),
+    Gzip(Box<GzipStream<BufReader<InputReader>>>),
 }
 
-impl TarInput for Input {
-    fn skip(&mut self, bytes: u64) -> Result<()> {
+impl Input {
+    fn skip(&mut self, bytes: u64) -> io::Result<()> {
         match self {
-            Self::Plain(input) => seek_forward(input, bytes),
+            Self::File(input) => seek_forward(input, bytes),
+            Self::Stream(input) => read_past(input, bytes),
             Self::Gzip(input) => read_past(input, bytes),
         }
     }
 
-    fn verify_end(&mut self) -> Result<()> {
-        if let Self::Gzip(input) = self {
-            io::copy(input, &mut io::sink()).map_err(Error::from_read)?;
-        }
-        Ok(())
+    /// Reads what follows the end of the tar, so that a compressed stream is
+    /// checked all the way to its end. Says whether there was data that does
+    /// not belong.
+    fn verify_end(&mut self) -> io::Result<bool> {
+        let Self::Gzip(input) = self else {
+            return Ok(false);
+        };
+        let after = io::copy(&mut input.take(MAX_AFTER_END), &mut io::sink())?;
+        Ok(input.trailing_data() || after == MAX_AFTER_END)
     }
 }
 
 impl Read for Input {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         match self {
-            Self::Plain(input) => input.read(buffer),
+            Self::File(input) | Self::Stream(input) => input.read(buffer),
             Self::Gzip(input) => input.read(buffer),
         }
     }
 }
 
-fn seek_forward(input: &mut BufReader<InputReader>, bytes: u64) -> Result<()> {
+fn seek_forward(input: &mut BufReader<InputReader>, bytes: u64) -> io::Result<()> {
     let buffered = input.buffer().len() as u64;
     if bytes <= buffered {
         input.consume(bytes as usize);
@@ -55,25 +62,27 @@ fn seek_forward(input: &mut BufReader<InputReader>, bytes: u64) -> Result<()> {
     }
     // Read the last byte, so that skipping past the end is noticed.
     let offset = i64::try_from(bytes - 1).map_err(|_| truncated())?;
-    input.seek_relative(offset).map_err(Error::from_read)?;
-    input.read_exact(&mut [0]).map_err(Error::from_read)
+    input.seek_relative(offset)?;
+    input.read_exact(&mut [0])
 }
 
-fn read_past(input: &mut impl Read, bytes: u64) -> Result<()> {
-    let skipped = io::copy(&mut input.take(bytes), &mut io::sink()).map_err(Error::from_read)?;
+fn read_past(input: &mut impl Read, bytes: u64) -> io::Result<()> {
+    let skipped = io::copy(&mut input.take(bytes), &mut io::sink())?;
     if skipped == bytes {
         Ok(())
     } else {
-        Err(truncated())
+        Err(truncated().into())
     }
 }
 
 fn truncated() -> Error {
-    Error::corrupt("the tar ends in the middle of an entry")
+    Error::Truncated
 }
 
-pub(super) struct TarReader<R> {
-    input: R,
+pub(super) struct TarReader {
+    input: Input,
+    /// What to call the input in an error.
+    name: PathBuf,
     /// Data of the current member not yet read.
     remaining: u64,
     /// Padding after it.
@@ -84,10 +93,11 @@ pub(super) struct TarReader<R> {
     ended: bool,
 }
 
-impl<R: TarInput> TarReader<R> {
-    pub(super) fn new(input: R) -> Self {
+impl TarReader {
+    pub(super) fn new(input: Input, name: PathBuf) -> Self {
         Self {
             input,
+            name,
             remaining: 0,
             padding: 0,
             index: 0,
@@ -98,12 +108,19 @@ impl<R: TarInput> TarReader<R> {
 
     /// The data of the entry just returned. Reading past a truncated archive is
     /// an error, not an early end.
-    pub(super) fn data(&mut self) -> Data<'_, R> {
+    pub(super) fn data(&mut self) -> Data<'_> {
         Data(self)
     }
 
-    pub(super) fn verify_end(&mut self) -> Result<()> {
-        self.input.verify_end()
+    /// The error that reading [`data`](Self::data) ran into.
+    pub(super) fn read_error(&self, error: io::Error) -> Error {
+        Error::from_read(error, &self.name)
+    }
+
+    /// Checks what follows the last entry. Says whether there was data that
+    /// does not belong.
+    pub(super) fn verify_end(&mut self) -> Result<bool> {
+        self.input.verify_end().map_err(|e| self.read_error(e))
     }
 
     /// The next block, or `None` if the stream ends cleanly before it.
@@ -116,7 +133,7 @@ impl<R: TarInput> TarReader<R> {
                 Ok(0) => return Err(truncated()),
                 Ok(read) => filled += read,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) => return Err(Error::from_read(e)),
+                Err(e) => return Err(self.read_error(e)),
             }
         }
         Ok(Some(block))
@@ -135,7 +152,7 @@ impl<R: TarInput> TarReader<R> {
         self.remaining = 0;
         self.padding = 0;
         if bytes > 0 {
-            self.input.skip(bytes)?;
+            self.input.skip(bytes).map_err(|e| self.read_error(e))?;
         }
         Ok(())
     }
@@ -143,13 +160,13 @@ impl<R: TarInput> TarReader<R> {
     /// Reads the data of a long name or extended header.
     fn metadata(&mut self, size: u64) -> Result<Vec<u8>> {
         if size > MAX_METADATA {
-            return Err(Error::LimitExceeded(Limit::Metadata));
+            return Err(Error::LimitExceeded(Limit::Metadata { max: MAX_METADATA }));
         }
         self.set_data(size);
         let mut data = Vec::new();
         self.data()
             .read_to_end(&mut data)
-            .map_err(Error::from_read)?;
+            .map_err(|e| self.read_error(e))?;
         self.skip_data()?;
         Ok(data)
     }
@@ -234,8 +251,8 @@ impl<R: TarInput> TarReader<R> {
             .unwrap_or_else(|| header.link_name().to_vec());
         let mut size = local.size.unwrap_or(size);
         let kind = match flag {
-            _ if local.sparse => EntryKind::Other("sparse files are not supported"),
-            b'S' => EntryKind::Other("sparse files are not supported"),
+            _ if local.sparse => EntryKind::Other("sparse files"),
+            b'S' => EntryKind::Other("sparse files"),
             b'1' => {
                 // Only pax may store data with a hard link; the size in a plain
                 // header is that of the target.
@@ -248,11 +265,11 @@ impl<R: TarInput> TarReader<R> {
             }
             b'3' => {
                 size = 0;
-                EntryKind::Other("character devices are not supported")
+                EntryKind::Other("character devices")
             }
             b'4' => {
                 size = 0;
-                EntryKind::Other("block devices are not supported")
+                EntryKind::Other("block devices")
             }
             b'5' => {
                 size = 0;
@@ -260,11 +277,11 @@ impl<R: TarInput> TarReader<R> {
             }
             b'6' => {
                 size = 0;
-                EntryKind::Other("named pipes are not supported")
+                EntryKind::Other("named pipes")
             }
             // A directory with its listing, from incremental dumps.
             b'D' => EntryKind::Directory,
-            b'M' => EntryKind::Other("multi-volume tar is not supported"),
+            b'M' => EntryKind::Other("multi-volume members"),
             // Old archives mark directories only with a trailing slash.
             b'0' | 0 if name.ends_with(b"/") => EntryKind::Directory,
             // POSIX: treat unknown types as regular files.
@@ -290,9 +307,9 @@ fn until_nul(mut data: Vec<u8>) -> Vec<u8> {
 }
 
 /// Reads exactly the current member's data.
-pub(super) struct Data<'a, R>(&'a mut TarReader<R>);
+pub(super) struct Data<'a>(&'a mut TarReader);
 
-impl<R: TarInput> Read for Data<'_, R> {
+impl Read for Data<'_> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let reader = &mut *self.0;
         let wanted = buffer

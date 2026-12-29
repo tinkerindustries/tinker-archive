@@ -12,8 +12,9 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
-use super::{Action, EntryWriter, Sink, Ticket};
-use crate::error::{Error, Result};
+use super::plan::Action;
+use super::{EntryWriter, Sink, Ticket};
+use crate::error::{Error, IoOp, Result};
 use crate::job::MemoryReservation;
 use crate::util::lock;
 
@@ -53,9 +54,10 @@ enum Message {
     Finish {
         file: u64,
     },
+    /// Remove the file; `None` if it was merely left unfinished.
     Abort {
         file: u64,
-        error: Error,
+        error: Option<Error>,
     },
 }
 
@@ -161,24 +163,21 @@ impl PipedFile<'_> {
         Ok(())
     }
 
-    pub(super) fn copy_from(
-        &mut self,
-        reader: &mut dyn Read,
-        read_error: &mut Option<Error>,
-    ) -> Result<u64> {
+    /// See [`EntryWriter::copy_from`](super::EntryWriter::copy_from).
+    pub(super) fn copy_from(&mut self, reader: &mut dyn Read) -> Result<io::Result<u64>> {
         let sink = self.sink;
         let mut total = 0;
         loop {
             sink.check()?;
             let buffer = self.buffer()?;
             let read = match reader.read(&mut buffer.data[buffer.len..]) {
-                Ok(0) => return Ok(total),
+                Ok(0) => return Ok(Ok(total)),
                 Ok(read) => read,
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
                 Err(e) => {
-                    let error = Error::from_read(e);
-                    *read_error = Some(error.clone());
-                    return Err(error);
+                    // A cancelled read says so through the error.
+                    sink.check()?;
+                    return Ok(Err(e));
                 }
             };
             sink.account(read as u64)?;
@@ -237,7 +236,7 @@ impl PipedFile<'_> {
         // A writer only goes away by panicking, which the scope reports.
         writer.queue.send(message).map_err(|_| {
             let gone = io::Error::other("a writer thread stopped");
-            Error::io("writing", gone)
+            Error::io(IoOp::Write, "the destination", gone)
         })
     }
 
@@ -254,10 +253,10 @@ impl PipedFile<'_> {
     }
 
     /// Tells the writer to remove the file. If it never heard of the file,
-    /// returns the error for the caller to record.
-    pub(super) fn abort(mut self, error: Error) -> Option<Error> {
+    /// returns the error (or a stand-in) for the caller to deal with.
+    pub(super) fn abort(mut self, error: Option<Error>) -> Option<Error> {
         if self.ticket.is_some() {
-            return Some(error);
+            return Some(error.unwrap_or(Error::Cancelled));
         }
         let file = self.id;
         let _ = self.send(Message::Abort { file, error });
@@ -294,9 +293,12 @@ fn write_files(sink: &Sink, messages: Receiver<Message>, waiting: &AtomicUsize) 
                 }
             }
             Message::Abort { file, error } => {
-                if let Some(writer) = open.remove(&file) {
+                if let Some(writer) = open.remove(&file)
+                    && let Some(error) = error
+                {
                     writer.fail(error);
                 }
+                // Otherwise dropping the writer is all there is to do.
             }
         }
     }

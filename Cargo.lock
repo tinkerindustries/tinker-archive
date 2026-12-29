@@ -182,11 +182,14 @@ name = "tinker-archive-core"
 version = "0.1.0"
 dependencies = [
  "flate2",
+ "libc",
  "tempfile",
  "thiserror",
  "tinker-archive-testkit",
  "unicode-normalization",
+ "windows-sys 0.101.0",
  "xattr",
+ "zeroize",
 ]
 
 [[package]]
@@ -257,6 +260,12 @@ dependencies = [
  "libc",
  "rustix",
 ]
+
+[[package]]
+name = "zeroize"
+version = "1.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "85ccff8a4805aba1eaa4cd4afcd49f7557dd2cf5fd79ffc37f8959466effc5aa"
 
 [[package]]
 name = "zlib-rs"

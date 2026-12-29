@@ -1,18 +1,20 @@
 //! Gzip: the decompressing stream, and a lone `.gz` file as a one-entry archive.
 
-use std::io::{self, BufRead, BufReader, Read};
+use std::fs;
+use std::io::{self, BufRead, BufReader, Cursor, Read};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::Ordering;
 use std::time::SystemTime;
 
 use flate2::bufread::GzDecoder;
 
 use crate::archive::{Archive, Backend, Selection};
-use crate::detect::Format;
+use crate::detect::{Format, Recorder};
 use crate::entry::{Entry, EntryKind, EntryPath};
-use crate::error::{Error, Result};
+use crate::error::{Error, IoOp, Result};
 use crate::input::InputReader;
-use crate::job::JobContext;
+use crate::job::{JobContext, Warning};
 use crate::sink::Sink;
 
 /// How much compressed input is read at a time.
@@ -24,11 +26,13 @@ pub(crate) fn probe(head: &[u8]) -> bool {
 
 /// Decompresses a gzip file, all of its members, checking each checksum.
 ///
-/// Zeros after the last member are accepted, as gzip accepts them (tape blocks
-/// leave them); other trailing data is an error.
+/// The stream ends after the last member. Zeros after it are accepted, as gzip
+/// accepts them (tape blocks leave them); anything else there is left alone and
+/// noted in [`trailing_data`](Self::trailing_data).
 pub(crate) struct GzipStream<R: BufRead> {
     /// `None` once the end is reached.
     member: Option<GzDecoder<Pushback<R>>>,
+    trailing_data: bool,
 }
 
 impl<R: BufRead> GzipStream<R> {
@@ -41,7 +45,13 @@ impl<R: BufRead> GzipStream<R> {
         };
         Self {
             member: Some(GzDecoder::new(input)),
+            trailing_data: false,
         }
+    }
+
+    /// Whether something other than zeros followed the last member.
+    pub(crate) fn trailing_data(&self) -> bool {
+        self.trailing_data
     }
 }
 
@@ -57,12 +67,21 @@ impl<R: BufRead> Read for GzipStream<R> {
                 break;
             };
             let mut input = member.into_inner();
-            if input.another_member()? {
-                self.member = Some(GzDecoder::new(input));
+            match input.after_member()? {
+                After::Member => self.member = Some(GzDecoder::new(input)),
+                After::Nothing => {}
+                After::Data => self.trailing_data = true,
             }
         }
         Ok(0)
     }
+}
+
+/// What follows a gzip member.
+enum After {
+    Member,
+    Nothing,
+    Data,
 }
 
 /// A reader that two looked-at bytes can be put back into.
@@ -74,7 +93,7 @@ struct Pushback<R> {
 }
 
 impl<R: BufRead> Pushback<R> {
-    fn another_member(&mut self) -> io::Result<bool> {
+    fn after_member(&mut self) -> io::Result<After> {
         let mut head = [0; 2];
         let mut length = 0;
         while length < head.len() {
@@ -85,22 +104,19 @@ impl<R: BufRead> Pushback<R> {
         }
         if length == 2 && head == [0x1f, 0x8b] {
             (self.saved, self.next, self.end) = (head, 0, 2);
-            return Ok(true);
+            return Ok(After::Member);
         }
         let mut zeros = head[..length].iter().all(|&b| b == 0);
         while zeros {
             let buffer = self.fill_buf()?;
             if buffer.is_empty() {
-                return Ok(false);
+                return Ok(After::Nothing);
             }
             zeros = buffer.iter().all(|&b| b == 0);
             let length = buffer.len();
             self.consume(length);
         }
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "unexpected data after the end of the gzip stream",
-        ))
+        Ok(After::Data)
     }
 }
 
@@ -138,21 +154,36 @@ pub(crate) struct GzipBackend;
 
 impl Backend for GzipBackend {
     fn open(&self, path: &Path, _format: Format, job: &JobContext) -> Result<Box<dyn Archive>> {
-        let input = InputReader::open(path, job)?;
-        let metadata = input
-            .file()
-            .metadata()
-            .map_err(|e| Error::io(format!("reading {}", path.display()), e))?;
+        let metadata = fs::metadata(path).map_err(|e| Error::io(IoOp::Read, path, e))?;
         // The name inside the header is up to whoever made the file, so the
-        // archive's own name is used, as `gunzip` does.
+        // archive's own name is used, as `gunzip` does, when it has the suffix.
         let name = match stripped_name(path) {
             Some(name) => name,
-            None => header_name(input)?.unwrap_or_else(|| fallback_name(path)),
+            None => {
+                header_name(InputReader::open(path, job)?).unwrap_or_else(|| fallback_name(path))
+            }
         };
         Ok(Box::new(GzipArchive {
-            path: path.to_owned(),
-            size: metadata.len(),
+            source: Source::File(path.to_owned()),
+            size: Some(metadata.len()),
             modified: metadata.modified().ok(),
+            name,
+        }))
+    }
+
+    fn open_stream(
+        &self,
+        reader: Box<dyn Read + Send>,
+        _format: Format,
+        _job: &JobContext,
+    ) -> Result<Box<dyn Archive>> {
+        let mut recorder = Recorder::new(reader);
+        let name = header_name(&mut recorder).unwrap_or_else(|| EntryPath::from("data"));
+        let (seen, rest) = recorder.into_parts();
+        Ok(Box::new(GzipArchive {
+            source: Source::Stream(Some(Box::new(Cursor::new(seen).chain(rest)))),
+            size: None,
+            modified: None,
             name,
         }))
     }
@@ -161,7 +192,7 @@ impl Backend for GzipBackend {
 /// The file name without `.gz`, with `.tgz` becoming `.tar`.
 fn stripped_name(path: &Path) -> Option<EntryPath> {
     let name = path.file_name()?.as_encoded_bytes();
-    for (suffix, replacement) in [(".gz", ""), (".tgz", ".tar"), (".svgz", ".svg")] {
+    for (suffix, replacement) in [(".gz", ""), (".tgz", ".tar")] {
         let Some(split) = name.len().checked_sub(suffix.len()) else {
             continue;
         };
@@ -176,16 +207,18 @@ fn stripped_name(path: &Path) -> Option<EntryPath> {
     None
 }
 
-/// The last component of the name stored in the first member.
-fn header_name(input: InputReader) -> Result<Option<EntryPath>> {
+/// The last component of the name stored in the first member. A damaged header
+/// gives none here and an error when the data is read.
+fn header_name(input: impl Read) -> Option<EntryPath> {
     let mut decoder = GzDecoder::new(BufReader::new(input));
     // Reading is what parses the header.
-    decoder.read(&mut [0]).map_err(Error::from_read)?;
-    let name = decoder.header().and_then(|header| header.filename());
-    Ok(name
+    let _ = decoder.read(&mut [0]);
+    decoder
+        .header()
+        .and_then(|header| header.filename())
         .and_then(|name| name.split(|&b| b == b'/' || b == b'\\').next_back())
         .filter(|name| !matches!(*name, b"" | b"." | b".."))
-        .map(EntryPath::from_bytes))
+        .map(EntryPath::from_bytes)
 }
 
 fn fallback_name(path: &Path) -> EntryPath {
@@ -193,13 +226,20 @@ fn fallback_name(path: &Path) -> EntryPath {
         .file_name()
         .map(|name| name.as_encoded_bytes().to_vec())
         .unwrap_or_default();
-    name.extend_from_slice(b".out");
+    name.extend_from_slice(b"-extracted");
     EntryPath::from_bytes(name)
 }
 
+enum Source {
+    File(PathBuf),
+    /// `None` once read.
+    Stream(Option<Box<dyn Read + Send>>),
+}
+
 struct GzipArchive {
-    path: PathBuf,
-    size: u64,
+    source: Source,
+    /// Compressed size, unknown for a stream.
+    size: Option<u64>,
     modified: Option<SystemTime>,
     name: EntryPath,
 }
@@ -207,8 +247,9 @@ struct GzipArchive {
 impl GzipArchive {
     fn entry(&self) -> Entry {
         let mut entry = Entry::new(0, self.name.clone(), EntryKind::File);
-        entry.compressed_size = Some(self.size);
+        entry.compressed_size = self.size;
         entry.modified = self.modified;
+        entry.method = Some("deflate".into());
         entry
     }
 }
@@ -218,12 +259,19 @@ impl Archive for GzipArchive {
         Format::Gzip
     }
 
-    fn path(&self) -> &Path {
-        &self.path
+    fn path(&self) -> Option<&Path> {
+        match &self.source {
+            Source::File(path) => Some(path),
+            Source::Stream(_) => None,
+        }
     }
 
-    fn input_size(&self) -> u64 {
+    fn input_size(&self) -> Option<u64> {
         self.size
+    }
+
+    fn lists_cheaply(&self) -> bool {
+        true
     }
 
     fn list(
@@ -231,32 +279,46 @@ impl Archive for GzipArchive {
         job: &JobContext,
         visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
     ) -> Result<()> {
-        job.progress().start(self.size);
+        job.progress().start(self.size.unwrap_or(0));
         job.check_cancelled()?;
+        // The one entry is known without reading, so a stream stays unread.
         let _ = visit(&self.entry());
         Ok(())
     }
 
     fn extract(&mut self, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
-        job.progress().start(self.size);
-        job.progress()
-            .entries_total
-            .store(1, std::sync::atomic::Ordering::Relaxed);
-        if !selection.contains(0) {
+        job.progress().start(self.size.unwrap_or(0));
+        job.progress().entries_total.store(1, Ordering::Relaxed);
+        let entry = self.entry();
+        if !selection.contains(&entry) {
             return Ok(());
         }
-        let input = InputReader::open(&self.path, job)?;
+        let (input, shown) = match &mut self.source {
+            Source::File(path) => (InputReader::open(path, job)?, path.clone()),
+            Source::Stream(stream) => {
+                let stream = stream.take().ok_or(Error::NeedsSeek {
+                    format: Format::Gzip,
+                })?;
+                (InputReader::stream(stream, job), PathBuf::from("stdin"))
+            }
+        };
         let mut stream = GzipStream::new(BufReader::with_capacity(INPUT_BUFFER, input));
         sink.pipelined(|pipeline| {
-            let Some(ticket) = sink.claim(&self.entry())? else {
+            let Some(ticket) = sink.claim(&entry)? else {
                 return Ok(());
             };
             let mut output = pipeline.open(ticket)?;
-            if output.wants_data() {
-                output.copy_from(&mut stream)?;
+            if output.wants_data()
+                && let Err(error) = output.copy_from(&mut stream)?
+            {
+                return Err(Error::from_read(error, &shown));
             }
             output.finish()
-        })
+        })?;
+        if stream.trailing_data() {
+            job.warn(Warning::TrailingData);
+        }
+        Ok(())
     }
 }
 
@@ -273,10 +335,11 @@ mod tests {
     }
 
     /// Reads with a tiny input buffer, to cross member boundaries awkwardly.
-    fn decompress(data: &[u8], capacity: usize) -> io::Result<Vec<u8>> {
+    fn decompress(data: &[u8], capacity: usize) -> io::Result<(Vec<u8>, bool)> {
         let mut out = Vec::new();
-        GzipStream::new(BufReader::with_capacity(capacity, data)).read_to_end(&mut out)?;
-        Ok(out)
+        let mut stream = GzipStream::new(BufReader::with_capacity(capacity, data));
+        stream.read_to_end(&mut out)?;
+        Ok((out, stream.trailing_data()))
     }
 
     #[test]
@@ -284,7 +347,21 @@ mod tests {
         let mut data = [member(b"one "), member(b""), member(b"two")].concat();
         data.extend_from_slice(&[0; 1000]);
         for capacity in [1, 2, 3, 7, 8192] {
-            assert_eq!(decompress(&data, capacity).unwrap(), b"one two");
+            let (out, trailing) = decompress(&data, capacity).unwrap();
+            assert_eq!(out, b"one two");
+            assert!(!trailing);
+        }
+    }
+
+    #[test]
+    fn other_data_after_the_end_is_noted() {
+        for junk in [&b"junk"[..], b"\0\0\0junk", b"\x1f", b"x"] {
+            let data = [&member(b"some data")[..], junk].concat();
+            for capacity in [1, 8192] {
+                let (out, trailing) = decompress(&data, capacity).unwrap();
+                assert_eq!(out, b"some data");
+                assert!(trailing, "{junk:?}");
+            }
         }
     }
 
@@ -294,15 +371,17 @@ mod tests {
         let mut wrong_checksum = good.clone();
         let at = wrong_checksum.len() - 6;
         wrong_checksum[at] ^= 1;
-        let mut trailing = good.clone();
-        trailing.extend_from_slice(b"junk");
-        let mut padded_junk = good.clone();
-        padded_junk.extend_from_slice(b"\0\0\0junk");
         let cut = &good[..good.len() - 3];
-        for bad in [&wrong_checksum[..], &trailing, &padded_junk, cut] {
+        let second_cut = [&good[..], &good[..7]].concat();
+        for (bad, kind) in [
+            (&wrong_checksum[..], crate::ErrorKind::Corrupt),
+            (cut, crate::ErrorKind::Truncated),
+            (&second_cut, crate::ErrorKind::Truncated),
+        ] {
             for capacity in [1, 8192] {
-                let error = Error::from_read(decompress(bad, capacity).unwrap_err());
-                assert_eq!(error.kind(), crate::ErrorKind::Corrupt, "{error}");
+                let error = decompress(bad, capacity).unwrap_err();
+                let error = Error::from_read(error, Path::new("a.gz"));
+                assert_eq!(error.kind(), kind, "{error}");
             }
         }
     }

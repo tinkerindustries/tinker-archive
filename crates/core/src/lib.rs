@@ -1,46 +1,61 @@
 //! The tinker-archive engine. It extracts archives and never creates them.
 //!
-//! A front end [`open`]s an archive, then lists it, or runs it into a [`Sink`]:
+//! A front end [`open`]s an archive, then [`list`]s it, [`test()`]s it, or
+//! [`extract()`]s it to a [`Destination`]:
 //!
 //! ```no_run
 //! use tinker_archive_core as core;
 //!
 //! # fn main() -> Result<(), core::Error> {
 //! let job = core::JobContext::new();
-//! let mut archive = core::open("photos.tar.gz".as_ref(), &job)?;
+//! let path = std::path::Path::new("photos.tar.gz");
+//! let mut archive = core::open(path, &job)?;
+//! let destination = core::Destination::Auto {
+//!     base: ".".into(),
+//!     folder: core::folder_name(path, ".".as_ref()),
+//! };
 //! let options = core::SinkOptions::for_archive(archive.as_ref());
-//! let sink = core::Sink::extract("photos".as_ref(), options, &job)?;
-//! let outcome = core::run(archive.as_mut(), &job, &core::Selection::All, sink);
+//! let outcome = core::extract(
+//!     archive.as_mut(),
+//!     &destination,
+//!     &core::Selection::All,
+//!     options,
+//!     &job,
+//! );
 //! println!("{} files, {} failed", outcome.report.files, outcome.report.failed);
 //! # Ok(())
 //! # }
 //! ```
 //!
-//! `docs/architecture.md` explains how to add a format.
+//! A front end that wants to drive the output itself builds a [`Sink`] and
+//! calls [`run`]. `docs/architecture.md` explains how to add a format.
 
 mod archive;
-mod default_destination;
 mod detect;
 mod entry;
 mod error;
+mod extract;
 mod formats;
 mod input;
 mod job;
+mod password;
 mod safety;
 pub mod schedule;
 mod sink;
 mod util;
 
-pub use archive::{Archive, Backend, Outcome, Selection, open, run};
-pub use default_destination::default_destination;
-pub use detect::{Format, detect};
-pub use entry::{Entry, EntryKind, EntryPath};
-pub use error::{Error, ErrorKind, Limit, Result, UnsafeReason};
+pub use archive::{Archive, Backend, Outcome, Selection, open, open_stream, run};
+pub use detect::{Format, Guess, detect};
+pub use entry::{CivilTime, Entry, EntryKind, EntryPath};
+pub use error::{Damage, Error, ErrorKind, Existing, IoOp, Limit, Result, UnsafeReason};
+pub use extract::{Destination, extract, folder_name, list, test};
 pub use input::InputReader;
 pub use job::{
-    CancelToken, DEFAULT_MEMORY_BUDGET, JobContext, MemoryBudget, MemoryReservation, Password,
-    PasswordProvider, PasswordRequest, Progress, ProgressSnapshot,
+    CancelToken, JobContext, MemoryBudget, MemoryReservation, Progress, ProgressSnapshot, Warning,
+    default_memory_budget,
 };
+pub use password::{Password, PasswordProvider, PasswordReply, PasswordRequest, Rejection, Trial};
 pub use sink::{
-    EntryWriter, Failure, Limits, Overwrite, Pipeline, Report, Sink, SinkOptions, Ticket,
+    Conflict, ConflictResolver, EntryEvent, EntryStatus, EntryWriter, Failure, Limits, Observer,
+    Overwrite, Pipeline, Report, Resolution, Sink, SinkOptions, Ticket, TopLevel,
 };

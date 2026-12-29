@@ -35,6 +35,9 @@ impl Rules {
 /// An empty result means the path names the destination itself.
 pub(crate) fn split_path(path: &[u8], rules: Rules) -> Result<Vec<&[u8]>, UnsafeReason> {
     check_whole(path)?;
+    if rules == Rules::Windows && names_drive_or_device(path) {
+        return Err(UnsafeReason::DriveOrDevice);
+    }
     if path.first().is_some_and(|&b| rules.is_separator(b)) {
         return Err(UnsafeReason::AbsolutePath);
     }
@@ -53,6 +56,17 @@ pub(crate) fn split_path(path: &[u8], rules: Rules) -> Result<Vec<&[u8]>, Unsafe
         }
     }
     Ok(components)
+}
+
+/// Whether a Windows path starts with a drive (`C:`) or in the device namespace
+/// (`\\?\`, `\\.\`).
+fn names_drive_or_device(path: &[u8]) -> bool {
+    let separator = |byte| Rules::Windows.is_separator(byte);
+    match *path {
+        [letter, b':', ..] => letter.is_ascii_alphabetic(),
+        [a, b, b'?' | b'.', c, ..] => separator(a) && separator(b) && separator(c),
+        _ => false,
+    }
 }
 
 fn check_whole(path: &[u8]) -> Result<(), UnsafeReason> {
@@ -89,7 +103,7 @@ pub(crate) fn check_name(name: &[u8], rules: Rules) -> Result<(), UnsafeReason> 
 }
 
 /// Whether Windows treats `name` as a device: `NUL`, `nul.txt`, `COM1 .log`.
-fn is_reserved_device_name(name: &str) -> bool {
+pub(crate) fn is_reserved_device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or_default();
     let stem = stem.trim_end_matches(' ').to_ascii_uppercase();
     match stem.as_str() {
@@ -200,15 +214,26 @@ mod tests {
             assert_eq!(split("a/../../b", rules), Err(Unsafe::ParentComponent));
             assert_eq!(split("a\0b", rules), Err(Unsafe::InvalidCharacter));
         }
-        assert_eq!(split(r"\\?\C:\x", Windows), Err(Unsafe::AbsolutePath));
+        for device in [
+            r"\\?\C:\x",
+            r"\\.\PhysicalDrive0",
+            "//?/C:/x",
+            "C:/windows",
+            "c:evil",
+        ] {
+            assert_eq!(
+                split(device, Windows),
+                Err(Unsafe::DriveOrDevice),
+                "{device}"
+            );
+        }
+        assert_eq!(split(r"\windows", Windows), Err(Unsafe::AbsolutePath));
         assert_eq!(
-            split(r"\\.\PhysicalDrive0", Windows),
+            split(r"\\server\share\x", Windows),
             Err(Unsafe::AbsolutePath)
         );
-        assert_eq!(split(r"\windows", Windows), Err(Unsafe::AbsolutePath));
         assert_eq!(split(r"a\..\..\b", Windows), Err(Unsafe::ParentComponent));
-        assert_eq!(split("C:/windows", Windows), Err(Unsafe::ColonInName));
-        assert_eq!(split("C:evil", Windows), Err(Unsafe::ColonInName));
+        assert_eq!(split("d/C:/x", Windows), Err(Unsafe::ColonInName));
         // A backslash and a colon are ordinary characters on Unix.
         assert_eq!(split(r"a\..\b:c", Unix).unwrap(), [r"a\..\b:c"]);
     }
