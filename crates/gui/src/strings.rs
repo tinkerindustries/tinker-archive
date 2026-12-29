@@ -331,15 +331,19 @@ pub fn clash_heading(files: u64, folder: &str) -> String {
     format!("{} {are} already in {folder}", number(files))
 }
 
-pub fn clash_body(others: u64) -> String {
-    match others {
-        0 => "Your answer applies to all of them.".to_owned(),
-        1 => "Your answer applies to all of them. The other file isn’t affected.".to_owned(),
-        n => format!(
-            "Your answer applies to all of them. The other {} files aren’t affected.",
-            number(n)
-        ),
+pub fn clash_body(files: u64, others: u64) -> String {
+    let rest = match others {
+        0 => String::new(),
+        1 => "The other file isn’t affected.".to_owned(),
+        n => format!("The other {} files aren’t affected.", number(n)),
+    };
+    // With one file there is no `all of them` to speak of.
+    if files == 1 {
+        return rest;
     }
+    format!("Your answer applies to all of them. {rest}")
+        .trim_end()
+        .to_owned()
 }
 
 pub fn one_clash_heading(file: &str, folder: &str) -> String {

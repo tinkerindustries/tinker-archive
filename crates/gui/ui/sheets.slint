@@ -246,7 +246,8 @@ export component ConflictSheet inherits Sheet {
     callback skip();
     label: root.heading;
     SheetHeading { text: root.heading; }
-    SheetBody { text: root.body; }
+    // One file clashes and no other is at stake: the heading has said it all.
+    if root.body != "": SheetBody { text: root.body; }
     VerticalLayout {
         spacing: 8px;
         Choice {

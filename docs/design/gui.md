@@ -565,7 +565,7 @@ Slint files. Translating the app means giving that module a second language.
 | Password | `This archive needs a password` | `You can see the file names, but the files are locked.` If names are encrypted: `Even the file names are locked.` | `Unlock`, `Cancel` |
 | Password, several | `“{archive}” needs a password` | | `Unlock`, `Skip this archive`, `Cancel` |
 | Wrong password | as above | `That password didn’t work. Check capitals and try again.` or `That password didn’t work, or the archive is damaged.` | as above |
-| Clash | `{n} files are already in {folder}` | `Your answer applies to all of them. The other {m} files aren’t affected.` | `Keep both`, `Skip`, `Replace`, `Cancel` |
+| Clash | `{n} files are already in {folder}` | `Your answer applies to all of them. The other {m} files aren’t affected.` With one file there, the first sentence is left out | `Keep both`, `Skip`, `Replace`, `Cancel` |
 | Low space | `Not enough space on {disk}` | `These files need {size} and there is {size} free.` | `Choose another folder…`, `Try anyway`, `Cancel` |
 | Limit | `Stopped: this unpacks to far more than expected` | `{size} of archive had already become {size} of files. Archives like this are often made to fill up a disk. Continue only if you trust where it came from.` | `Delete the files`, `Continue anyway` |
 | Memory limit | `This archive needs a lot of memory` | `It needs {size}. The app allows itself {size}.` | `Cancel`, `Continue anyway` |

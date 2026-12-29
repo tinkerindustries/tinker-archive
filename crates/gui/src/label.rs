@@ -550,7 +550,7 @@ impl SheetText {
                 example,
             } => (
                 s::clash_heading(*files, folder),
-                s::clash_body(*others),
+                s::clash_body(*files, *others),
                 example,
             ),
             ClashQuestion::One {
@@ -1051,6 +1051,17 @@ mod tests {
             "Needs a password",
             &show,
             "Back to contents",
+        );
+    }
+
+    #[test]
+    fn a_single_clash_is_not_spoken_of_as_several() {
+        assert_eq!(s::clash_body(1, 0), "");
+        assert_eq!(s::clash_body(1, 1), "The other file isn’t affected.");
+        assert_eq!(s::clash_body(2, 0), "Your answer applies to all of them.");
+        assert_eq!(
+            s::clash_body(2, 3),
+            "Your answer applies to all of them. The other 3 files aren’t affected."
         );
     }
 
