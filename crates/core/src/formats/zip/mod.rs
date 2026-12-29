@@ -29,6 +29,14 @@
 //! and so are all entries that share a local header. That stops the archive
 //! bombs that unpack one piece of data many times over.
 //!
+//! # Over 4 GB without ZIP64
+//!
+//! Such an archive is read if every number can be recovered: see the `wrapped`
+//! module. An entry that stays in doubt is refused. A size that may have wrapped
+//! is taken to be true only modulo 4 GiB: more output than it says is accepted
+//! if it is longer by a multiple of that and has the CRC. Where the number is
+//! known to be wrong it is not shown at all.
+//!
 //! # Encryption
 //!
 //! WinZip AES (AE-1 and AE-2) and the old PKWARE cipher. An AES entry's
@@ -43,6 +51,7 @@ mod names;
 mod records;
 mod time;
 mod volumes;
+mod wrapped;
 
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -57,8 +66,10 @@ use crate::error::{Error, IoOp, Limit, Result};
 use crate::job::{JobContext, MemoryReservation, Warning};
 use crate::sink::Sink;
 
+use decode::Method;
 use records::{End, Found, Record};
 use volumes::{Naming, Source, Volumes};
+use wrapped::Place;
 
 pub(crate) struct ZipBackend;
 
@@ -138,6 +149,13 @@ struct Member {
     limit: u64,
     /// Why the data cannot be read at all.
     fault: Option<&'static str>,
+    /// Whether the true uncompressed size may be the stored one and a multiple
+    /// of 4 GiB.
+    wraps: bool,
+    /// Whether the stored uncompressed size is not to be shown.
+    unknown: bool,
+    /// Nor the stored compressed size.
+    compressed_unknown: bool,
 }
 
 impl Backend for ZipBackend {
@@ -162,7 +180,8 @@ impl Backend for ZipBackend {
         Source::new(volumes.clone(), job)
             .read_at(end.directory, &mut directory)
             .map_err(read)?;
-        let members = members(&directory, &end, &volumes)?;
+        let places = wrapped_places(&directory, &end, &volumes, job, path)?;
+        let members = members(&directory, &end, &volumes, places.as_deref())?;
         if end.trailing {
             job.warn(Warning::TrailingData);
         }
@@ -236,9 +255,57 @@ fn locate(path: &Path, job: &JobContext) -> Result<(Arc<Volumes>, End)> {
     }
 }
 
+/// If the archive is over 4 GB and was written without ZIP64, where its entries
+/// really are.
+fn wrapped_places(
+    directory: &[u8],
+    end: &End,
+    volumes: &Arc<Volumes>,
+    job: &JobContext,
+    path: &Path,
+) -> Result<Option<Vec<Place>>> {
+    if end.zip64 || end.spanned || end.prefix == 0 || !end.prefix.is_multiple_of(wrapped::WRAP) {
+        return Ok(None);
+    }
+    let mut entries = Vec::new();
+    for record in records::index(directory, end)? {
+        let Some((fields, _)) = Record::parse(directory, record) else {
+            return Err(Error::corrupt("the central directory is broken"));
+        };
+        entries.push(wrapped::Stored {
+            name: fields.name,
+            flags: fields.flags,
+            crc: fields.crc,
+            compressed: fields.compressed,
+            uncompressed: fields.uncompressed,
+            offset: fields.offset,
+        });
+    }
+    let Some(&first) = entries.first() else {
+        return Ok(None);
+    };
+    let mut source = Source::new(volumes.clone(), job);
+    let mut read_at = |at, buffer: &mut [u8]| {
+        job.check_cancelled().map_err(std::io::Error::other)?;
+        source.read_at(at, buffer)
+    };
+    let read = |e| Error::from_read(e, path);
+    if !wrapped::is_wrapped(end.prefix, first, end.directory, &mut read_at).map_err(read)? {
+        return Ok(None);
+    }
+    wrapped::locate(&entries, end.directory, &mut read_at)
+        .map(Some)
+        .map_err(read)
+}
+
 /// Reads the directory into an index, and works out where each entry's data has
 /// to end.
-fn members(directory: &[u8], end: &End, volumes: &Volumes) -> Result<Vec<Member>> {
+fn members(
+    directory: &[u8],
+    end: &End,
+    volumes: &Volumes,
+    places: Option<&[Place]>,
+) -> Result<Vec<Member>> {
     let mut members = Vec::new();
     for record in records::index(directory, end)? {
         let Some((fields, _)) = Record::parse(directory, record) else {
@@ -261,21 +328,87 @@ fn members(directory: &[u8], end: &End, volumes: &Volumes) -> Result<Vec<Member>
         } else {
             Some(end.prefix)
         };
-        let offset = base.and_then(|base| base.checked_add(sizes.offset));
+        let mut offset = base.and_then(|base| base.checked_add(sizes.offset));
         if offset.is_none_or(|offset| offset >= end.directory) {
             fault = Some("an entry's data lies outside the archive");
         }
-        members.push(Member {
+        // What was found in the file replaces what a wrapped directory says.
+        let place = places.and_then(|places| places.get(members.len()));
+        if let Some(place) = place {
+            offset = place.offset;
+            sizes.compressed = place.compressed.unwrap_or(sizes.compressed);
+            fault = match (place.offset, place.compressed) {
+                (Some(_), Some(_)) => None,
+                (Some(_), None) => Some(
+                    "this ZIP is over 4 GB and was written without ZIP64, and how long this \
+                     entry's data is cannot be told",
+                ),
+                (None, _) => Some(
+                    "this ZIP is over 4 GB and was written without ZIP64, and where this \
+                     entry's data is cannot be told",
+                ),
+            };
+        }
+        let mut member = Member {
             record,
             offset: offset.unwrap_or(u64::MAX),
             compressed: sizes.compressed,
             uncompressed: sizes.uncompressed,
             limit: 0,
             fault,
-        });
+            wraps: false,
+            unknown: false,
+            compressed_unknown: false,
+        };
+        if !end.zip64 && !end.spanned && !extra::has_zip64(fields.extra) {
+            allow_wrapped_size(&mut member, &fields, places.is_some());
+        }
+        // Where the data's length was not found, the directory's sizes are all
+        // there is, and they may have wrapped.
+        let lost = place.is_some_and(|place| place.compressed.is_none());
+        member.unknown |= lost;
+        member.compressed_unknown = lost;
+        members.push(member);
     }
     set_limits(&mut members, end.directory);
     Ok(members)
+}
+
+/// Notes whether an entry's size may have lost a multiple of 4 GiB, in an
+/// archive with nothing of ZIP64 about it. `wrapped` says that its offsets have.
+fn allow_wrapped_size(member: &mut Member, fields: &Record<'_>, wrapped: bool) {
+    let code = match fields.method {
+        decode::AES => extra::aes(fields.extra).map(|aes| aes.method),
+        code => Some(code),
+    };
+    // The most the data can unpack to, for the two methods such writers use.
+    let most = match code.and_then(Method::from_code) {
+        Some(Method::Stored) => member.compressed,
+        Some(Method::Deflate) => member.compressed.saturating_mul(1032),
+        _ => return,
+    };
+    let size = member.uncompressed;
+    if most < size.saturating_add(wrapped::WRAP) {
+        return;
+    }
+    let encrypted = fields.flags & 1 != 0;
+    if code == Some(0) && !encrypted {
+        // A stored entry is as long as its data.
+        if member
+            .compressed
+            .wrapping_sub(size)
+            .is_multiple_of(wrapped::WRAP)
+        {
+            member.uncompressed = member.compressed;
+        }
+        return;
+    }
+    // Reading more than an entry says means reading it as a stream, and
+    // encrypted that is not authenticated before it is written. So an encrypted
+    // entry is believed unless the whole archive is known to have wrapped.
+    member.wraps = wrapped || !encrypted;
+    // Deflate never makes data this much longer.
+    member.unknown = wrapped || size + size / 1000 + 64 < member.compressed;
 }
 
 /// Each entry may use what lies between its local header and the next one, in
@@ -362,9 +495,9 @@ impl ZipArchive {
         entry.unix_mode = (mode != 0).then_some(mode & 0o7777);
         entry.encrypted = record.flags & 1 != 0;
         if entry.kind == EntryKind::File {
-            entry.size = Some(member.uncompressed);
+            entry.size = (!member.unknown).then_some(member.uncompressed);
         }
-        if !is_directory {
+        if !is_directory && !member.compressed_unknown {
             entry.compressed_size = Some(member.compressed);
             let aes = (record.method == decode::AES)
                 .then(|| extra::aes(record.extra))
@@ -453,6 +586,9 @@ mod tests {
             uncompressed: 0,
             limit: 0,
             fault: None,
+            wraps: false,
+            unknown: false,
+            compressed_unknown: false,
         }
     }
 

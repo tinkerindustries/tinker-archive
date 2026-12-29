@@ -18,6 +18,7 @@ use zeroize::Zeroizing;
 use super::crypto::{self, AES_MAC, AES_VERIFIER, AesReader, ZIPCRYPTO_HEADER, ZipCrypto};
 use super::decode::{self, Failure, Memory, Method};
 use super::volumes::Source;
+use super::wrapped::WRAP;
 use super::{ZipArchive, extra, names, records};
 use crate::archive::Selection;
 use crate::entry::{Entry, EntryKind, EntryPath};
@@ -150,6 +151,8 @@ struct Data {
     size: u64,
     crc: Option<u32>,
     cipher: Cipher,
+    /// Whether the true size may be `size` and a multiple of 4 GiB.
+    wraps: bool,
     /// Reading ahead up to here is worthwhile.
     until: u64,
 }
@@ -272,6 +275,7 @@ impl<'a> Context<'a> {
             size: member.uncompressed,
             crc: (aes.is_none_or(|aes| aes.version == 1)).then_some(record.crc),
             cipher: Cipher::None,
+            wraps: member.wraps,
             until,
         };
         if encrypted {
@@ -288,6 +292,10 @@ impl<'a> Context<'a> {
                     self.unlock_zipcrypto(worker, &mut data, check, name)?;
                 }
             }
+        }
+        // Encrypted, a stored entry's length was not known until now.
+        if data.wraps && method == Method::Stored && is_wrapped_size(data.length, data.size) {
+            data.size = data.length;
         }
         if method == Method::Stored && data.length != data.size {
             return Err(damaged("a stored entry has two different sizes"));
@@ -434,6 +442,10 @@ impl<'a> Context<'a> {
         if !matches!(data.method, Method::Stored | Method::Deflate) {
             return None;
         }
+        // If it turns out longer it is read again, which only plain data can be.
+        if data.wraps && !matches!(data.cipher, Cipher::None) {
+            return None;
+        }
         if data.length <= SMALL && data.size <= SMALL {
             return Some(None);
         }
@@ -465,6 +477,10 @@ impl<'a> Context<'a> {
         let small = data.length <= SMALL && data.size <= SMALL;
         // Both no more than `WHOLE`.
         let (length, size) = (data.length as usize, data.size as usize);
+        let again = data.wraps.then_some(Data {
+            cipher: Cipher::None,
+            ..data
+        });
         let Worker {
             source,
             inflate,
@@ -519,7 +535,10 @@ impl<'a> Context<'a> {
                 Ok(produced) if produced == size => &unpacked[..size],
                 Ok(_) => return Err(damaged("an entry has less data than it says")),
                 Err(DecompressionError::InsufficientSpace) => {
-                    return Err(damaged("an entry has more data than it says"));
+                    return match again {
+                        Some(again) => self.decode_stream(worker, again, output),
+                        None => Err(damaged("an entry has more data than it says")),
+                    };
                 }
                 Err(DecompressionError::BadData) => {
                     return Err(damaged("the compressed data is not valid"));
@@ -577,7 +596,7 @@ impl<'a> Context<'a> {
                     Err(e) => return Err(decoder_error(e)),
                 };
                 produced += read as u64;
-                if produced > data.size {
+                if produced > data.size && !data.wraps {
                     return Err(damaged("an entry has more data than it says"));
                 }
                 crc.update(&copy[..read]);
@@ -611,8 +630,11 @@ impl<'a> Context<'a> {
                 return Err(Stop::Entry(Error::Corrupt(Damage::Checksum)));
             }
         }
-        if produced != data.size {
+        if produced < data.size {
             return Err(damaged("an entry has less data than it says"));
+        }
+        if produced != data.size && !(data.wraps && is_wrapped_size(produced, data.size)) {
+            return Err(damaged("an entry has more data than it says"));
         }
         if data.crc.is_some_and(|expected| expected != crc.sum()) {
             return Err(Stop::Entry(Error::Corrupt(Damage::Checksum)));
@@ -638,6 +660,11 @@ impl<'a> Context<'a> {
         self.decode(worker, data, &mut target)?;
         Ok(EntryPath::from_bytes(target))
     }
+}
+
+/// Whether `real` is what `stored` is left of: longer by a multiple of 4 GiB.
+fn is_wrapped_size(real: u64, stored: u64) -> bool {
+    real >= stored && (real - stored).is_multiple_of(WRAP)
 }
 
 /// The password as the tools that write ZIPs encode it: UTF-8, or the old code
@@ -854,19 +881,22 @@ impl Context<'_> {
 fn count(archive: &ZipArchive, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
     let mut entries = 0u64;
     let mut bytes = 0u64;
+    let mut unknown = false;
     for index in 0..archive.members.len() {
         job.check_cancelled()?;
         let entry = archive.entry(index)?;
         if selection.contains(&entry) {
             entries += 1;
             if !sink.leaves_out(&entry) {
+                unknown |= entry.kind == EntryKind::File && entry.size.is_none();
                 bytes = bytes.saturating_add(entry.size.unwrap_or(0));
             }
         }
     }
     let progress = job.progress();
     progress.entries_total.store(entries, Ordering::Relaxed);
-    progress.output_total.store(bytes, Ordering::Relaxed);
+    let total = if unknown { 0 } else { bytes };
+    progress.output_total.store(total, Ordering::Relaxed);
     Ok(())
 }
 
