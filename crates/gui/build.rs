@@ -9,6 +9,8 @@ use std::process::Command;
 
 use serde_json::Value;
 
+include!("../../packaging/windows/resources.rs");
+
 fn main() {
     let release = env::var("PROFILE").is_ok_and(|p| p == "release");
     println!("cargo:rerun-if-changed=ui");
@@ -20,6 +22,19 @@ fn main() {
         .embed_resources(slint_build::EmbedResourcesKind::EmbedFiles);
     slint_build::compile_with_config("ui/app-window.slint", config).expect("Slint compile failed");
     notices();
+    // 1 is the app's own, and 11 to 15 are the file types'. `integrate` names them by these numbers.
+    windows_resources(
+        "tinker-archive",
+        "Tinker Archive",
+        &[
+            ("1", "tinker-archive.ico"),
+            ("11", "file-zip.ico"),
+            ("12", "file-7z.ico"),
+            ("13", "file-rar.ico"),
+            ("14", "file-tar.ico"),
+            ("15", "file-gz.ico"),
+        ],
+    );
 }
 
 /// The licences of everything a binary ships: the crates, the fonts and icons, and UnRAR's when RAR is built in.

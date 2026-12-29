@@ -32,6 +32,10 @@ windows-sys = { workspace = true, features = ["Win32_System_Console"] }
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[build-dependencies]
+# The icon, version details and manifest of tka.exe. MIT.
+winresource = { version = "0.1", default-features = false }
+
 [dev-dependencies]
 serde_json = "1"
 tempfile.workspace = true
