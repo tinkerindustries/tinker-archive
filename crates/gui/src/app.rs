@@ -654,7 +654,6 @@ impl App {
         });
     }
 
-    /// Asks the system about reduced motion, on a thread of its own, and tells the windows.
     /// Takes the files that the Finder, the Dock or `open` hand to a Mac app. `heard` is told of each group. Call
     /// before [`App::run`].
     pub fn watch_opened_files(&self, heard: impl Fn(&Request) + 'static) {
@@ -679,6 +678,7 @@ impl App {
         let _ = heard;
     }
 
+    /// Asks the system about reduced motion, on a thread of its own, and tells the windows.
     pub fn watch_motion(&self) {
         let spawned = std::thread::Builder::new()
             .name("motion".to_owned())
