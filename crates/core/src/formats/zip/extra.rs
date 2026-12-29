@@ -28,6 +28,11 @@ fn fields(mut extra: &[u8]) -> impl Iterator<Item = (u16, &[u8])> {
     })
 }
 
+/// Whether there is a ZIP64 field.
+pub(super) fn has_zip64(extra: &[u8]) -> bool {
+    find(extra, 0x0001).is_some()
+}
+
 fn find(extra: &[u8], wanted: u16) -> Option<&[u8]> {
     fields(extra).find(|&(id, _)| id == wanted).map(|(_, d)| d)
 }

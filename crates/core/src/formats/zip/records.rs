@@ -59,6 +59,8 @@ pub(super) struct End {
     pub(super) spanned: bool,
     /// Whether there is data after the end.
     pub(super) trailing: bool,
+    /// Whether there is a ZIP64 end record.
+    pub(super) zip64: bool,
 }
 
 #[derive(Debug)]
@@ -138,6 +140,7 @@ fn resolve(
     let mut directory_size = u64::from(u32_at(record, 12));
     let mut offset = u64::from(u32_at(record, 16));
     let mut directory_end = position;
+    let mut zip64 = false;
 
     let saturated = disk == u32::from(u16::MAX)
         || entries == u64::from(u16::MAX)
@@ -177,6 +180,7 @@ fn resolve(
                 directory_size = u64_at(&wide, 40);
                 offset = u64_at(&wide, 48);
                 directory_end = at;
+                zip64 = true;
                 found = true;
                 break;
             }
@@ -230,6 +234,7 @@ fn resolve(
                 prefix,
                 spanned: disk > 0,
                 trailing: false,
+                zip64,
             })));
         }
     }
