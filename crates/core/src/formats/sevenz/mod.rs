@@ -196,7 +196,12 @@ impl SevenZArchive {
                     // Its target is encrypted or damaged, or not read yet.
                     None => EntryKind::File,
                 },
-                Some(0o010_000 | 0o020_000 | 0o060_000 | 0o140_000) => {
+                // A device, pipe or socket has no data of its own, so an entry
+                // marked as one that has some is a file: `7zz a -si` records
+                // the mode of the pipe it read.
+                Some(0o010_000 | 0o020_000 | 0o060_000 | 0o140_000)
+                    if !(file.has_stream && file.size > 0) =>
+                {
                     EntryKind::Other("device files")
                 }
                 _ => EntryKind::File,

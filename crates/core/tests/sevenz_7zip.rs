@@ -349,6 +349,25 @@ fn fresh_archives_from_7_zip_match_their_sources() {
     }
 }
 
+/// What 7-Zip writes when it reads a pipe. Only on Unix is the entry marked as
+/// one.
+#[test]
+fn data_that_7_zip_read_from_a_pipe() {
+    let Some(program) = seven_zip() else {
+        return skip("7-Zip is not installed");
+    };
+    let work = tempfile::tempdir().unwrap();
+    let archive = work.path().join("a.7z");
+    let mut command = Command::new(program);
+    pipe_into(
+        command.args(["a", "-sidump.sql"]).arg(&archive),
+        b"from a pipe\n",
+    );
+    let (fixture, outcome) = run(&archive, &job());
+    assert!(outcome.is_success(), "{:?}", outcome.report.failures);
+    assert_eq!(fixture.read("dump.sql"), "from a pipe\n");
+}
+
 /// The testkit's writer makes what 7-Zip accepts, so that the tests built on it
 /// test reading real archives.
 #[test]
@@ -390,6 +409,24 @@ fn seven_zip_reads_the_testkits_archives() {
         fs::write(work.path().join("t.7z"), archive).unwrap();
         sevenz(&program, work.path(), &["t", "-psecret", "t.7z"]);
     }
+    // Entries with data that are marked as a pipe, a socket or a device: 7-Zip
+    // makes files of them.
+    let marked = [
+        ("pipe", 0o010_600),
+        ("character", 0o020_640),
+        ("block", 0o060_660),
+        ("socket", 0o140_700),
+    ];
+    let archive = marked.iter().fold(SevenZ::new(), |archive, &(name, mode)| {
+        archive.file(&[Lzma2], name, "from a pipe").unix_mode(mode)
+    });
+    let path = work.path().join("marked.7z");
+    fs::write(&path, archive.build()).unwrap();
+    sevenz(&program, work.path(), &["x", "-y", "-otheirs", "marked.7z"]);
+    let (fixture, outcome) = run(&path, &job());
+    assert!(outcome.is_success(), "{:?}", outcome.report.failures);
+    assert!(fixture.tree() == tree(&work.path().join("theirs")));
+
     let archive = SevenZ::new()
         .solid(&[Lzma2, Aes("secret")], &files)
         .header_coding(&[Lzma, Aes("secret")])

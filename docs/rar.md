@@ -104,8 +104,10 @@ g++ 15.2.0 on Ubuntu 26.04.1 and an i7-13700H:
 - 200 cases per sample, 393 s: no report from AddressSanitizer or the leak checker.
 - UndefinedBehaviorSanitizer reported 13 places, all in `vendor/unrar` (below).
 
-It has not been run under a sanitiser on macOS, nor on Linux since that commit. To run it on Windows (Git Bash), with
-the Visual Studio 2022 tools:
+Run by hand again at commit `c5b3de5`, on Linux and on macOS: nothing from AddressSanitizer, and on macOS one further
+place from UndefinedBehaviorSanitizer (below).
+
+To run it on Windows (Git Bash), with the Visual Studio 2022 tools:
 
     TKA_UNRAR_SANITIZE=address RUSTFLAGS="-Clink-arg=-INFERASANLIBS" \
       cargo test -p tinker-archive-core --test rar --target x86_64-pc-windows-msvc --no-run
@@ -120,6 +122,15 @@ On Linux, where the runtimes have to be named because `rustc` passes `-nodefault
       ASAN_OPTIONS=verify_asan_link_order=0 UBSAN_OPTIONS=print_stacktrace=1 TKA_FUZZ_CASES=200 \
       cargo test -p tinker-archive-core --test rar --locked --target x86_64-unknown-linux-gnu
 
+On macOS the Clang runtimes have to be named as files, with an rpath to the folder they are in:
+
+    CLANG_RT="$(clang -print-resource-dir)/lib/darwin"
+    TKA_UNRAR_SANITIZE=address,undefined \
+      RUSTFLAGS="-Clink-arg=$CLANG_RT/libclang_rt.asan_osx_dynamic.dylib \
+        -Clink-arg=$CLANG_RT/libclang_rt.ubsan_osx_dynamic.dylib -Clink-arg=-Wl,-rpath,$CLANG_RT" \
+      UBSAN_OPTIONS=print_stacktrace=1 TKA_FUZZ_CASES=200 \
+      cargo test -p tinker-archive-core --test rar --locked --target "$(rustc -vV | sed -n 's/^host: //p')"
+
 Under `cargo test` the reports came without stacks. Running the built test program directly, with the same variables,
 gave them.
 
@@ -127,13 +138,15 @@ gave them.
 
 ### What UndefinedBehaviorSanitizer reports
 
-All 13 places are in UnRAR, whose files stay unchanged.
+All 14 places are in UnRAR, whose files stay unchanged.
 
-**A header type outside its enum** (`archive.hpp:87`, `arcread.cpp:53`, `128`, `706`, `743`), from damaged headers.
+**A header type outside its enum** (`archive.hpp:87`, `arcread.cpp:53`, `128`, `706`, `743`, and on macOS
+`archive.cpp:227`), from damaged headers.
 `arcread.cpp:700` reads the type in a RAR 5 header as a 64-bit number, casts it to `HEADER_TYPE` and then limits it with
 `Min(..., HEAD_UNKNOWN)`. The cast comes first and the comparison is made as `int`, so a value with bit 31 set counts as
 negative and passes the limit (tried with MSVC; gcc and clang promote the same way). It then equals none of the known
-types, and the block is treated as unknown. C++ does not define the cast of such a value. gcc and clang take it that an
+types, and the block is treated as unknown; `Archive::IsArchive`, at `archive.cpp:227`, only compares it with
+`HEAD_MAIN` and `HEAD_CRYPT`. C++ does not define the cast of such a value. gcc and clang take it that an
 enum holds only its range when given `-fstrict-enums`, which is not passed.
 
 **Misaligned access** (`rawint.hpp:22`, `33`, `55`, `73`, `88`; `suballoc.cpp:25`, `33`; `unpack50mt.cpp:521`). This is
@@ -147,8 +160,7 @@ and AArch64.
 
 **arm64, the Mac included, takes the same paths.** `__aarch64__` alone turns the macro on: the `!defined(BIG_ENDIAN)`
 before it binds only to the Windows test. x86-64 and AArch64 both allow unaligned access to ordinary memory, which is why
-this works. The language still leaves it undefined, so a compiler may assume alignment. This is from reading the source;
-nothing has been built on a Mac.
+this works. The language still leaves it undefined, so a compiler may assume alignment. This is from reading the source.
 
 The same casts also break C++'s strict aliasing rule, which the sanitiser does not check and which gcc and clang rely on
 when optimising. UnRAR's own makefile builds with `-O2` and no flag against that.

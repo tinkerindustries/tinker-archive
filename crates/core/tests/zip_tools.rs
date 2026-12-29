@@ -348,3 +348,53 @@ fn what_the_testkit_writes() {
     let main = fixture.archive("set.zip", last);
     assert_same_as_seven_zip(tool, &main, PASSWORD);
 }
+
+/// Entries with data that are marked as a pipe, a socket or a device: 7-Zip
+/// makes files of them too.
+#[test]
+fn data_marked_as_a_pipe_reads_as_it_does_in_seven_zip() {
+    let Some(tool) = seven_zip("data_marked_as_a_pipe_reads_as_it_does_in_seven_zip") else {
+        return;
+    };
+    let marked = [
+        ("pipe", 0o010_600),
+        ("character", 0o020_640),
+        ("block", 0o060_660),
+        ("socket", 0o140_700),
+    ];
+    let zip = marked.iter().fold(Zip::new(), |zip, &(name, mode)| {
+        let member = Member::new(name).data("from a pipe").mode(mode);
+        zip.member(member.method(zip::DEFLATE))
+    });
+    let fixture = Fixture::new();
+    let path = fixture.archive("a.zip", &zip.finish());
+    assert_same_as_seven_zip(&tool, &path, PASSWORD);
+}
+
+/// What the tools themselves write when they read a pipe. Only on Unix do they
+/// mark it as one.
+#[test]
+fn data_that_tools_read_from_a_pipe() {
+    let data = b"from a pipe\n";
+    let work = Fixture::new();
+    let mut made = Vec::new();
+    if Command::new("zip").arg("-v").output().is_ok() {
+        let archive = work.root().join("zip.zip");
+        let mut zip = Command::new("zip");
+        pipe_into(zip.arg("-q").arg(&archive).arg("-"), data);
+        made.push((archive, "-"));
+    } else {
+        skip("data_that_tools_read_from_a_pipe: Info-ZIP is not installed");
+    }
+    if let Some(tool) = seven_zip("data_that_tools_read_from_a_pipe") {
+        let archive = work.root().join("7z.zip");
+        let mut seven = Command::new(tool);
+        seven.args(["a", "-tzip", "-sidump.sql"]).arg(&archive);
+        pipe_into(&mut seven, data);
+        made.push((archive, "dump.sql"));
+    }
+    for (archive, name) in made {
+        let out = extract(&archive, PASSWORD);
+        assert_eq!(fs::read(out.out().join(name)).unwrap(), data, "{name}");
+    }
+}

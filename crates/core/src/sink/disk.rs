@@ -60,6 +60,8 @@ pub(super) struct Linked {
     pub(super) at: PathBuf,
     /// Whether it is the job's own: not made in place of something else.
     pub(super) owned: bool,
+    /// Whether it took the place of a file or link.
+    pub(super) replaced: bool,
 }
 
 struct Root {
@@ -620,7 +622,13 @@ impl Disk {
                 self.create_error(relative, e)
             }
         };
-        let done = |at, owned| Ok(Made::Done(Linked { at, owned }));
+        let done = |at, owned| {
+            Ok(Made::Done(Linked {
+                at,
+                owned,
+                replaced: false,
+            }))
+        };
         if self.claim_top(relative, false, &make, &io_error)?.is_some() {
             return done(relative.to_owned(), true);
         }
@@ -665,7 +673,11 @@ impl Disk {
                 // the same file, which makes renaming do nothing.
                 let _ = platform::remove_existing(&temporary);
                 moved.map_err(io_error)?;
-                done(relative.to_owned(), owned)
+                Ok(Made::Done(Linked {
+                    at: relative.to_owned(),
+                    owned,
+                    replaced: true,
+                }))
             }
         }
     }
@@ -1141,6 +1153,16 @@ impl FileOut {
             committed: false,
             crc: None,
         }
+    }
+
+    /// The entry's path, relative to the destination.
+    pub(super) fn relative(&self) -> &Path {
+        &self.relative
+    }
+
+    /// Whether something is there that committing will replace.
+    pub(super) fn replaces(&self) -> bool {
+        self.replaces.is_some()
     }
 
     pub(super) fn write(&mut self, data: &[u8]) -> io::Result<()> {

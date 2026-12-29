@@ -11,7 +11,10 @@ use super::links::{Link, LinkKind};
 use super::order::Turn;
 use super::pipeline::PipedFile;
 use super::plan::Action;
-use super::{Conflict, DirectoryEntry, Failure, Item, Output, Overwrite, Resolution, Sink, Ticket};
+use super::written::{Note, Object, Standing};
+use super::{
+    Conflict, DirectoryEntry, Failure, Item, Output, Overwrite, Resolution, Sink, Spelled, Ticket,
+};
 use crate::error::{Error, IoOp, Result};
 use crate::pool::Seat;
 use crate::util::lock;
@@ -95,9 +98,14 @@ enum State<'a> {
         turn: Turn,
         modified: Option<SystemTime>,
         attributes: Option<u32>,
+        spelled: Spelled,
     },
     /// Testing: the data is only counted.
-    Count { turn: Turn, path: PathBuf },
+    Count {
+        turn: Turn,
+        path: PathBuf,
+        spelled: Spelled,
+    },
     /// Writing to the one stream. Holding the turn keeps the order.
     Stream { _turn: Turn },
     /// Handing the data to a writer thread.
@@ -121,6 +129,7 @@ impl<'a> EntryWriter<'a> {
             modified,
             mode,
             attributes,
+            spelled,
         } = item;
         let mut writer = Self {
             sink,
@@ -135,7 +144,13 @@ impl<'a> EntryWriter<'a> {
         let skip = matches!(sink.options.overwrite, Overwrite::Skip);
         match action {
             Action::File(path) => match &sink.output {
-                Output::Test => writer.state = State::Count { turn, path },
+                Output::Test => {
+                    writer.state = State::Count {
+                        turn,
+                        path,
+                        spelled,
+                    };
+                }
                 Output::Stream(_) => writer.state = State::Stream { _turn: turn },
                 Output::Disk(disk) => {
                     let decide = sink.decider(&writer.name, size, modified);
@@ -146,6 +161,7 @@ impl<'a> EntryWriter<'a> {
                                 turn,
                                 modified,
                                 attributes,
+                                spelled,
                             };
                         }
                         Ok(Made::Skipped) => sink.skip(index, &writer.name),
@@ -189,6 +205,7 @@ impl<'a> EntryWriter<'a> {
                 at,
                 modified,
                 kind: LinkKind::Symbolic(target),
+                spelled,
             }),
             Action::Hardlink { at, target } => lock(&sink.deferred).links.push(Link {
                 seq: turn.seq(),
@@ -197,6 +214,7 @@ impl<'a> EntryWriter<'a> {
                 at,
                 modified,
                 kind: LinkKind::Hard(target),
+                spelled,
             }),
         }
         // A file that wants data is not done yet.
@@ -315,8 +333,14 @@ impl<'a> EntryWriter<'a> {
                 turn,
                 modified,
                 attributes,
+                spelled,
             } => {
                 let disk = self.sink.disk();
+                // Looked at while what is to be replaced is still there.
+                let replacing = out
+                    .replaces()
+                    .then(|| self.sink.replacing(out.relative(), spelled))
+                    .flatten();
                 let mark = disk.and_then(|disk| disk.mark());
                 let journal = disk.and_then(|disk| disk.journal());
                 match out.commit(mark, modified, attributes, journal) {
@@ -338,8 +362,21 @@ impl<'a> EntryWriter<'a> {
                         let at = done.renamed.as_deref().unwrap_or(&done.relative);
                         self.sink
                             .made(self.index, &self.name, at, done.renamed.is_some());
-                        self.sink
-                            .record_written(&done.relative, turn.seq(), done.renamed);
+                        if let Some(replacing) = replacing {
+                            self.sink.replaced(self.index, &self.name, replacing);
+                        }
+                        self.sink.record_written(Note {
+                            index: self.index,
+                            seq: turn.seq(),
+                            key: spelled.key,
+                            path: &done.relative,
+                            renamed: done.renamed,
+                            kept: Standing {
+                                object: Object::File(self.written),
+                                resumed: false,
+                            },
+                            name: spelled.name,
+                        });
                     }
                     Err(e) => {
                         let error = Error::io(IoOp::Write, &self.name, e);
@@ -348,10 +385,26 @@ impl<'a> EntryWriter<'a> {
                 }
                 self.sink.entry_done();
             }
-            State::Count { turn, path } => {
+            State::Count {
+                turn,
+                path,
+                spelled,
+            } => {
                 self.sink.count_file(self.written);
                 self.sink.made(self.index, &self.name, &path, false);
-                self.sink.record_written(&path, turn.seq(), None);
+                // For the hard links that name it.
+                self.sink.record_written(Note {
+                    index: self.index,
+                    seq: turn.seq(),
+                    key: spelled.key,
+                    path: &path,
+                    renamed: None,
+                    kept: Standing {
+                        object: Object::File(self.written),
+                        resumed: false,
+                    },
+                    name: spelled.name,
+                });
                 self.sink.entry_done();
             }
             State::Stream { .. } => {
