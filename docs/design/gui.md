@@ -90,7 +90,7 @@ Sizes are logical pixels, so high-DPI needs no special case. All art is vector e
 |---|---|
 | 560px or more | Name, Size and Modified |
 | Under 560px | Modified is hidden. The second button goes to its own row |
-| Any | Name takes all spare width. Size is 82px; Modified is 132px, or wider where the system's dates need it, with a gap before them. Both right-aligned |
+| Any | Name takes all spare width. Size is 82px; Modified is 132px, or wider where the system's dates need it, with a gap before them. Both right-aligned. Modified is also hidden where the window is narrower than its column and 400px more, so that long dates leave the names room |
 
 ![Smallest window](gui/png/22-small-window-light.png)
 
@@ -216,7 +216,9 @@ good, so its accessible description says `This can’t be undone`.
 
 ## 6. Shell menu commands
 
-Phase 7 adds two commands on supported archives. Both are opt-in and removed on uninstall.
+Phase 7 adds two commands on supported archives. Both are opt-in and removed on uninstall. The app has them already:
+`tinker-archive --extract-here <archive>` and `tinker-archive --extract-to <archive>`, which the menu entries are to run.
+Cancelling a password it asks for closes the window: nothing was written.
 
 | Command | Result |
 |---|---|
@@ -388,7 +390,8 @@ On a Mac the drag starts and the app carries on. No real drag has been tried the
 - A button held through staging into a real drag has not been tried by hand
   ([report](gui-spike.md#hand-tests)). If it does not work, use the `Drag again` path every time.
 - Over 1 GB unpacked, or unknown: do not stage. Facts: `Too large to drag. Press Extract instead.`
-- A password or an error during staging uses the same sheets and states as extracting.
+- A password or an error during staging uses the same sheets and states as extracting. If only some entries fail,
+  nothing is dragged and the facts say `Couldn’t get that ready to drag. Press Extract instead.`
 - Dragging always copies. The target application handles name clashes.
 - Dropping staged files on the app's own window does nothing. Recognise them by their path.
 
@@ -496,6 +499,10 @@ leaves it with `Needs a password`, and `Enter` on that row asks again. If severa
 | [Not enough space](gui/png/20-disk-space-light.png), before starting | Unchanged | none | | Sheet |
 | [Disk full](gui/png/21-disk-full-light.png), during | `Stopped: Data (D:) is full. 412 of 1,284 files extracted.` | `Try again` | `Delete those files` | List |
 | Archive removed while open | `This archive has been moved or deleted` | `Open another…` | | List stays, dimmed |
+| Rows dragged, staging over 150ms | `Getting 2 items ready to drag…` | `Extract 2 items` | | List |
+| Staged, after the button was let go | `Ready. Drag again, or press Extract.` | `Extract 2 items` | | List |
+| Dragged, over 1 GB unpacked or unknown | `Too large to drag. Press Extract instead.` | `Extract 2 items` | | List |
+| Dragged, and some of it could not be extracted | `Couldn’t get that ready to drag. Press Extract instead.` | `Extract 2 items` | | List |
 
 Rules that go with the table:
 
@@ -637,7 +644,7 @@ order, then round again. With a job running, `Cancel` on the mat is part of that
 
 **The mockup components do not do all of this yet.** Slint has no focus trap, and `inert` neither moves focus out of
 what it disables nor stops menu shortcuts. Phase 5 makes these changes. The spike's `ProbeWindow` and `ProbeButton`
-([`spike.slint`](../../spikes/gui/ui/spike.slint)) show working versions of the first six.
+([`spike.slint`](https://github.com/tinkerindustries/tinker-archive/blob/cf28768069a83c48dc4f330f2f882d3eeb51e07d/spikes/gui/ui/spike.slint)) show working versions of the first six.
 
 - A sheet takes focus in `init`: the password field, or the first button. Until then the arrow keys and `Space` still
   reach the list.
@@ -707,8 +714,9 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 - **Known gaps in the first version:** no roles for heading, dialog or tree; no Windows high-contrast theme; the
   background is still visible to a screen reader's browse mode while a sheet is open; a typed password is held in a
   Slint string, which is freed but not wiped (the app empties the field as soon as the sheet closes, and its own copy is
-  wiped); and no low-space question before several archives are extracted at once, only before one. Record these in
-  the README.
+  wiped); no low-space question before several archives are extracted at once, only before one; and the software
+  renderer leaves a blank where no font that Slint chose has a character (seen with mathematical script letters on
+  Windows, and with circled letters too on macOS), where FemtoVG draws a box. Record these in the README.
 - **Checked so far:** the tree was read through Windows UI Automation and macOS NSAccessibility. No screen reader has
   been run.
 
@@ -739,7 +747,7 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   under `Show more options`. Phase 7 starts with the registry, and may add a sparse package once there is a certificate.
 - **macOS:** a double-clicked file arrives as `application:openURLs:`, not as an argument. Neither Slint nor winit handles
   it. winit installs its own application delegate and panics if it is replaced, so the app adds that method to winit's
-  delegate class at run time ([`macos_open.rs`](../../spikes/gui/src/macos_open.rs)). On a Mac, files arrived this way at
+  delegate class at run time ([`macos.rs`](../../crates/gui/src/macos.rs)). On a Mac, files arrived this way at
   start, while running, two at once and opened by their type. For opening by type, build the app outside the temporary
   folder: Launch Services did not know a test app that was built there.
 - **macOS shell commands:** evaluate a Finder Sync extension against Quick Actions in phase 7. I could not confirm which
@@ -992,6 +1000,22 @@ platform.
   screen. macOS only for now, because on Windows FemtoVG was the one that dropped frames. An environment variable, not
   shown to users, overrides the choice, for tests and support. Phase 5 measures software at the default window size on a
   Mac, and at 4K if a screen is to hand, and may move the limit.
+
+**Measured in phase 5** on an Apple M5 with a 3024 x 1964 screen and macOS 26.5.1, at commit 6393a9e, with
+`cargo run --release -p tinker-archive-gui --example measure -- start` and the spike's `frames` test. Start took 166 to
+175ms with software and 268 to 292ms with FemtoVG. At the default window size software takes about 4ms a frame and drops
+none. At 1600 x 1000 it takes about 12.5ms: fast enough for 60 frames a second, not for 120. Software stays the default,
+and the limit stays at 7 million pixels.
+
+The app itself on the same machine, scrolling 100,000 rows (`cargo run --release -p tinker-archive-gui --example
+measure -- scroll`, median milliseconds to draw a frame into a buffer, presenting not included):
+
+| Window, in physical pixels | Scrolled by | Software | FemtoVG |
+|---|---|---|---|
+| 1440 x 1080, the default size | Three rows | 3.8 | 3.2 |
+| 1440 x 1080, the default size | A page | 4.1 | 3.9 |
+| 3200 x 1832 | Three rows | 13.0 | 6.7 |
+| 3200 x 1832 | A page | 13.8 | 8.2 |
 
 `unstable-winit-030` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
 winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. Keep each behind a small trait

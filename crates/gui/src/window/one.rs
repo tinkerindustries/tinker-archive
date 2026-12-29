@@ -13,12 +13,16 @@ use tinker_archive_core::{
     archive_name,
 };
 
+mod drag;
+
+use self::drag::Dragging;
 use super::source::{Source, password_question};
-use super::{Action, PickFor, Shell};
+use super::{Action, Outcome, PickFor, Shell};
 use crate::settings::{After, ExtractTo};
+use crate::single::Command;
 use crate::state::{
-    self, ClashQuestion, Finished, JobQuestion, LimitQuestion, ListProblem, Listing, Name,
-    PasswordQuestion, Phase, Preflight, Problems, Running, Stage, Taken,
+    self, ClashQuestion, DragNote, Finished, JobQuestion, LimitQuestion, ListProblem, Listing,
+    Name, PasswordQuestion, Phase, Preflight, Problems, Running, Stage, Taken,
 };
 use crate::strings as s;
 use crate::text::{clean, clean_os, folder_text, path_text, split_name};
@@ -241,6 +245,7 @@ pub(crate) struct One {
     job: Job,
     /// A password asked for by the listing.
     listing_ask: Option<Ask>,
+    drag: Dragging,
     /// The entry the last typed password was for.
     answered: Option<Option<String>>,
     slow_to_open: bool,
@@ -251,6 +256,8 @@ pub(crate) struct One {
     removing: bool,
     /// `Extract` was pressed before the archive's default folder was known. Holds whether for all of it.
     waiting: Option<bool>,
+    /// For a shell command: extraction starts by itself, once enough is known.
+    start: bool,
 }
 
 impl One {
@@ -268,6 +275,11 @@ impl One {
         };
         later(SLOW_TO_OPEN, |one| one.slow_to_open = true);
         later(SLOW_TO_READ, |one| one.slow_to_read = true);
+        let mut source = source;
+        if shell.command.is_some() {
+            // The command said where: beside the archive, wherever that is.
+            source.base = Some(source.own_base());
+        }
         let mut one = Self {
             source,
             selection: model::Selection::default(),
@@ -279,12 +291,14 @@ impl One {
             placement_for: 0,
             job: Job::Idle,
             listing_ask: None,
+            drag: Dragging::default(),
             answered: None,
             slow_to_open: false,
             slow_to_read: false,
             again: None,
             removing: false,
             waiting: None,
+            start: shell.command.is_some(),
         };
         one.replan(shell);
         one
@@ -303,6 +317,9 @@ impl One {
     fn base_folder(&self, shell: &Shell) -> PathBuf {
         if let Some(chosen) = &self.chosen {
             return chosen.clone();
+        }
+        if shell.command.is_some() {
+            return self.source.own_base();
         }
         let settings = shell.app.settings.borrow();
         if settings.extract_to == ExtractTo::Fixed
@@ -323,7 +340,9 @@ impl One {
     }
 
     fn asks_each_time(&self, shell: &Shell) -> bool {
-        self.chosen.is_none() && shell.app.settings.borrow().extract_to == ExtractTo::Ask
+        self.chosen.is_none()
+            && shell.command.is_none()
+            && shell.app.settings.borrow().extract_to == ExtractTo::Ask
     }
 
     /// The top-most things that would be extracted: their names, and whether each is a folder.
@@ -364,6 +383,7 @@ impl One {
             complete,
             base: key.base.clone(),
             folder: archive_name(&self.source.path),
+            always: shell.command == Some(Command::ExtractTo),
         });
         self.planned = Some(key);
     }
@@ -379,7 +399,7 @@ impl One {
     }
 
     pub fn base_found(&mut self, shell: &mut Shell, archive: u64, folder: PathBuf) {
-        if archive == self.source.number {
+        if archive == self.source.number && shell.command.is_none() {
             self.source.base = Some(folder);
             self.replan(shell);
             if let Some(all) = self.waiting.take() {
@@ -393,10 +413,72 @@ impl One {
             self.selection = shell.model.selection();
         }
         self.replan(shell);
+        self.start_if_ready(shell);
+    }
+
+    /// A shell command extracts as soon as the list is complete, which for an index is at once, so that it can say
+    /// how far it is and ask about files that are there before writing any. What must be read to be listed starts
+    /// when it is open, and is read once.
+    fn start_if_ready(&mut self, shell: &mut Shell) {
+        if !self.start {
+            return;
+        }
+        let locked = matches!(
+            &self.source.listed,
+            Some(Err(error)) if matches!(
+                error.kind(),
+                ErrorKind::PasswordRequired | ErrorKind::WrongPassword
+            )
+        );
+        if self.source.open_error.is_some() || locked {
+            self.start = false;
+            return;
+        }
+        let streaming = self.source.opened() && !self.source.cheap && self.source.listed.is_none();
+        if self.listed(shell) || streaming {
+            self.start = false;
+            self.extract(shell, true);
+        }
+    }
+
+    pub fn path(&self) -> &std::path::Path {
+        &self.source.path
+    }
+
+    /// Nothing has been asked of it, so it can be opened again along with more.
+    pub fn untouched(&self) -> bool {
+        matches!(self.job, Job::Idle) && self.waiting.is_none()
+    }
+
+    /// How a shell command's job stands.
+    pub fn outcome(&self) -> Outcome {
+        if self.source.open_error.is_some() {
+            return Outcome::Stays;
+        }
+        if self.start || self.removing || self.waiting.is_some() || self.listing_ask.is_some() {
+            return Outcome::Working;
+        }
+        match &self.job {
+            Job::Sent(..) | Job::Asking(..) | Job::Running(_) => Outcome::Working,
+            Job::Ended(ended) => match &ended.stage {
+                Stage::Finished(finished) if finished.links_refused == 0 => Outcome::Done,
+                Stage::Cancelled { created: false, .. } => Outcome::Done,
+                _ => Outcome::Stays,
+            },
+            // Idle with nothing to do: a question was turned down, or what was made has been deleted.
+            Job::Idle if self.source.gone => Outcome::Stays,
+            Job::Idle => Outcome::Done,
+        }
+    }
+
+    /// There is a list of problems, which needs the ordinary window.
+    pub fn has_details(&self) -> bool {
+        matches!(&self.job, Job::Ended(ended) if matches!(ended.stage, Stage::Problems(_)))
     }
 
     pub fn selection_changed(&mut self, shell: &mut Shell) {
         self.selection = shell.model.selection();
+        self.drag.note = None;
         // Any change of selection returns the label to its normal state.
         if matches!(self.job, Job::Ended(_)) {
             self.job = Job::Idle;
@@ -422,8 +504,11 @@ impl One {
     /// The destination line before a job.
     fn planned_destination(&self, shell: &Shell, base: &std::path::Path) -> state::Destination {
         let (name, taken) = self.placed_name();
+        // `Extract here` puts things in the folder itself.
+        let here = shell.command == Some(Command::ExtractHere);
+        let taken = taken.filter(|_| shell.command.is_none());
         state::Destination {
-            path: path_text(base, Some(&name), &shell.app.config.places),
+            path: path_text(base, (!here).then_some(&name), &shell.app.config.places),
             taken: taken.map(|(name, is_file)| Taken {
                 name: clean_os(&name),
                 is_file,
@@ -525,13 +610,18 @@ impl One {
         }
         let question = match &self.job {
             Job::Asking(_, check) => preflight(shell, check),
-            _ => None,
+            // Staging for a drag asks here, with no job.
+            _ => self
+                .listing_ask
+                .as_ref()
+                .map(|ask| Preflight::Password(ask.question.clone())),
         };
         Stage::Browsing {
             listing,
             to,
             selected,
             question,
+            drag: self.drag.note,
         }
     }
 
@@ -540,16 +630,27 @@ impl One {
         if number != self.source.number {
             return;
         }
+        let about = match about {
+            About::Waiting | About::Started { .. } | About::Landing(_) if self.drag.pending > 0 => {
+                return;
+            }
+            // Asked for something that has been given up: dropping the question lets it go.
+            About::Password { .. } if self.drag.pending > 0 && self.drag.given_up() => return,
+            About::Check(_) if self.drag.pending > 0 => return self.staged(shell, None),
+            About::Done(done) if self.drag.pending > 0 => return self.staged(shell, Some(*done)),
+            other => other,
+        };
         let Some(about) = self.source.take(about) else {
             if self.source.listed.is_some() {
                 self.replan(shell);
             }
+            self.start_if_ready(shell);
             return;
         };
         match about {
             // Sent before the job was cancelled, and read after. Dropping it answers it, and no sheet comes up.
-            About::Password { .. } | About::Clash { .. }
-                if matches!(&self.job, Job::Running(run) if run.cancel.is_cancelled()) => {}
+            About::Password { .. } | About::Clash { .. } if matches!(&self.job, Job::Running(run) if run.cancel.is_cancelled()) =>
+                {}
             About::Password { asked, reply } => {
                 let remembered = !shell
                     .passwords
@@ -602,6 +703,14 @@ impl One {
             }
             About::Waiting => self.start(None),
             About::Started { progress } => self.start(Some(progress)),
+            About::Landing(placement) => {
+                if shell.command != Some(Command::ExtractHere)
+                    && let Job::Running(run) = &mut self.job
+                {
+                    let places = &shell.app.config.places;
+                    run.spec.to.path = path_text(&run.spec.base, Some(&placement.name), places);
+                }
+            }
             About::Done(done) => self.finished(shell, *done),
             About::Gone => self.source.gone = true,
             _ => {}
@@ -803,7 +912,9 @@ impl One {
         };
         let clean_finish =
             matches!(&stage, Stage::Finished(f) if f.links_refused == 0) && report.failed == 0;
-        let show_and_close = shell.app.settings.borrow().after == After::ShowAndClose;
+        // What happens at the end is not asked of the settings by a shell command.
+        let show_and_close =
+            shell.command.is_none() && shell.app.settings.borrow().after == After::ShowAndClose;
         if clean_finish && show_and_close {
             shell.act(Action::Reveal(reveal.clone()));
             shell.act(Action::Close);
@@ -883,6 +994,16 @@ impl One {
     }
 
     fn extract_into(&mut self, shell: &mut Shell, all: bool, base: PathBuf) {
+        let spec = self.spec(shell, all, base);
+        // Extraction reads the archive itself: it need not wait for the list.
+        if self.source.listed.is_none() {
+            self.source.engine.stop_listing();
+        }
+        self.send(spec);
+    }
+
+    /// What extracting into `base` would be: everything, or the selection.
+    fn spec(&mut self, shell: &mut Shell, all: bool, base: PathBuf) -> Box<Spec> {
         let listed = self.listed(shell) && matches!(self.source.listed, Some(Ok(())));
         let selection = if all {
             model::Selection::default()
@@ -893,6 +1014,12 @@ impl One {
         let tree = shell.model.tree();
         let folder = archive_name(&self.source.path);
         let destination = match &self.placement {
+            _ if shell.command == Some(Command::ExtractHere) => Destination::Folder(base.clone()),
+            _ if shell.command == Some(Command::ExtractTo) => Destination::Unused {
+                base: base.clone(),
+                folder,
+                always_folder: true,
+            },
             Some(placement) if self.use_existing && placement.taken.is_some() => {
                 if placement.in_folder {
                     Destination::Named {
@@ -928,7 +1055,7 @@ impl One {
             .filter(|s| s.one_is_a_file)
             .and_then(|_| top_files().next())
             .map(|node| node.name.to_string());
-        let spec = Box::new(Spec {
+        Box::new(Spec {
             all,
             entries: (!all).then_some(selection.entries),
             relative_to: selection.base,
@@ -945,15 +1072,11 @@ impl One {
                 space: true,
                 clashes: merging,
             },
-        });
-        // Extraction reads the archive itself: it need not wait for the list.
-        if self.source.listed.is_none() {
-            self.source.engine.stop_listing();
-        }
-        self.send(spec);
+        })
     }
 
     fn send(&mut self, spec: Box<Spec>) {
+        self.drag.give_up();
         let cancel = CancelToken::new();
         self.source.engine.extract(spec.request(cancel.clone()));
         self.job = Job::Sent(spec, cancel);
@@ -1249,11 +1372,16 @@ impl One {
 
     /// Something is still being written or deleted. A window that closes waits for it before the program ends.
     pub fn unfinished(&self) -> bool {
-        self.removing || matches!(self.job, Job::Sent(..) | Job::Running(_))
+        self.removing
+            || self.drag.pending > 0
+            || matches!(self.job, Job::Sent(..) | Job::Running(_))
     }
 
     /// Stops reading, for a window that has closed.
-    pub fn abandon(&self) {
+    pub fn abandon(&mut self) {
+        // A thread that waits for a password is let go, or the engine would never answer.
+        self.listing_ask = None;
+        self.drag.give_up();
         self.source.engine.abandon();
     }
 

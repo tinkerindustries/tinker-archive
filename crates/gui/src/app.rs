@@ -3,11 +3,11 @@
 //!
 //! Everything here runs on the UI thread. Tests make an [`App`] with their own [`Config`] and drive its windows.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use slint::ComponentHandle;
@@ -16,8 +16,10 @@ use slint::winit_030::{EventResult, WinitWindowAccessor};
 use tinker_archive_core as engine;
 use tinker_archive_core::{JobPool, default_memory_budget};
 
+use crate::dragout::{self, DragOut};
 use crate::drop::DropEvent;
 use crate::settings::Settings;
+use crate::single::{Command, Primary, Request};
 use crate::state::WindowState;
 use crate::text::Places;
 use crate::window::Window;
@@ -31,6 +33,12 @@ const EMPTY_SIZE: (u32, u32) = (560, 400);
 const JOBS: usize = 2;
 /// The longest a closed window is waited for while it stops a job or deletes files.
 const LEAVE_WITHIN: Duration = Duration::from_secs(60);
+/// Launches with the same command that come this close together share a window.
+const JOINS_WITHIN: Duration = Duration::from_millis(400);
+/// And no more join it after this, however close they keep coming.
+const JOINS_FOR: Duration = Duration::from_secs(2);
+/// The window of a shell command, which has the label and nothing under it.
+const JOB_SIZE: (u32, u32) = (440, 150);
 /// What the file picker offers as archives. The content decides what a file is, so `All files` is there too.
 const EXTENSIONS: [&str; 8] = ["zip", "7z", "rar", "tar", "gz", "tgz", "001", "jar"];
 
@@ -99,6 +107,12 @@ pub struct Config {
     pub downloads: Option<PathBuf>,
     /// Where the settings and the licence notices are kept.
     pub settings_dir: Option<PathBuf>,
+    /// Drags files out of a window. `None` where that cannot be done, and nothing then says it can.
+    pub dragger: Option<Rc<dyn DragOut>>,
+    /// The system's temporary folder, where what is dragged out is staged.
+    pub temporary: PathBuf,
+    /// The system's text size, from 1. Read once: a change takes effect at the next start.
+    pub text_scale: f32,
 }
 
 impl Config {
@@ -113,8 +127,62 @@ impl Config {
             },
             downloads: platform::downloads(),
             settings_dir: platform::config_dir(),
+            dragger: dragout::system(),
+            temporary: std::env::temp_dir(),
+            // `TKA_TEXT_SCALE` tries another without changing the system. Not shown to users.
+            text_scale: std::env::var("TKA_TEXT_SCALE")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .map_or_else(platform::text_scale, |scale: f32| scale.clamp(1.0, 2.25)),
         }
     }
+}
+
+/// What later launches ask for, between the thread that hears them and the thread of the windows.
+#[derive(Clone, Default)]
+pub struct Mailbox(Arc<Mutex<Vec<Request>>>);
+
+impl Mailbox {
+    /// Leaves a request, and wakes the windows' thread.
+    pub fn deliver(&self, request: Request) {
+        self.lock().push(request);
+        // Before there is an event loop this fails, and `App::run` reads the mailbox when it starts.
+        let _ = slint::invoke_from_event_loop(|| {
+            if let Some(app) = CURRENT.with(|current| current.borrow().upgrade()) {
+                app.take_requests();
+            }
+        });
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Vec<Request>> {
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// The window that launches arriving now may still join.
+struct Burst {
+    window: u64,
+    /// Which burst, so that the two-second limit of an older one does not end it.
+    serial: u64,
+    /// How many have joined, so that only the latest 400ms counts.
+    joined: u64,
+}
+
+/// Files of a shell command that is waiting for more of them.
+struct Group {
+    command: Command,
+    paths: Vec<PathBuf>,
+    serial: u64,
+    joined: u64,
+}
+
+/// Runs `then` on the app after `delay`, if it is still there.
+fn later(delay: Duration, then: impl FnOnce(&Rc<Inner>) + 'static) {
+    slint::Timer::single_shot(delay, move || {
+        if let Some(app) = CURRENT.with(|current| current.borrow().upgrade()) {
+            then(&app);
+        }
+    });
 }
 
 /// Not dropped where it is closed: that may be in a callback of the window itself.
@@ -131,6 +199,14 @@ pub(crate) struct Inner {
     leaving: RefCell<Vec<Rc<Window>>>,
     /// [`App::run`] is running the event loop, so ending it is ours to do.
     running: Cell<bool>,
+    /// The pipe or socket, if this is the instance that stays.
+    primary: RefCell<Option<Primary>>,
+    pub mailbox: Mailbox,
+    /// How wide the list's widest date is, once a window has measured it.
+    pub widest_date: OnceCell<f32>,
+    burst: RefCell<Option<Burst>>,
+    groups: RefCell<Vec<Group>>,
+    serials: Cell<u64>,
     last: Cell<u64>,
     /// The first error of making a window, for the program to report.
     failed: RefCell<Option<slint::PlatformError>>,
@@ -162,12 +238,188 @@ impl Inner {
 
     /// Ends the event loop once nothing is left to do.
     fn quit_if_idle(&self) {
-        if self.running.get()
-            && self.windows.borrow().is_empty()
-            && self.leaving.borrow().is_empty()
+        if !self.running.get()
+            || !self.windows.borrow().is_empty()
+            || !self.leaving.borrow().is_empty()
+            || !self.groups.borrow().is_empty()
         {
-            let _ = slint::quit_event_loop();
+            return;
         }
+        // A launch that is half-way through handing over is waited for.
+        let free = self
+            .primary
+            .borrow()
+            .as_ref()
+            .is_none_or(|primary| primary.try_close(|| self.mailbox.lock().is_empty()));
+        if free {
+            let _ = slint::quit_event_loop();
+        } else {
+            later(Duration::from_millis(50), |app| app.quit_if_idle());
+        }
+    }
+
+    fn serial(&self) -> u64 {
+        self.serials.set(self.serials.get() + 1);
+        self.serials.get()
+    }
+
+    fn take_requests(self: &Rc<Self>) {
+        let requests = std::mem::take(&mut *self.mailbox.lock());
+        for request in requests {
+            self.request(request);
+        }
+    }
+
+    /// What a launch asked for: this one's own, one handed over, or files from the Finder.
+    pub fn request(self: &Rc<Self>, request: Request) {
+        match request.command {
+            _ if request.paths.is_empty() => self.show_empty(),
+            Command::Open => self.open_joining(request.paths),
+            command => self.group(command, request.paths),
+        }
+    }
+
+    fn empty_window(&self) -> Option<Rc<Window>> {
+        self.windows
+            .borrow()
+            .iter()
+            .find(|w| matches!(w.state(), WindowState::Empty { .. }))
+            .cloned()
+    }
+
+    fn show_empty(self: &Rc<Self>) {
+        match self.empty_window() {
+            Some(window) => to_front(&window),
+            None => self.open_window(Vec::new()),
+        }
+    }
+
+    /// Opens `paths` in the window that launches are still joining, or in an empty one, or in a new one.
+    fn open_joining(self: &Rc<Self>, paths: Vec<PathBuf>) {
+        let burst = self.burst.borrow().as_ref().map(|burst| burst.window);
+        let joined = burst
+            .and_then(|id| self.windows.borrow().iter().find(|w| w.id == id).cloned())
+            .filter(|window| window.join(paths.clone()));
+        if let Some(window) = joined {
+            let next = self.serial();
+            if let Some(burst) = self.burst.borrow_mut().as_mut() {
+                burst.joined = next;
+            }
+            later(JOINS_WITHIN, move |app| {
+                app.burst.borrow_mut().take_if(|burst| burst.joined == next);
+            });
+            to_front(&window);
+            return;
+        }
+        let window = match self.empty_window() {
+            Some(window) => {
+                window.open(paths);
+                to_front(&window);
+                window.id
+            }
+            None => {
+                self.open_window(paths);
+                self.last.get()
+            }
+        };
+        let serial = self.serial();
+        *self.burst.borrow_mut() = Some(Burst {
+            window,
+            serial,
+            joined: serial,
+        });
+        later(JOINS_WITHIN, move |app| {
+            app.burst
+                .borrow_mut()
+                .take_if(|burst| burst.joined == serial);
+        });
+        later(JOINS_FOR, move |app| {
+            app.burst
+                .borrow_mut()
+                .take_if(|burst| burst.serial == serial);
+        });
+    }
+
+    /// Explorer starts a process for each selected file: a command waits a moment for the others.
+    fn group(self: &Rc<Self>, command: Command, paths: Vec<PathBuf>) {
+        let next = self.serial();
+        let new = {
+            let mut groups = self.groups.borrow_mut();
+            match groups.iter_mut().find(|group| group.command == command) {
+                Some(group) => {
+                    group.paths.extend(paths);
+                    group.joined = next;
+                    None
+                }
+                None => {
+                    groups.push(Group {
+                        command,
+                        paths,
+                        serial: next,
+                        joined: next,
+                    });
+                    Some(next)
+                }
+            }
+        };
+        later(JOINS_WITHIN, move |app| app.run_group(|g| g.joined == next));
+        if let Some(serial) = new {
+            later(JOINS_FOR, move |app| app.run_group(|g| g.serial == serial));
+        }
+    }
+
+    fn run_group(self: &Rc<Self>, wanted: impl Fn(&Group) -> bool) {
+        let group = {
+            let mut groups = self.groups.borrow_mut();
+            let at = groups.iter().position(wanted);
+            at.map(|at| groups.remove(at))
+        };
+        if let Some(group) = group {
+            self.open_job(group.command, group.paths);
+        }
+    }
+
+    /// The window of a shell command. It is not shown until there is a reason to.
+    fn open_job(self: &Rc<Self>, command: Command, paths: Vec<PathBuf>) {
+        if let Some(window) = self.new_window(JOB_SIZE) {
+            window.start_job(command, paths);
+        }
+        self.quit_if_idle();
+    }
+
+    /// A window that is made and sized, and not yet shown.
+    fn new_window(self: &Rc<Self>, (width, height): (u32, u32)) -> Option<Rc<Window>> {
+        let id = self.last.get() + 1;
+        self.last.set(id);
+        let window = match Window::new(self, id) {
+            Ok(window) => window,
+            Err(error) => {
+                self.failed.borrow_mut().get_or_insert(error);
+                return None;
+            }
+        };
+        window
+            .ui
+            .window()
+            .set_size(slint::LogicalSize::new(width as f32, height as f32));
+        window
+            .ui
+            .global::<ui::Theme>()
+            .set_reduce_motion(REDUCE_MOTION.load(Ordering::Relaxed));
+        self.windows.borrow_mut().push(window.clone());
+        Some(window)
+    }
+
+    pub fn show_window(&self, window: &Window) {
+        if let Err(error) = window.ui.show() {
+            self.failed.borrow_mut().get_or_insert(error);
+        }
+        crate::textsize::follow(&window.ui, self.config.text_scale);
+        #[cfg(target_os = "macos")]
+        if crate::backend::renderer() == "femtovg" {
+            once_created(&window.ui, |ui| crate::macos::use_srgb(ui.window()));
+        }
+        to_front(window);
     }
 
     pub fn waker(&self, id: u64) -> Waker {
@@ -186,32 +438,15 @@ impl Inner {
     }
 
     pub fn open_window(self: &Rc<Self>, paths: Vec<PathBuf>) {
-        let id = self.last.get() + 1;
-        self.last.set(id);
-        let window = match Window::new(self, id) {
-            Ok(window) => window,
-            Err(error) => {
-                self.failed.borrow_mut().get_or_insert(error);
-                return;
-            }
-        };
-        let (width, height) = if paths.is_empty() {
+        let size = if paths.is_empty() {
             EMPTY_SIZE
         } else {
             self.archive_size()
         };
-        window
-            .ui
-            .window()
-            .set_size(slint::LogicalSize::new(width as f32, height as f32));
-        window
-            .ui
-            .global::<ui::Theme>()
-            .set_reduce_motion(REDUCE_MOTION.load(Ordering::Relaxed));
-        self.windows.borrow_mut().push(window.clone());
-        if let Err(error) = window.ui.show() {
-            self.failed.borrow_mut().get_or_insert(error);
-        }
+        let Some(window) = self.new_window(size) else {
+            return;
+        };
+        self.show_window(&window);
         if !paths.is_empty() {
             window.open(paths);
         }
@@ -230,7 +465,10 @@ impl Inner {
         };
         let Some(window) = removed else { return };
         let shown = window.ui.window();
-        if !matches!(window.state(), WindowState::Empty { .. }) && !shown.is_maximized() {
+        if !matches!(window.state(), WindowState::Empty { .. })
+            && !window.is_job()
+            && !shown.is_maximized()
+        {
             let size = shown.size().to_logical(shown.scale_factor());
             self.settings.borrow_mut().window = Some((size.width as u32, size.height as u32));
             self.save_settings();
@@ -277,8 +515,35 @@ impl Inner {
 /// The app. Its windows go when it does.
 pub struct App(Rc<Inner>);
 
+/// Runs `then` once the system's window exists. A window made while the app is running has none yet when it is shown,
+/// nor by the next turn of the event loop.
+pub(crate) fn once_created(ui: &ui::AppWindow, then: impl FnOnce(&ui::AppWindow) + 'static) {
+    let ui = ui.clone_strong();
+    // Without an event loop, or on a backend that is not winit, there is nothing to do it to.
+    let _ = slint::spawn_local(async move {
+        if ui.window().winit_window().await.is_ok() {
+            then(&ui);
+        }
+    });
+}
+
+/// Brings a window to the front, as far as the system allows: the launch that asked has passed the right on.
+fn to_front(window: &Window) {
+    once_created(&window.ui, |ui| {
+        ui.window().with_winit_window(|w| {
+            w.set_minimized(false);
+            w.focus_window();
+        });
+    });
+}
+
 impl App {
     pub fn new(config: Config) -> Self {
+        Self::with_mailbox(config, Mailbox::default())
+    }
+
+    /// With the mailbox that the pipe or socket already delivers to.
+    pub fn with_mailbox(config: Config, mailbox: Mailbox) -> Self {
         let settings = Settings::load(config.settings_dir.as_deref());
         let threads = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
         let inner = Rc::new(Inner {
@@ -288,11 +553,27 @@ impl App {
             windows: RefCell::new(Vec::new()),
             leaving: RefCell::new(Vec::new()),
             running: Cell::new(false),
+            primary: RefCell::new(None),
+            mailbox,
+            widest_date: OnceCell::new(),
+            burst: RefCell::new(None),
+            groups: RefCell::new(Vec::new()),
+            serials: Cell::new(0),
             last: Cell::new(0),
             failed: RefCell::new(None),
         });
         CURRENT.with(|current| *current.borrow_mut() = Rc::downgrade(&inner));
         Self(inner)
+    }
+
+    /// Keeps the pipe or socket for as long as there is something to do.
+    pub fn stay(&self, primary: Primary) {
+        *self.0.primary.borrow_mut() = Some(primary);
+    }
+
+    /// What a launch asked for.
+    pub fn request(&self, request: Request) {
+        self.0.request(request);
     }
 
     /// Opens a window on `paths`: an empty one for none, a list for several.
@@ -374,6 +655,30 @@ impl App {
     }
 
     /// Asks the system about reduced motion, on a thread of its own, and tells the windows.
+    /// Takes the files that the Finder, the Dock or `open` hand to a Mac app. `heard` is told of each group. Call
+    /// before [`App::run`].
+    pub fn watch_opened_files(&self, heard: impl Fn(&Request) + 'static) {
+        #[cfg(target_os = "macos")]
+        {
+            let app = Rc::downgrade(&self.0);
+            let watching = crate::macos::watch(move |paths| {
+                if let Some(app) = app.upgrade() {
+                    let request = Request {
+                        command: Command::Open,
+                        paths,
+                    };
+                    heard(&request);
+                    app.request(request);
+                }
+            });
+            if let Err(why) = watching {
+                eprintln!("tinker-archive: files from the Finder will not arrive: {why}");
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = heard;
+    }
+
     pub fn watch_motion(&self) {
         let spawned = std::thread::Builder::new()
             .name("motion".to_owned())
@@ -400,6 +705,8 @@ impl App {
             return Err(error);
         }
         self.0.running.set(true);
+        // What arrived before there was an event loop to tell.
+        later(Duration::ZERO, |app| app.take_requests());
         slint::run_event_loop_until_quit()
     }
 }

@@ -34,8 +34,9 @@ struct Pending {
     dropped: Vec<PathBuf>,
 }
 
-/// Sends drops on `window` to it. This takes the window's one winit event hook.
-pub(crate) fn watch(window: &Rc<Window>) {
+/// Sends drops on `window` to it, and keeps its zoom when it moves to a screen with another scale. This takes the
+/// window's one winit event hook.
+pub(crate) fn watch(window: &Rc<Window>, zoom: f32) {
     let pending = Rc::new(RefCell::new(Pending::default()));
     let weak = Rc::downgrade(window);
     let tell = Rc::new(move |event| {
@@ -43,6 +44,7 @@ pub(crate) fn watch(window: &Rc<Window>) {
             window.dropped(event);
         }
     });
+    let weak_ui = window.ui.as_weak();
     window.ui.window().on_winit_window_event(move |_, event| {
         match event {
             WindowEvent::HoveredFile(path) => {
@@ -75,6 +77,15 @@ pub(crate) fn watch(window: &Rc<Window>) {
                         tell(DropEvent::Dropped(files));
                     });
                 }
+            }
+            WindowEvent::ScaleFactorChanged { .. } if zoom != 1.0 => {
+                // Slint sets the screen's scale after this returns, so ours goes on afterwards.
+                let weak = weak_ui.clone();
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(ui) = weak.upgrade() {
+                        crate::textsize::apply(&ui, zoom);
+                    }
+                });
             }
             _ => {}
         }

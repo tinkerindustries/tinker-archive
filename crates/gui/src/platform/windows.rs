@@ -12,6 +12,7 @@ use windows_sys::Win32::Globalization::{
     LOCALE_STHOUSAND, TIME_NOSECONDS,
 };
 use windows_sys::Win32::System::Com::{CoInitializeEx, CoTaskMemFree, CoUninitialize};
+use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows_sys::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToTzSpecificLocalTime};
 use windows_sys::Win32::UI::Shell::{
     FOLDERID_Desktop, FOLDERID_Documents, FOLDERID_Downloads, ILFree, SHFILEINFOW,
@@ -33,6 +34,32 @@ fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
 fn from_wide(buffer: &[u16]) -> OsString {
     let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
     OsString::from_wide(&buffer[..end])
+}
+
+/// The text size of Settings, Accessibility. 1.0 when it has never been changed.
+pub fn text_scale() -> f32 {
+    let key = wide("Software\\Microsoft\\Accessibility");
+    let value = wide("TextScaleFactor");
+    let mut percent = 100u32;
+    let mut size = size_of::<u32>() as u32;
+    // SAFETY: both names end in a null, `percent` is as large as `size` says, and only a DWORD is accepted.
+    let read = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            key.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&raw mut percent).cast(),
+            &mut size,
+        )
+    };
+    let percent = if read == 0 {
+        percent.clamp(100, 225)
+    } else {
+        100
+    };
+    percent as f32 / 100.0
 }
 
 pub fn numbers() -> Numbers {

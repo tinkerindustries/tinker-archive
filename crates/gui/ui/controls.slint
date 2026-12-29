@@ -194,6 +194,15 @@ export component RadioRow inherits HorizontalLayout {
     Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
 }
 
+export enum EditCommand { cut, copy, paste }
+
+// What the Edit menu on macOS asks of whichever text field has the keyboard.
+export global Editing {
+    in-out property <EditCommand> command;
+    // Counts up with each one.
+    in-out property <int> request;
+}
+
 export component TextField inherits Rectangle {
     in-out property <string> text <=> input.text;
     in property <string> placeholder;
@@ -250,6 +259,13 @@ export component TextField inherits Rectangle {
                     return reject;
                 }
                 input := TextInput {
+                    property <int> edit-request: Editing.request;
+                    changed edit-request => {
+                        if !self.has-focus { return; }
+                        if Editing.command == EditCommand.cut { self.cut(); }
+                        else if Editing.command == EditCommand.copy { self.copy(); }
+                        else { self.paste(); }
+                    }
                     accessible-role: none;
                     width: 100%;
                     height: 100%;

@@ -35,6 +35,11 @@ pub fn numbers() -> Numbers {
     system::numbers()
 }
 
+/// How much larger the system wants text, from 1 to 2.25. Only Windows has a setting that a program can read.
+pub fn text_scale() -> f32 {
+    system::text_scale()
+}
+
 /// The system's short date and time, or nothing.
 pub fn format_time(time: SystemTime) -> String {
     system::format_time(time).unwrap_or_default()

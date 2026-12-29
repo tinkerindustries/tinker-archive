@@ -211,7 +211,18 @@ fn archive(label: &mut Label, stage: &Stage) {
             to,
             selected,
             question,
-        } => browsing(label, listing, to, *selected, question.is_some()),
+            drag,
+        } => {
+            browsing(label, listing, to, *selected, question.is_some());
+            if let Some(note) = drag {
+                label.facts = match note {
+                    DragNote::Getting(items) => s::getting_ready(*items),
+                    DragNote::Ready => s::READY_TO_DRAG.into(),
+                    DragNote::TooLarge => s::TOO_LARGE_TO_DRAG.into(),
+                    DragNote::Failed => s::COULD_NOT_STAGE.into(),
+                };
+            }
+        }
         Stage::Locked { format } => {
             label.facts = s::facts_locked(format);
             label.primary = s::ENTER_PASSWORD.into();
@@ -569,6 +580,7 @@ impl SheetText {
     fn preflight(question: &Preflight) -> Self {
         match question {
             Preflight::Clash(clash) => Self::clash(clash, s::CANCEL),
+            Preflight::Password(password) => Self::password(password),
             Preflight::LowSpace { disk, needed, free } => Self::notice(
                 &s::low_space_heading(disk),
                 s::low_space_body(*needed, *free),
@@ -747,6 +759,7 @@ mod tests {
             to: to("Iceland trip"),
             selected,
             question: None,
+            drag: None,
         })
     }
 
@@ -862,6 +875,7 @@ mod tests {
             to: taken.clone(),
             selected: None,
             question: None,
+            drag: None,
         });
         let folder = label(&state);
         assert_eq!(
@@ -879,6 +893,7 @@ mod tests {
             to: taken,
             selected: None,
             question: None,
+            drag: None,
         });
         let file = label(&state);
         assert_eq!(
@@ -1074,6 +1089,7 @@ mod tests {
             to: to("Iceland trip"),
             selected: None,
             question: Some(Preflight::Clash(clash.clone())),
+            drag: None,
         });
         expect(&before, "ZIP, 1,284 files, 3.2 GB unpacked", "", "");
         let asked = sheet(&before).expect("a sheet");
@@ -1188,6 +1204,7 @@ mod tests {
                 needed: 3_200_000_000,
                 free: 1_100_000_000,
             }),
+            drag: None,
         });
         expect(&space, "ZIP, 1,284 files, 3.2 GB unpacked", "", "");
         let asked = sheet(&space).expect("a sheet");
@@ -1246,5 +1263,31 @@ mod tests {
             &s::show_in_explorer(),
             "",
         );
+    }
+
+    #[test]
+    fn what_a_drag_says_takes_the_place_of_the_facts() {
+        for (note, facts) in [
+            (DragNote::Getting(2), "Getting 2 items ready to drag…"),
+            (DragNote::Getting(1), "Getting 1 item ready to drag…"),
+            (DragNote::Ready, "Ready. Drag again, or press Extract."),
+            (
+                DragNote::TooLarge,
+                "Too large to drag. Press Extract instead.",
+            ),
+            (
+                DragNote::Failed,
+                "Couldn’t get that ready to drag. Press Extract instead.",
+            ),
+        ] {
+            let state = archive(Stage::Browsing {
+                listing: zip(),
+                to: to("Iceland trip"),
+                selected: None,
+                question: None,
+                drag: Some(note),
+            });
+            expect(&state, facts, "Extract all", "");
+        }
     }
 }

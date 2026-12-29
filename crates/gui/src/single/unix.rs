@@ -1,6 +1,9 @@
-//! A socket in a folder only this user can enter. A lock file decides who is the running instance,
-//! so a socket left behind by a crash is not mistaken for a live one. Both files stay on disk after
-//! the process ends, so every start has to cope with finding them.
+//! A socket in a folder only this user can enter. A lock file decides who is the running instance, so a socket left
+//! behind by a crash is not mistaken for a live one. Both files stay on disk after the process ends, so every start
+//! copes with finding them.
+
+// getuid and confstr.
+#![allow(unsafe_code)]
 
 use std::ffi::OsString;
 use std::fs::{self, DirBuilder, File, TryLockError};
@@ -13,9 +16,11 @@ use std::time::{Duration, Instant};
 
 use super::socket_names;
 
-/// The per-user temporary folder, as the system itself gives it. Not `$TMPDIR`, which is whatever
-/// the parent process says: two launches that were told differently would not find each other.
-/// There is no fallback.
+/// How long a newcomer that stalls is listened to.
+const PATIENCE: Duration = Duration::from_secs(1);
+
+/// The per-user temporary folder, as the system itself gives it. Not `$TMPDIR`, which is whatever the parent process
+/// says: two launches that were told differently would not find each other. There is no fallback.
 #[cfg(target_os = "macos")]
 fn base() -> io::Result<PathBuf> {
     let mut buffer = [0u8; 1024];
@@ -39,19 +44,21 @@ fn base() -> io::Result<PathBuf> {
 /// `$XDG_RUNTIME_DIR`, or the temporary folder where there is none.
 #[cfg(not(target_os = "macos"))]
 fn base() -> io::Result<PathBuf> {
-    Ok(std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from))
+    Ok(std::env::var_os("XDG_RUNTIME_DIR")
+        .filter(|folder| !folder.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from))
 }
 
-/// The folder for the socket and the lock. Its name carries the user ID in case the folder it is in
-/// is shared, and it is used only if nobody else can enter it.
+/// The folder for the socket and the lock. Its name carries the user ID in case the folder it is in is shared, and it
+/// is used only if it is this user's and nobody else can enter it.
 fn folder() -> io::Result<PathBuf> {
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
     let folder = base()?.join(socket_names::folder(uid));
     match DirBuilder::new().mode(0o700).create(&folder) {
         Ok(()) => {}
-        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
-        Err(e) => return Err(e),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(error),
     }
     // Someone else may have made it first, in a shared temporary folder.
     let found = fs::symlink_metadata(&folder)?;
@@ -81,14 +88,14 @@ pub fn listen(name: &str) -> io::Result<Option<Listener>> {
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(None),
-        Err(TryLockError::Error(e)) => return Err(e),
+        Err(TryLockError::Error(error)) => return Err(error),
     }
     let path = folder.join(socket_names::file(name, "sock"));
     // Whoever made it is gone, or we would not have the lock.
     let _ = fs::remove_file(&path);
     // Says which path, since the likeliest reason is its length.
     let socket = UnixListener::bind(&path)
-        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
+        .map_err(|error| io::Error::new(error.kind(), format!("{}: {error}", path.display())))?;
     Ok(Some(Listener {
         socket,
         _lock: lock,
@@ -97,11 +104,14 @@ pub fn listen(name: &str) -> io::Result<Option<Listener>> {
 
 impl Listener {
     pub fn accept(self, mut each: impl FnMut(UnixStream)) {
-        for stream in self.socket.incoming().flatten() {
-            // A newcomer that stalls is dropped, not waited for.
-            let patience = Some(Duration::from_secs(1));
-            if stream.set_read_timeout(patience).is_ok()
-                && stream.set_write_timeout(patience).is_ok()
+        for stream in self.socket.incoming() {
+            let Ok(stream) = stream else {
+                // Out of file descriptors, say. Do not spin.
+                std::thread::sleep(Duration::from_millis(50));
+                continue;
+            };
+            if stream.set_read_timeout(Some(PATIENCE)).is_ok()
+                && stream.set_write_timeout(Some(PATIENCE)).is_ok()
             {
                 each(stream);
             }
@@ -116,15 +126,15 @@ pub fn connect(name: &str, patience: Duration) -> io::Result<UnixStream> {
     let stream = loop {
         match UnixStream::connect(&path) {
             Ok(stream) => break stream,
-            Err(e)
+            Err(error)
                 if matches!(
-                    e.kind(),
+                    error.kind(),
                     io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
                 ) && started.elapsed() < patience =>
             {
                 std::thread::sleep(Duration::from_millis(5));
             }
-            Err(e) => return Err(e),
+            Err(error) => return Err(error),
         }
     };
     stream.set_read_timeout(Some(patience))?;
@@ -132,27 +142,19 @@ pub fn connect(name: &str, patience: Duration) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-/// For the tests: removes what instances of `name` left behind, and the folder if that empties it.
-/// Only once they have all ended. Removing a held lock lets a second instance lock a new file of
-/// the same name, so the app itself must never do this.
-pub fn remove_leftovers(name: &str) -> io::Result<()> {
-    let folder = folder()?;
-    for extension in ["sock", "lock"] {
-        match fs::remove_file(folder.join(socket_names::file(name, extension))) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-            _ => {}
-        }
-    }
-    // Fails while another run's files are in it, which is fine.
-    let _ = fs::remove_dir(folder);
-    Ok(())
-}
-
-/// The folder's permissions, for the test.
-pub fn security_description(_name: &str) -> io::Result<String> {
+pub fn security(_name: &str) -> io::Result<String> {
     let folder = folder()?;
     let mode = fs::metadata(&folder)?.mode() & 0o777;
-    Ok(format!("{} mode {mode:o}", folder.display()))
+    Ok(format!("mode {mode:o}"))
+}
+
+pub fn remove_leftovers(name: &str) {
+    let Ok(folder) = folder() else { return };
+    for extension in ["sock", "lock"] {
+        let _ = fs::remove_file(folder.join(socket_names::file(name, extension)));
+    }
+    // Fails while other files are in it, which is fine.
+    let _ = fs::remove_dir(folder);
 }
 
 pub fn path_bytes(path: &Path) -> Vec<u8> {

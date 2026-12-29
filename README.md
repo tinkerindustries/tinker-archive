@@ -6,6 +6,33 @@ It opens **ZIP, tar, gzip, 7z and RAR**. It only extracts: it does not create ar
 
 > Early development. See [docs/PLAN.md](docs/PLAN.md) for what is built and what is next.
 
+## The desktop app
+
+    cargo build --release -p tinker-archive-gui
+
+It needs Rust 1.95, and on Linux `pkg-config` and `libfontconfig-dev`. The program is `tinker-archive`. On macOS,
+`crates/gui/scripts/bundle-macos.sh` makes an app bundle for development, so that the Finder can hand it files.
+Installers and the file manager's menu entries are not built yet.
+
+[![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
+
+The app's interface is built with [Slint](https://slint.dev), under its Royalty-free licence.
+
+### Known gaps in the first version
+
+- Screen readers: there are no roles for headings, dialogs or the folder tree, and what is behind an open sheet can
+  still be reached in browse mode. No screen reader has been tried.
+- There is no Windows high-contrast theme.
+- A typed password is held in a string of Slint's, which is freed but not wiped. The app empties the field when the
+  sheet closes, and wipes its own copy.
+- Before several archives are extracted at once there is no question about low space, only before one.
+- Windows' text size is read when the app starts: a change takes effect at the next start.
+- Some characters in names can be drawn as blanks, mathematical script and circled letters among them, so that a name
+  can look like only its extension. What is extracted has the name as it is.
+- Linux: files cannot be dragged out, and can be dragged in only under X11.
+- Characters that the app's own font lacks are drawn with a font that Slint picks without knowing the language: the
+  Japanese comma can appear in its Chinese form, and a few accented letters have the accent too high.
+
 ## Licence
 
 tinker-archive's own code is MIT: see [LICENSE](LICENSE).

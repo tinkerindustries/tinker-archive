@@ -6,10 +6,10 @@
 
 use std::any::Any;
 use std::cell::RefCell;
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsString;
-use std::sync::{Arc, OnceLock};
-use std::time::{Duration, UNIX_EPOCH};
+use std::sync::Arc;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use slint::{Model, ModelNotify, ModelTracker, SharedString};
 use tinker_archive_core::EntryPath;
@@ -597,6 +597,14 @@ impl RowsModel {
         }
     }
 
+    /// Whether the whole of `row` is selected.
+    pub fn ticked(&self, row: usize) -> bool {
+        self.node(row).is_some_and(|id| {
+            let state = self.state.borrow();
+            tick(&state.snapshot.tree, &state.chosen, id) == 2
+        })
+    }
+
     /// What is selected, for the mat and for extraction.
     pub fn selection(&self) -> Selection {
         let state = self.state.borrow();
@@ -818,46 +826,153 @@ impl Model for RowsModel {
     }
 }
 
-/// Dates as wide as the system writes them, one a line, for the list to measure its Modified column by. The format is
-/// the user's and the digits of most fonts differ in width, so every month is written, at every third hour, with every
-/// digit in turn.
-pub fn widest_dates() -> &'static str {
-    const NEW_YEAR_2027: u64 = 1_798_761_600;
-    static WIDEST: OnceLock<String> = OnceLock::new();
-    WIDEST.get_or_init(|| {
-        let mut lines = BTreeSet::new();
-        // Late in each month, so that the day has two digits. Whatever the time zone, an hour of two digits is among
-        // them, morning and evening.
-        for month in 0..12 {
-            for hour in (0..24).step_by(3) {
-                let seconds = NEW_YEAR_2027 + (month * 30 + 27) * 86_400 + hour * 3_600;
-                let date = format_time(UNIX_EPOCH + Duration::from_secs(seconds));
-                for digit in '0'..='9' {
-                    let line = date.chars();
-                    lines.insert(
-                        line.map(|c| if c.is_ascii_digit() { digit } else { c })
-                            .collect::<String>(),
-                    );
-                }
-            }
-        }
-        lines.into_iter().collect::<Vec<_>>().join("\n")
-    })
+/// How wide the widest date is that `format` writes, by `measure`, for the list's Modified column.
+///
+/// The format is the user's: it may spell out the day of the week and the month, and the digits of most fonts differ in
+/// width. Laying out a sample of every date would cost the start of the program several milliseconds, so the widest
+/// digit is found first, then the widest day of the week, then the widest month on that day, then the widest time on
+/// that date. Each line that differs from the others is measured once.
+pub fn widest_date(
+    format: impl Fn(SystemTime) -> String,
+    mut measure: impl FnMut(&str) -> f32,
+) -> f32 {
+    const DAY: i64 = 86_400;
+    /// 1 January 2027, in days.
+    const NEW_YEAR: i64 = 20_819;
+    /// The 21st of each month of that year, counted from its first day. Where the local date is a day to either side,
+    /// it still has two digits.
+    const LATE: [i64; 12] = [20, 51, 79, 110, 140, 171, 201, 232, 263, 293, 324, 354];
+
+    let digit = ('0'..='9')
+        .map(|digit| (digit, measure(&digit.to_string().repeat(8))))
+        .max_by(|a, b| a.1.total_cmp(&b.1))
+        .map_or('0', |(digit, _)| digit);
+    let mut measured = HashMap::<String, f32>::new();
+    let mut widest = 0.0_f32;
+    let mut width = |day: i64, hour: i64| {
+        let seconds = u64::try_from(day * DAY + hour * 3_600).unwrap_or_default();
+        let line: String = format(UNIX_EPOCH + Duration::from_secs(seconds))
+            .chars()
+            .map(|c| if c.is_ascii_digit() { digit } else { c })
+            .collect();
+        let width = *measured
+            .entry(line)
+            .or_insert_with_key(|line| measure(line));
+        widest = widest.max(width);
+        width
+    };
+    // At noon, so that the local date is the same number of days from this one all through.
+    let mut pick = |days: &mut dyn Iterator<Item = i64>| {
+        days.map(|day| (day, width(day, 12)))
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .map_or(NEW_YEAR, |(day, _)| day)
+    };
+    let weekday = pick(&mut (0..7).map(|later| NEW_YEAR + LATE[0] + later));
+    let date = pick(&mut LATE.iter().map(|late| {
+        let day = NEW_YEAR + late;
+        day + (weekday - day).rem_euclid(7)
+    }));
+    // Two days of hours, which cover the whole of the local date in any time zone.
+    for hour in (-12..36).step_by(3) {
+        width(date, hour);
+    }
+    widest
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn no_date_is_longer_than_the_ones_the_column_is_measured_by() {
-        let longest = widest_dates().lines().map(|l| l.chars().count()).max();
-        // Every 11 days and 7 hours over some years.
-        for step in 0..300 {
-            let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + step * 975_600);
-            let date = format_time(time);
+    /// A width for each character, and no two alike enough to hide a wrong choice.
+    fn pretend_width(line: &str) -> f32 {
+        line.chars()
+            .map(|c| (u32::from(c) * 31 % 17 + 4) as f32)
+            .sum()
+    }
+
+    /// `Wednesday, September 30, 2026 11:13 AM`, in a time zone `offset` seconds east.
+    fn long_date(time: SystemTime, offset: i64) -> String {
+        const DAYS: [&str; 7] = [
+            "Sunday",
+            "Monday",
+            "Tuesday",
+            "Wednesday",
+            "Thursday",
+            "Friday",
+            "Saturday",
+        ];
+        const MONTHS: [&str; 12] = [
+            "January",
+            "February",
+            "March",
+            "April",
+            "May",
+            "June",
+            "July",
+            "August",
+            "September",
+            "October",
+            "November",
+            "December",
+        ];
+        let seconds = time.duration_since(UNIX_EPOCH).unwrap().as_secs() as i64 + offset;
+        let (days, within) = (seconds.div_euclid(86_400), seconds.rem_euclid(86_400));
+        // The civil date of a count of days, by Howard Hinnant's method.
+        let z = days + 719_468;
+        let (era, of_era) = (z.div_euclid(146_097), z.rem_euclid(146_097));
+        let year_of_era = (of_era - of_era / 1_460 + of_era / 36_524 - of_era / 146_096) / 365;
+        let of_year = of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+        let shifted = (5 * of_year + 2) / 153;
+        let day = of_year - (153 * shifted + 2) / 5 + 1;
+        let month = if shifted < 10 {
+            shifted + 3
+        } else {
+            shifted - 9
+        };
+        let year = year_of_era + era * 400 + i64::from(month <= 2);
+        let (hour, minute) = (within / 3_600, within % 3_600 / 60);
+        format!(
+            "{}, {} {day}, {year} {}:{minute:02} {}",
+            DAYS[(days + 4).rem_euclid(7) as usize],
+            MONTHS[month as usize - 1],
+            (hour + 11) % 12 + 1,
+            if hour < 12 { "AM" } else { "PM" },
+        )
+    }
+
+    /// No date over several years is wider than the column is measured for, and it takes few lines to find out.
+    fn check_dates(format: impl Fn(SystemTime) -> String, most_lines: usize) {
+        let mut lines = 0;
+        let widest = widest_date(&format, |line| {
+            lines += 1;
+            pretend_width(line)
+        });
+        assert!(lines <= most_lines, "{lines} lines were measured");
+        // Every day and five hours over some years.
+        for step in 0..1_500 {
+            let time = UNIX_EPOCH + Duration::from_secs(1_700_000_000 + step * 104_400);
+            let date = format(time);
             assert!(!date.is_empty());
-            assert!(Some(date.chars().count()) <= longest, "{date}");
+            // With every digit as wide as the widest.
+            let widest_digit = ('0'..='9')
+                .max_by(|a, b| {
+                    pretend_width(&a.to_string()).total_cmp(&pretend_width(&b.to_string()))
+                })
+                .unwrap();
+            let date: String = date
+                .chars()
+                .map(|c| if c.is_ascii_digit() { widest_digit } else { c })
+                .collect();
+            assert!(pretend_width(&date) <= widest, "{date}");
+        }
+    }
+
+    #[test]
+    fn no_date_is_wider_than_the_column_is_measured_for() {
+        check_dates(format_time, 60);
+        // Names in full, which the English of some countries writes, on both sides of the date line.
+        for offset in [-11 * 3_600, 0, 5 * 3_600 + 1_800, 13 * 3_600] {
+            check_dates(|time| long_date(time, offset), 40);
         }
     }
     use crate::tree::tests::file;

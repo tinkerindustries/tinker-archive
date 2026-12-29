@@ -96,6 +96,8 @@ pub enum About {
     Started {
         progress: Arc<Progress>,
     },
+    /// Where the job that is about to write will put things, worked out from the list before it has made anything.
+    Landing(Placement),
     Done(Box<Done>),
     /// The archive's file is no longer there.
     Gone,
@@ -645,6 +647,9 @@ fn extract(
         Existing::Answered(Resolution::Rename) => Overwrite::Rename,
         Existing::Answered(_) => Overwrite::Skip,
     };
+    if let Some(placement) = landing(open, &request, &options) {
+        tell(About::Landing(placement));
+    }
     let outcome = engine::extract(
         &mut *open.archive,
         &request.destination,
@@ -661,6 +666,27 @@ fn extract(
         disk,
         archive_there: open.path.exists(),
     })));
+}
+
+/// The name the engine is about to give what this job makes. Extract may be pressed before the list has ended, when
+/// the window can only guess. `None` without a whole list, as for a stream, where the engine itself learns at the end.
+fn landing(open: &Open, request: &Extract, options: &SinkOptions) -> Option<Placement> {
+    let Destination::Unused {
+        base,
+        folder,
+        always_folder,
+    } = &request.destination
+    else {
+        return None;
+    };
+    if !open.complete {
+        return None;
+    }
+    let mut top = TopItems::new();
+    for entry in chosen(open, &request.selection) {
+        top.add(options, entry);
+    }
+    top.placement(base, folder, *always_folder, true)
 }
 
 fn cancelled(open: &Open) -> Done {
@@ -761,6 +787,8 @@ pub enum SideCommand {
         complete: bool,
         base: PathBuf,
         folder: OsString,
+        /// Everything goes into `folder`, even a single item.
+        always: bool,
     },
     Discard(Vec<Arc<Journal>>),
 }
@@ -782,9 +810,10 @@ pub fn side_thread(outbox: Outbox, downloads: Option<PathBuf>) -> Sender<SideCom
                         complete,
                         base,
                         folder,
+                        always,
                     } => outbox.send(Message::Placed {
                         asked,
-                        placement: place(&items, complete, &base, &folder),
+                        placement: place(&items, complete, &base, &folder, always),
                     }),
                     SideCommand::Discard(journals) => {
                         let mut all: Option<Discarded> = None;
@@ -829,6 +858,7 @@ fn place(
     complete: bool,
     base: &Path,
     folder: &OsStr,
+    always: bool,
 ) -> Option<Placement> {
     let options = SinkOptions::default();
     let mut top = TopItems::new();
@@ -841,7 +871,7 @@ fn place(
         let path = EntryPath::from_bytes(name.as_encoded_bytes());
         top.add(&options, &Entry::new(0, path, kind));
     }
-    top.placement(base, folder, false, complete)
+    top.placement(base, folder, always, complete)
 }
 
 /// The set of entries, as the engine takes it.

@@ -131,6 +131,16 @@ pub const WAITING_FOR_ANSWER: &str = "Waiting for your answer";
 pub const WAITING_TO_START: &str = "Waiting to start";
 /// `{folder}` of `Stop extracting?` for several archives that go beside themselves.
 pub const THEIR_FOLDERS: &str = "their folders";
+/// The second button of a job window that has something to show.
+pub const DETAILS: &str = "Details";
+
+pub const READY_TO_DRAG: &str = "Ready. Drag again, or press Extract.";
+pub const TOO_LARGE_TO_DRAG: &str = "Too large to drag. Press Extract instead.";
+pub const COULD_NOT_STAGE: &str = "Couldn\u{2019}t get that ready to drag. Press Extract instead.";
+
+pub fn getting_ready(items: u64) -> String {
+    format!("Getting {} ready to drag\u{2026}", count(items, "item"))
+}
 pub const STOPPING: &str = "Stopping…";
 
 pub fn extracted(files: u64, already_there: u64) -> String {
@@ -565,6 +575,9 @@ pub fn fill(words: crate::ui::Words<'_>) {
     words.set_open_an_archive(OPEN_AN_ARCHIVE.into());
     words.set_file_menu("File".into());
     words.set_edit_menu("Edit".into());
+    words.set_cut("Cut".into());
+    words.set_copy("Copy".into());
+    words.set_paste("Paste".into());
     words.set_help_menu("Help".into());
     words.set_open("Open…".into());
     words.set_extract_all(EXTRACT_ALL.into());

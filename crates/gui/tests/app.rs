@@ -6,11 +6,14 @@ use std::fs;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Gate, Harness, gated_opener, press, real_opener, shortcut, type_text};
+use common::{
+    Gate, Harness, gated_opener, press, real_opener, shortcut, slow_list_opener, type_text,
+};
 use i_slint_backend_testing::ElementHandle;
 use slint::platform::Key;
 use slint::{ComponentHandle, Model};
 use tinker_archive_core::Limit;
+use tinker_archive_gui::dragout::DragEnd;
 use tinker_archive_gui::settings::Settings;
 use tinker_archive_gui::state::{BatchStage, JobQuestion, Stage, WindowState};
 use tinker_archive_gui::ui;
@@ -634,9 +637,17 @@ fn the_password_is_in_no_file_of_the_app() {
     // Closing saves the settings.
     assert!(h.app.close(0));
 
-    for entry in fs::read_dir(h.settings_folder()).expect("the settings folder") {
-        let bytes = fs::read(entry.expect("an entry").path()).expect("read");
-        assert!(!String::from_utf8_lossy(&bytes).contains(SECRET));
+    let mut folders = vec![h.settings_folder().to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).expect("a folder") {
+            let path = entry.expect("an entry").path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let bytes = fs::read(path).expect("read");
+            assert!(!String::from_utf8_lossy(&bytes).contains(SECRET));
+        }
     }
 }
 
@@ -857,6 +868,28 @@ fn a_sheet_that_needs_more_room_makes_the_window_grow() {
     assert!(size.height > 400.0 && size.width == 400.0, "{size:?}");
 }
 
+#[test]
+fn the_modified_column_goes_where_long_dates_would_crowd_the_names() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    let shown = |width: f32| {
+        window
+            .window()
+            .set_size(slint::LogicalSize::new(width, 540.0));
+        h.settle();
+        found(&window, "Sort by Modified")
+    };
+    window.global::<ui::Dates>().set_widest(130.0);
+    assert!(shown(561.0));
+    assert!(!shown(559.0));
+    // `Wednesday, September 30, 2026 11:13 AM` and the like.
+    window.global::<ui::Dates>().set_widest(260.0);
+    assert!(!shown(561.0));
+    assert!(shown(720.0));
+}
+
 /// Long enough for a thread to have sent what it was going to, without reading it.
 fn let_it_send() {
     std::thread::sleep(Duration::from_millis(500));
@@ -973,4 +1006,198 @@ fn a_closed_window_waits_for_a_job_it_cancelled() {
         h.turn();
         assert!(start.elapsed() < Duration::from_secs(30));
     }
+}
+
+#[test]
+fn a_job_begun_before_the_list_ended_says_where_it_is_really_going() {
+    let listing = Arc::new(Gate::default());
+    let extracting = Arc::new(Gate::default());
+    let h = Harness::with_opener(slow_list_opener(&listing, &extracting));
+    let archive = h.file(
+        "taxes-2025.zip",
+        Zip::new().dir("taxes").file("taxes/a.txt", "a").finish(),
+    );
+    let window = h.open(&[&archive]);
+    h.wait("the button", |_| window.get_label().primary_enabled);
+    h.settle();
+    window.invoke_primary();
+    h.settle();
+    assert_eq!(window.get_label().dest_leaf, "taxes-2025", "a guess so far");
+
+    listing.open();
+    h.wait("the folder", |_| window.get_label().dest_leaf == "taxes");
+    assert!(!h.exists("taxes"), "nothing has been written yet");
+    extracting.open();
+    h.finished();
+    assert_eq!(h.read("taxes/a.txt"), "a");
+}
+
+#[test]
+fn the_edit_menu_reaches_the_field_that_has_the_keyboard() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    shortcut(&window, false, "f");
+    h.turn();
+    type_text(&window, "b.txt");
+    h.wait("the search", |_| stems(&window) == ["b.txt"]);
+    shortcut(&window, false, "a");
+    window.invoke_edit_text(ui::EditCommand::Cut);
+    h.wait("the field to be empty", |_| stems(&window).len() == 3);
+}
+
+/// Presses row `row` of the list and moves away, which is what a drag begins with.
+fn drag(window: &ui::AppWindow, row: i32) {
+    window.invoke_row_pressed(row, false, false);
+    window.invoke_row_dragged(row);
+}
+
+#[test]
+fn dragged_rows_are_extracted_to_a_folder_of_their_own_and_carried_from_there() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+
+    // `b.txt`, while the button stays down.
+    drag(&window, 2);
+    h.wait("the drag", |_| !h.answers.dragged.borrow().is_empty());
+    let files = h.answers.dragged.borrow()[0].clone();
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].file_name().unwrap(), "b.txt");
+    assert_eq!(fs::read_to_string(&files[0]).unwrap(), "bravo");
+    assert!(!h.exists("b.txt") && !h.exists("trip"), "only staged");
+    window.invoke_row_released(2, true);
+    h.settle();
+
+    // Again, without staging anything again. The copy was taken, so the folder stays when the window goes.
+    drag(&window, 2);
+    h.wait("the second drag", |_| h.answers.dragged.borrow().len() == 2);
+    assert_eq!(h.answers.dragged.borrow()[1], files);
+    window.invoke_row_released(2, true);
+    h.settle();
+    assert!(h.app.close(0));
+    h.settle();
+    assert!(files[0].exists());
+}
+
+#[test]
+fn a_staging_folder_that_nothing_took_from_goes_with_the_window() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    h.answers.drag_end.set(Some(DragEnd::Cancelled));
+    drag(&window, 0);
+    h.wait("the drag", |_| !h.answers.dragged.borrow().is_empty());
+    let folder = h.answers.dragged.borrow()[0][0].clone();
+    assert!(folder.join("a.txt").is_file());
+    window.invoke_row_released(0, true);
+    h.settle();
+    assert!(h.app.close(0));
+    h.wait_until_gone();
+    assert!(!folder.exists());
+}
+
+#[test]
+fn a_drag_let_go_too_soon_says_that_it_is_ready() {
+    let gate = Arc::new(Gate::default());
+    let h = Harness::with_opener(gated_opener(&gate, None));
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+
+    drag(&window, 0);
+    h.settle();
+    assert_eq!(window.get_label().facts, "Getting 1 item ready to drag…");
+    window.invoke_row_released(0, true);
+    gate.open();
+    h.wait("the offer", |_| {
+        window.get_label().facts == "Ready. Drag again, or press Extract."
+    });
+    assert!(h.answers.dragged.borrow().is_empty());
+
+    drag(&window, 0);
+    h.wait("the drag", |_| !h.answers.dragged.borrow().is_empty());
+}
+
+#[test]
+fn extract_pressed_during_staging_extracts() {
+    let gate = Arc::new(Gate::default());
+    let h = Harness::with_opener(gated_opener(&gate, None));
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+
+    drag(&window, 0);
+    window.invoke_row_released(0, true);
+    h.settle();
+    window.invoke_primary();
+    gate.open();
+    h.finished();
+    assert_eq!(h.read("trip/a.txt"), "alpha");
+    assert!(h.answers.dragged.borrow().is_empty());
+}
+
+#[test]
+fn a_locked_file_is_asked_for_and_then_waits_to_be_dragged_again() {
+    let h = Harness::new();
+    let archive = h.file("locked.zip", locked());
+    let window = h.open(&[&archive]);
+    h.listed();
+
+    drag(&window, 0);
+    h.wait("the password question", |_| {
+        window.get_sheet() == ui::SheetKind::Password
+    });
+    window.invoke_row_released(0, true);
+    h.settle();
+    type_text(&window, "pw");
+    press(&window, Key::Return);
+    h.wait("the offer", |_| {
+        window.get_label().facts == "Ready. Drag again, or press Extract."
+    });
+    assert!(!h.exists("s.txt"));
+    drag(&window, 0);
+    h.wait("the drag", |_| !h.answers.dragged.borrow().is_empty());
+}
+
+#[test]
+fn a_press_on_one_of_several_selected_rows_drags_them_all() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    window.invoke_row_pressed(1, false, false);
+    window.invoke_row_pressed(2, true, false);
+    h.turn();
+    assert_eq!(window.get_label().primary, "Extract 2 items");
+
+    drag(&window, 1);
+    h.wait("the drag", |_| !h.answers.dragged.borrow().is_empty());
+    assert_eq!(h.answers.dragged.borrow()[0].len(), 2);
+    window.invoke_row_released(1, true);
+    h.settle();
+
+    // Without a drag, letting go selects the one row.
+    window.invoke_row_pressed(1, false, false);
+    window.invoke_row_released(1, false);
+    h.turn();
+    assert_eq!(window.get_label().primary, "Extract 1 file");
+}
+
+#[test]
+fn closing_while_a_drag_asks_for_a_password_leaves_nothing_behind() {
+    let h = Harness::new();
+    let archive = h.file("locked.zip", locked());
+    let window = h.open(&[&archive]);
+    h.listed();
+    drag(&window, 0);
+    h.wait("the password question", |_| {
+        window.get_sheet() == ui::SheetKind::Password
+    });
+    assert!(h.app.close(0));
+    h.wait_until_gone();
+    assert_eq!(h.app.leaving(), 0);
 }
