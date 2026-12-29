@@ -399,7 +399,7 @@ impl Archive {
         let max_alloc = u32::try_from(memory_limit.div_ceil(1 << 20)).unwrap_or(u32::MAX);
 
         let mut archive = Self::new(Box::new(cancelled)).map_err(failed)?;
-        archive.set_password(password);
+        archive.set_password(password).map_err(failed)?;
         let mut flags = 0;
         let code = {
             let _unrar = archive.enter().map_err(failed)?;
@@ -429,12 +429,12 @@ impl Archive {
 
     /// A handle with nothing open.
     fn new(cancelled: Box<dyn Fn() -> bool + Send>) -> Result<Self, Error> {
+        // Before anything is allocated, so that giving up leaves nothing behind.
+        let unrar = gate::enter(&*cancelled).ok_or(Error::Stopped)?;
         let state = NonNull::from(Box::leak(Box::<State>::default()));
-        let raw = {
-            let _unrar = gate::enter(&*cancelled).ok_or(Error::Stopped);
-            // SAFETY: `state` stays allocated until the handle has been freed.
-            unsafe { ffi::tka_unrar_new(callback, state.as_ptr().cast()) }
-        };
+        // SAFETY: `state` stays allocated until the handle has been freed.
+        let raw = unsafe { ffi::tka_unrar_new(callback, state.as_ptr().cast()) };
+        drop(unrar);
         let Some(raw) = NonNull::new(raw) else {
             // SAFETY: the shim kept nothing, so the box is ours again.
             drop(unsafe { Box::from_raw(state.as_ptr()) });
@@ -492,26 +492,26 @@ impl Archive {
         unsafe { ffi::tka_unrar_asked_password(self.raw.as_ptr()) != 0 }
     }
 
-    pub fn set_password(&mut self, password: Option<&str>) {
+    /// Like the other calls, this fails with [`Error::Stopped`] rather than
+    /// wait when cancelled. The password is then unchanged.
+    pub fn set_password(&mut self, password: Option<&str>) -> Result<(), Error> {
         let units = password.map(password_units);
         let (pointer, length) = units
             .as_ref()
             .map_or((ptr::null(), 0), |u| (u.as_ptr(), u.len()));
-        let Ok(_unrar) = self.enter() else {
-            return;
-        };
+        let _unrar = self.enter()?;
         // SAFETY: the handle is live, and the pointer comes with its length.
         unsafe { ffi::tka_unrar_set_password(self.raw.as_ptr(), pointer, length) };
+        Ok(())
     }
 
     /// Sets the largest dictionary the decoder may use from now on. Only
     /// dictionaries over 4 GiB are measured against it.
-    pub fn set_window_limit(&mut self, bytes: u64) {
-        let Ok(_unrar) = self.enter() else {
-            return;
-        };
+    pub fn set_window_limit(&mut self, bytes: u64) -> Result<(), Error> {
+        let _unrar = self.enter()?;
         // SAFETY: the handle is live.
         unsafe { ffi::tka_unrar_set_window_limit(self.raw.as_ptr(), bytes) };
+        Ok(())
     }
 
     /// Reads the next header, or `None` at the end.
@@ -609,16 +609,18 @@ impl Archive {
         Error::check(code)
     }
 
-    /// Whether the password set is that of the entry just read, if the archive
-    /// can tell without decoding.
-    pub fn check_password(&mut self) -> Option<bool> {
-        let _unrar = self.enter().ok()?;
+    /// Whether the password set is that of the entry just read, or `None` if
+    /// the archive cannot tell without decoding.
+    pub fn check_password(&mut self) -> Result<Option<bool>, Error> {
+        let _unrar = self.enter()?;
         // SAFETY: the handle is live.
-        match unsafe { ffi::tka_unrar_check_password(self.raw.as_ptr()) } {
-            0 => Some(false),
-            1 => Some(true),
-            _ => None,
-        }
+        Ok(
+            match unsafe { ffi::tka_unrar_check_password(self.raw.as_ptr()) } {
+                0 => Some(false),
+                1 => Some(true),
+                _ => None,
+            },
+        )
     }
 
     /// The target of the RAR 4 Unix symbolic link just read, which is stored as
@@ -644,18 +646,18 @@ impl Archive {
 
     /// The stored bytes of the name just read, for a RAR 4 archive with
     /// readable headers.
-    pub fn raw_name(&mut self) -> Option<Vec<u8>> {
+    pub fn raw_name(&mut self) -> Result<Option<Vec<u8>>, Error> {
         let mut buffer = vec![0u8; MAX_NAME];
-        let _unrar = self.enter().ok()?;
+        let _unrar = self.enter()?;
         // SAFETY: the handle is live, and the buffer comes with its length.
         let length = unsafe {
             ffi::tka_unrar_raw_name(self.raw.as_ptr(), buffer.as_mut_ptr(), buffer.len())
         };
         if length == 0 || length > buffer.len() {
-            return None;
+            return Ok(None);
         }
         buffer.truncate(length);
-        Some(buffer)
+        Ok(Some(buffer))
     }
 
     fn state(&mut self) -> &mut State {

@@ -38,19 +38,28 @@ fn waiting_for_a_turn_stops_when_cancelled_and_dropping_does_not_wait() {
     let flag = cancel.clone();
     let waiter = std::thread::spawn(move || {
         let read = opened_before.read_header().map(drop);
+        // None of these may pass for having done its work: the next call
+        // could find the gate free and go on without it.
+        let others = [
+            opened_before.set_password(Some("password")),
+            opened_before.set_window_limit(1 << 20),
+            opened_before.check_password().map(drop),
+            opened_before.raw_name().map(drop),
+        ];
         let opened = open(&flag).map(drop);
         drop(opened_before);
-        done.send((read, opened)).unwrap();
+        done.send((read, others, opened)).unwrap();
     });
     assert!(
         finished.recv_timeout(Duration::from_millis(200)).is_err(),
         "did not wait for its turn"
     );
     cancel.store(true, Ordering::Relaxed);
-    let (read, opened) = finished
+    let (read, others, opened) = finished
         .recv_timeout(PATIENCE / 3)
         .expect("cancelling did not end the wait");
     assert_eq!(read, Err(Error::Stopped));
+    assert_eq!(others, [Err(Error::Stopped); 4]);
     assert_eq!(opened, Err(Error::Stopped));
 
     leave.send(()).unwrap();

@@ -182,7 +182,10 @@ impl Reader {
             Err(error) => return Err(self.failure(error, false)),
         };
         self.window = header.window_size;
-        Ok(Some(self.item(header)))
+        match self.item(header) {
+            Ok(item) => Ok(Some(item)),
+            Err(error) => Err(self.failure(error, false)),
+        }
     }
 
     /// Passes over the entry without decoding it.
@@ -205,19 +208,25 @@ impl Reader {
         })
     }
 
-    pub fn set_password(&mut self, password: Option<&Password>) {
-        self.archive.set_password(password.map(Password::expose));
+    pub fn set_password(&mut self, password: Option<&Password>) -> Result<(), Error> {
+        self.archive
+            .set_password(password.map(Password::expose))
+            .map_err(|error| map(error, &self.path, self.window, self.memory))
     }
 
     /// Whether the password set opens the entry, if the archive can tell
     /// without decoding.
-    pub fn check_password(&mut self) -> Option<bool> {
-        self.archive.check_password()
+    pub fn check_password(&mut self) -> Result<Option<bool>, Error> {
+        self.archive
+            .check_password()
+            .map_err(|error| map(error, &self.path, self.window, self.memory))
     }
 
     /// The largest dictionary to decode with from now on.
-    pub fn set_window_limit(&mut self, bytes: u64) {
-        self.archive.set_window_limit(bytes);
+    pub fn set_window_limit(&mut self, bytes: u64) -> Result<(), Error> {
+        self.archive
+            .set_window_limit(bytes)
+            .map_err(|error| map(error, &self.path, self.window, self.memory))
     }
 
     /// The target of a [`Kind::StoredSymlink`] just read.
@@ -244,8 +253,8 @@ impl Reader {
         }
     }
 
-    fn item(&mut self, header: unrar::Header) -> Item {
-        let path = self.path_of(&header);
+    fn item(&mut self, header: unrar::Header) -> Result<Item, unrar::Error> {
+        let path = self.path_of(&header)?;
         let kind = match header.redirection {
             Some(unrar::Redirection::UnixSymlink) if !header.rar5 => Kind::StoredSymlink,
             Some(unrar::Redirection::UnixSymlink) => Kind::Symlink(target(&header.target.text)),
@@ -279,7 +288,7 @@ impl Reader {
             _ => method,
         };
 
-        Item {
+        Ok(Item {
             path,
             size: header.unpacked_size,
             packed: header.packed_size,
@@ -298,22 +307,22 @@ impl Reader {
             continued: header.continued,
             continues: header.continues,
             kind,
-        }
+        })
     }
 
-    fn path_of(&mut self, header: &unrar::Header) -> EntryPath {
+    fn path_of(&mut self, header: &unrar::Header) -> Result<EntryPath, unrar::Error> {
         let text = separators(&header.name.text).into_owned();
         // A RAR 4 name that was not stored as Unicode is in a code page the
         // archive does not say. Keep its bytes for display, and on Unix write
         // them as they are when they are not UTF-8.
         let legacy = !header.rar5 && (!header.unicode_name || !text.is_ascii());
         let stored = if legacy {
-            self.archive.raw_name()
+            self.archive.raw_name()?
         } else {
             None
         };
         let Some(mut raw) = stored else {
-            return EntryPath::from(text.as_str());
+            return Ok(EntryPath::from(text.as_str()));
         };
         // A Unicode name is followed by its encoded form.
         if let Some(end) = raw.iter().position(|&b| b == 0) {
@@ -335,14 +344,14 @@ impl Reader {
                     } else {
                         name.to_owned()
                     };
-                    return EntryPath::decoded(raw, name);
+                    return Ok(EntryPath::decoded(raw, name));
                 }
                 // On Unix, other bytes are written as they are.
-                Err(_) if cfg!(unix) => return EntryPath::from_bytes(raw),
+                Err(_) if cfg!(unix) => return Ok(EntryPath::from_bytes(raw)),
                 _ => {}
             }
         }
-        EntryPath::decoded(raw, text)
+        Ok(EntryPath::decoded(raw, text))
     }
 }
 

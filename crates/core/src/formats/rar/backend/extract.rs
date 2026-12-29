@@ -491,8 +491,8 @@ impl Run<'_> {
     /// entry cannot be decrypted.
     fn unlock(&mut self, reader: &mut Reader, item: &Item) -> Result<Option<Error>> {
         if let Some(password) = &self.password {
-            reader.set_password(Some(password));
-            if !item.password_check || reader.check_password() != Some(false) {
+            reader.set_password(Some(password))?;
+            if !item.password_check || reader.check_password()? != Some(false) {
                 return Ok(None);
             }
         }
@@ -508,8 +508,8 @@ impl Run<'_> {
         let found = self
             .job
             .unlock(&self.archive.first, Some(item.path.as_str()), |password| {
-                reader.set_password(Some(password));
-                Ok(if reader.check_password() == Some(false) {
+                reader.set_password(Some(password))?;
+                Ok(if reader.check_password()? == Some(false) {
                     Trial::Rejected(Rejection::Wrong)
                 } else {
                     Trial::Opened(password.clone())
@@ -517,7 +517,7 @@ impl Run<'_> {
             });
         match found {
             Ok(password) => {
-                reader.set_password(Some(&password));
+                reader.set_password(Some(&password))?;
                 self.password = Some(password);
                 Ok(None)
             }
@@ -541,7 +541,7 @@ impl Run<'_> {
             .iter()
             .filter(|s| s.decode)
             .map(|s| s.window);
-        cursor.reader.set_window_limit(widest.max().unwrap_or(0));
+        cursor.reader.set_window_limit(widest.max().unwrap_or(0))?;
 
         while cursor.next <= last {
             self.sink.check()?;
