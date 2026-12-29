@@ -311,14 +311,33 @@ one difference is zeros after the last member, which it refuses and `tka` accept
 Memory is bounded (about 40 MB a chunk in flight at most), and files of zeros alone, at 1000 to 1, made it fall back to
 one thread at 14 MB.
 
-**Not adopted for now.** It would be worth it for text and source code, and it needs more than a change of decoder:
+**Not adopted here.** `.tar.gz` is common and this is the largest gain left anywhere, so it is to be decided on as a
+change of its own. It would be worth it for text and source code, and it needs more than a change of decoder.
 
-- choosing it only where it pays, which can only be guessed from the size the file's last four bytes give, and that
-  wraps at 4 GB;
-- its memory reserved from the budget, with fewer threads under a small one;
-- falling back to `zlib-rs` on any error, so that zeros after the end are accepted and errors stay as they are;
-- the damaged-archive tests run against it, with files over the 16 MB below which it does not go parallel;
-- and trust in a young crate: 22,000 lines, with `unsafe`, reading untrusted input.
+**Where the choice would be made.** Where `GzipStream` is built for a `.tar.gz` (`formats/tar/mod.rs`) and for a lone
+`.gz` (`formats/gzip.rs`), which would get a second kind of stream behind the same `Read`. Parallel decoding only if all
+of these hold, and `zlib-rs` otherwise, as now:
+
+- the source is a file, not a pipe, of at least 16 MB (below that the crate does not go parallel anyway);
+- at least four threads are to be had;
+- the size in the file's last four bytes is at most about 6 times the file's own. That is the ratio of a one-member file
+  unpacking to under 4 GB. Past 4 GB the figure wraps and reads low, so a very compressible large file would pass:
+  either files over 700 MB (4 GB at 6 to 1) stay with `zlib-rs`, or the decoder is dropped once the ratio seen so far
+  passes the gate;
+- the memory budget holds its chunks: `(threads + 2) × 40 MB`, reserved before it starts, with at most 8 threads, which
+  did as well as 16.
+
+**What would have to be true to adopt it:**
+
+- the same bytes, errors and warnings as now for every gzip test and sample. Falling back to `zlib-rs` on any error,
+  from the start and skipping what was already handed on, would do that, and would accept the zeros it refuses;
+- no panic, hang or memory beyond the reservation in a long run of the damaged-archive tests against files over 16 MB,
+  and a panic in one of its threads must end the job and not the process;
+- faster beyond the noise on text and source on the Linux and macOS machines as well, and no case within the gate slower;
+- someone has looked at the crate's `unsafe` (75 lines of 22,000, with its own account in its `SAFETY.md`) and is
+  content with a young crate reading untrusted input.
+
+The comparison and its 27 cases are in [experiments/parallel-gzip](experiments/parallel-gzip/README.md).
 
 `gzippy` 1.1.2 does not compile on Windows and takes the whole compressed file as one slice. The C++ `rapidgzip` would
 put C++ outside `crates/unrar`.

@@ -1,0 +1,17 @@
+[package]
+name = "gz-eval"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+flate2 = { version = "1.2", default-features = false, features = ["zlib-rs", "runtime_detection"] }
+rapidgzip-core = "0.3.2"
+crc32fast = "1"
+windows-sys = { version = "0.61", features = ["Win32_System_ProcessStatus", "Win32_System_Threading"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+[workspace]
