@@ -253,7 +253,7 @@ process per selected file. Without this, five archives give five windows competi
   `tka-<uid>/` with files named by 8 hex digits of a fixed hash, and test the longest path against 104 on every
   platform. On macOS take that folder from `confstr(_CS_DARWIN_USER_TEMP_DIR)`, not `$TMPDIR`, which differs with
   whoever started the app. Never fall back to a folder that others can write to. If the socket cannot be made, log why
-  and open a window as if alone, with the files. The short form has not run on a Mac.
+  and open a window as if alone, with the files.
 - **The socket and lock files stay behind**, after a crash and after a normal exit, so every start copes with finding
   them. The system drops a lock when its process ends, however it ends. Take the lock first, then remove any old socket
   before binding. A process that finds the lock held connects, retrying for the 500ms if the socket is not there yet.
@@ -381,8 +381,7 @@ On a Mac the drag starts and the app carries on. No real drag has been tried the
   keeps to itself. *Why:* started from a Slint callback or timer, the window draws nothing and no timer runs until the
   drag ends.
 - **macOS: no detour.** Call `drag::start_drag` from Slint: timers and drawing carry on. Start it only while the button
-  is down. A session started without it did not end by itself, and the test could then not quit, most likely because
-  quitting waits for the drag to end ([report](gui-spike.md#2-and-4-dragging-out)).
+  is down. A session started without it did not end by itself, and quitting waits for the drag to end ([report](gui-spike.md#2-and-4-dragging-out)).
 - A button held through staging into a real drag has not been tried by hand
   ([report](gui-spike.md#hand-tests)). If it does not work, use the `Drag again` path every time.
 - Over 1 GB unpacked, or unknown: do not stage. Facts: `Too large to drag. Press Extract instead.`
@@ -727,8 +726,8 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 - **macOS:** a double-clicked file arrives as `application:openURLs:`, not as an argument. Neither Slint nor winit handles
   it. winit installs its own application delegate and panics if it is replaced, so the app adds that method to winit's
   delegate class at run time ([`macos_open.rs`](../../spikes/gui/src/macos_open.rs)). On a Mac, files arrived this way at
-  start, while running and two at once. Opening by file type is not yet shown: Launch Services did not know the test app,
-  which was built in a temporary folder.
+  start, while running, two at once and opened by their type. For opening by type, build the app outside the temporary
+  folder: Launch Services did not know a test app that was built there.
 - **macOS shell commands:** evaluate a Finder Sync extension against Quick Actions in phase 7. I could not confirm which
   is better.
 - **Windows text size.** Slint does not read it. The app reads it at start
@@ -932,7 +931,7 @@ archive-named folder, whose own name is also the next free one.
 Checked on 29 December 2026 in Slint's source and documentation at tag v1.19.1, the newest release, and in winit 0.30.13,
 which it uses. "Ran" means it ran on Windows 11, with the official `slint-viewer` 1.19.1 or in the
 [spike](gui-spike.md), unless it names Linux. The Windows runs were in a disconnected session, with no cursor and no real
-screen. On macOS the spike's script has run; its timings have not.
+screen. The spike's script and its timings have run on macOS.
 
 | Need | Finding | Status |
 |---|---|---|
@@ -949,12 +948,12 @@ screen. On macOS the spike's script has run; its timings have not.
 | Light and dark | `Palette.color-scheme` follows the system | Confirmed. Both rendered |
 | Reduced motion | Followed on Windows and Android only | Confirmed in source |
 | Right-to-left text | Shaped correctly, and cutting it works since 1.19 | Ran: Arabic and Hebrew names |
-| macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit's documentation says to register your own application delegate, but 0.30.13 panics if its own is replaced. Adding the method to winit's delegate works ([section 16](#16-platforms)) | Ran on macOS. Opening by file type not yet shown |
+| macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit's documentation says to register your own application delegate, but 0.30.13 panics if its own is replaced. Adding the method to winit's delegate works ([section 16](#16-platforms)) | Ran on macOS, opening by type too |
 | Focus behind a sheet | `inert` does not move focus out of what it disables, and menu shortcuts still run ([section 14](#14-keyboard-and-focus)) | Ran on Slint's testing backend |
 | Windows text size | Neither Slint nor winit reads it. Zooming the window works ([section 16](#16-platforms)) | Ran at 1.5 |
 | Display scale | The window redraws at 100, 150 and 200% when told the scale changed | Ran. A move between two real screens was not tried |
 | Software renderer | Ignores `transform-rotation`. Draws the sheet's shadow | Ran: snapshots compared with FemtoVG's |
-| Drawing on macOS | Slint draws from a `CADisplayLink`, not from winit's redraw request, so nothing can hook frames through that. Drawing does not depend on the app being active or the window focused. A window that cannot be seen at all is not drawn, and catches up when it can ([report](gui-spike.md#is-the-window-redrawn-when-it-is-not-in-front)) | Confirmed in source. Not yet measured |
+| Drawing on macOS | Slint draws from a `CADisplayLink`, not from winit's redraw request, so nothing can hook frames through that. Drawing does not depend on the app being active or the window focused. Nor does it stop when another window covers it completely, even while macOS reports it hidden ([report](gui-spike.md#is-the-window-redrawn-when-it-is-not-in-front)). Minimised and other Spaces were not tried | Ran on macOS, with both renderers |
 | Taskbar or Dock progress | Not in Slint | Left out of the first version |
 
 **Choices:** winit backend, not Qt (Qt would add a large dependency with its own licence duties, only for dragging).
@@ -971,8 +970,14 @@ platform.
   about equal, with 6 frames over 25ms against 10. Measured through Xwayland, not native Wayland, on one screen at scale 1
   ([results](gui-spike.md#linux)). High-DPI is not measured, so the one place that chooses must be able to take the
   number of physical pixels into account.
-- **macOS: not decided.** Start-up favours software, 139ms warm against FemtoVG's 266ms on an M5
-  ([results](gui-spike.md#6-start-to-first-frame)). Frame times in a window that fills a Retina screen decide it.
+- **macOS: software by default.** A warm start took 139ms against FemtoVG's 266ms on an M5, and the target is 200ms. At
+  the default window size there is about a quarter as much to draw as in a window filling the built-in screen, and even
+  that window gets about 65 frames a second (FemtoVG: 120; [results](gui-spike.md#the-renderer-on-macos)).
+- **macOS with a very large screen: FemtoVG**, so that software does not fall well below 60 frames a second. To start
+  with, when the largest screen has more than 7 million physical pixels. This takes in a 16-inch MacBook Pro's own
+  screen. macOS only for now, because on Windows FemtoVG was the one that dropped frames. An environment variable, not
+  shown to users, overrides the choice, for tests and support. Phase 5 measures software at the default window size on a
+  Mac, and at 4K if a screen is to hand, and may move the limit.
 
 `unstable-winit-030` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
 winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. Keep each behind a small trait
@@ -983,8 +988,8 @@ winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. K
 Do this before the rest of phase 5, in a throwaway branch. It needs no engine, so it may run beside phases 2 to 4. Test 8
 can use a stand-in window, and test 4 a delay in place of staging. Record each result in the phase's PR.
 
-It has run on Windows, tests 1, 5, 6 and 8 on Linux, and tests 1, 2, 3, 7 and 8 on macOS. [The report](gui-spike.md)
-has each result and the hand tests still to do. macOS start-up has been timed, and its frame times are still to come.
+It has run on Windows, tests 1, 5, 6 and 8 on Linux, and tests 1, 2, 3, 5, 6, 7 and 8 on macOS.
+[The report](gui-spike.md) has each result and the hand tests still to do.
 
 | # | Test | If it fails |
 |---|---|---|
