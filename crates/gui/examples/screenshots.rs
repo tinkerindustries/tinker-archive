@@ -412,7 +412,7 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
                 after(Duration::from_millis(500)),
                 // A session that is not connected has a screen of 640x480, which stops the window short. This is
                 // the height the sheet asks for on a real one.
-                when(|_| true, |w| resize(w, 440.0, 523.0)),
+                when(|_| true, |w| resize(w, 440.0, 505.0)),
             ],
         ),
         scene(
