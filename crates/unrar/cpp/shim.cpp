@@ -532,7 +532,7 @@ size_t tka_unrar_raw_name(tka_archive *A, uint8_t *Buffer, size_t Capacity) {
 size_t tka_unrar_volume_name(const uint32_t *Path, size_t Length, int First,
                              int NewNumbering, uint32_t *Out, size_t Capacity) {
   size_t Result = 0;
-  Guarded([&]() -> int {
+  auto Make = [&]() -> int {
     std::wstring Name = FromUnits(Path, Length);
     std::wstring Made = Name;
     if (First != 0)
@@ -545,7 +545,18 @@ size_t tka_unrar_volume_name(const uint32_t *Path, size_t Length, int First,
       Result = Made.size();
     }
     return 0;
-  });
+  };
+  // Looking for the first volume reads files, and so uses UnRAR's globals.
+  // The next name is made from this one alone.
+  if (First != 0) {
+    Guarded(Make);
+  } else {
+    try {
+      Make();
+    } catch (...) {
+      Result = 0;
+    }
+  }
   return Result;
 }
 

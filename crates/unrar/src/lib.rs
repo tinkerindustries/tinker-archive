@@ -16,22 +16,23 @@
 //! nothing: data comes back through a closure, and names, links, times and
 //! modes are reported for the caller to act on.
 //!
-//! UnRAR keeps state in globals, so every call takes one process-wide lock.
-//! Calls from several threads are safe but do not run side by side. The closure
-//! given to [`Archive::extract`] runs under the lock and must not call into this
-//! crate.
+//! UnRAR keeps state in globals, so one gate lets one thread in at a time.
+//! Calls from several threads are safe but do not run side by side. Callers get
+//! in by turns, and stop waiting when cancelled. The closure given to
+//! [`Archive::extract`] runs inside, so it must not wait for anything that
+//! could be long in coming, such as a person.
 
 // Calling C++ is what this crate is for.
 #![allow(unsafe_code)]
 
 mod ffi;
+mod gate;
 
 use std::any::Any;
 use std::ffi::c_void;
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::ptr::{self, NonNull};
-use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use zeroize::Zeroizing;
 
@@ -197,7 +198,12 @@ unsafe fn call_closure<F: FnMut(&[u8]) -> bool>(closure: *mut c_void, data: &[u8
 }
 
 /// What the shim calls. It may not unwind into C++.
-unsafe extern "C" fn callback(user: *mut c_void, what: i32, data: *const c_void, size: usize) -> i32 {
+unsafe extern "C" fn callback(
+    user: *mut c_void,
+    what: i32,
+    data: *const c_void,
+    size: usize,
+) -> i32 {
     // SAFETY: `user` is the `State` boxed in the `Archive` whose method is now
     // running, and that method does not touch it while it is inside the call.
     let state = unsafe { &mut *user.cast::<State>() };
@@ -247,10 +253,15 @@ unsafe extern "C" fn callback(user: *mut c_void, what: i32, data: *const c_void,
     }
 }
 
-/// UnRAR's error state, and some of its tables, are shared by every handle.
-fn lock() -> MutexGuard<'static, ()> {
-    static UNRAR: Mutex<()> = Mutex::new(());
-    UNRAR.lock().unwrap_or_else(PoisonError::into_inner)
+/// UnRAR for the caller alone, across several calls, so that a run of quick
+/// ones does not wait for a turn before each. Do not wait for anything while
+/// holding it.
+pub struct Hold(#[allow(dead_code)] gate::Guard);
+
+/// Waits for UnRAR, or returns `None` once `cancelled` says so.
+#[must_use]
+pub fn hold(cancelled: &dyn Fn() -> bool) -> Option<Hold> {
+    gate::enter(cancelled).map(Hold)
 }
 
 #[cfg(windows)]
@@ -312,7 +323,9 @@ fn password_units(password: &str) -> Zeroizing<Vec<u32>> {
 
 /// The first volume of the set that `path` belongs to, by name: `part1` for the
 /// numbered scheme, `.rar` for the older one.
-pub fn first_volume(path: &Path, numbered: bool) -> Option<PathBuf> {
+pub fn first_volume(path: &Path, numbered: bool, cancelled: &dyn Fn() -> bool) -> Option<PathBuf> {
+    // Looking for it can mean reading other files with UnRAR.
+    let _unrar = gate::enter(cancelled)?;
     volume_name(path, true, numbered)
 }
 
@@ -327,7 +340,6 @@ fn volume_name(path: &Path, first: bool, numbered: bool) -> Option<PathBuf> {
         return None;
     }
     let mut out = vec![0u32; units.len() + 8];
-    let _unrar = lock();
     // SAFETY: both pointers come with the length of what they point to.
     let length = unsafe {
         ffi::tka_unrar_volume_name(
@@ -350,23 +362,28 @@ pub struct Archive {
     state: NonNull<State>,
     /// From the main header.
     flags: u32,
+    /// Asked while waiting for a turn.
+    cancelled: Box<dyn Fn() -> bool + Send>,
 }
 
 // SAFETY: the handle belongs to this value alone, UnRAR ties nothing in it to
 // the thread that made it (the locale the shim sets lasts one call), and every
-// use of it is under the process-wide lock.
+// use of it is from inside the gate or touches only this handle.
 unsafe impl Send for Archive {}
 
 impl Archive {
     /// Opens `path`. A `password` is needed here only if the headers are
     /// encrypted. `threads` is how many UnRAR may decode with, and
     /// `memory_limit` the largest allocation it may make for a dictionary.
+    /// Once `cancelled` says so, calls that would have to wait for their turn
+    /// give [`Error::Stopped`] instead.
     pub fn open(
         path: &Path,
         mode: Mode,
         password: Option<&str>,
         threads: usize,
         memory_limit: u64,
+        cancelled: impl Fn() -> bool + Send + 'static,
     ) -> Result<Self, OpenError> {
         let failed = |error| OpenError {
             error,
@@ -381,12 +398,11 @@ impl Archive {
         let threads = u32::try_from(threads.max(1)).unwrap_or(u32::MAX).min(64);
         let max_alloc = u32::try_from(memory_limit.div_ceil(1 << 20)).unwrap_or(u32::MAX);
 
-        // No guard may be alive when `archive` is dropped: dropping it locks.
-        let mut archive = Self::new().map_err(failed)?;
+        let mut archive = Self::new(Box::new(cancelled)).map_err(failed)?;
         archive.set_password(password);
         let mut flags = 0;
         let code = {
-            let _unrar = lock();
+            let _unrar = archive.enter().map_err(failed)?;
             // SAFETY: the handle is live, and `units` comes with its length.
             unsafe {
                 ffi::tka_unrar_open(
@@ -412,10 +428,10 @@ impl Archive {
     }
 
     /// A handle with nothing open.
-    fn new() -> Result<Self, Error> {
+    fn new(cancelled: Box<dyn Fn() -> bool + Send>) -> Result<Self, Error> {
         let state = NonNull::from(Box::leak(Box::<State>::default()));
         let raw = {
-            let _unrar = lock();
+            let _unrar = gate::enter(&*cancelled).ok_or(Error::Stopped);
             // SAFETY: `state` stays allocated until the handle has been freed.
             unsafe { ffi::tka_unrar_new(callback, state.as_ptr().cast()) }
         };
@@ -428,7 +444,12 @@ impl Archive {
             raw,
             state,
             flags: 0,
+            cancelled,
         })
+    }
+
+    fn enter(&self) -> Result<gate::Guard, Error> {
+        gate::enter(&*self.cancelled).ok_or(Error::Stopped)
     }
 
     /// Part of a set of volumes.
@@ -467,8 +488,7 @@ impl Archive {
 
     /// Whether UnRAR has asked for a password since one was last set.
     pub fn asked_password(&self) -> bool {
-        let _unrar = lock();
-        // SAFETY: the handle is live.
+        // SAFETY: the handle is live, and this reads only what it holds.
         unsafe { ffi::tka_unrar_asked_password(self.raw.as_ptr()) != 0 }
     }
 
@@ -477,7 +497,9 @@ impl Archive {
         let (pointer, length) = units
             .as_ref()
             .map_or((ptr::null(), 0), |u| (u.as_ptr(), u.len()));
-        let _unrar = lock();
+        let Ok(_unrar) = self.enter() else {
+            return;
+        };
         // SAFETY: the handle is live, and the pointer comes with its length.
         unsafe { ffi::tka_unrar_set_password(self.raw.as_ptr(), pointer, length) };
     }
@@ -485,7 +507,9 @@ impl Archive {
     /// Sets the largest dictionary the decoder may use from now on. Only
     /// dictionaries over 4 GiB are measured against it.
     pub fn set_window_limit(&mut self, bytes: u64) {
-        let _unrar = lock();
+        let Ok(_unrar) = self.enter() else {
+            return;
+        };
         // SAFETY: the handle is live.
         unsafe { ffi::tka_unrar_set_window_limit(self.raw.as_ptr(), bytes) };
     }
@@ -496,7 +520,7 @@ impl Archive {
     /// [`extract`](Self::extract) before the next.
     pub fn read_header(&mut self) -> Result<Option<Header>, Error> {
         let mut raw = ffi::Header::default();
-        let _unrar = lock();
+        let _unrar = self.enter()?;
         // SAFETY: the handle is live and `raw` is the struct the shim fills.
         let code = unsafe { ffi::tka_unrar_read_header(self.raw.as_ptr(), &mut raw) };
         self.resume();
@@ -505,7 +529,7 @@ impl Archive {
         }
         Error::check(code)?;
         // SAFETY: on success the two strings are vectors in the handle, good
-        // until the next call on it, which the lock and `&mut self` hold off.
+        // until the next call on it, which the gate and `&mut self` hold off.
         let (name, target) = unsafe {
             (
                 units_at(raw.name, raw.name_len),
@@ -552,7 +576,7 @@ impl Archive {
     /// back to one that is not [`solid`](Header::solid): decode those with
     /// [`extract`](Self::extract) and discard what comes.
     pub fn skip(&mut self) -> Result<(), Error> {
-        let _unrar = lock();
+        let _unrar = self.enter()?;
         // SAFETY: the handle is live.
         let code = unsafe { ffi::tka_unrar_process(self.raw.as_ptr(), 0) };
         self.resume();
@@ -566,7 +590,7 @@ impl Archive {
     /// false to stop, which gives [`Error::Stopped`] and leaves the archive
     /// unusable. Needs [`Mode::Extract`].
     pub fn extract<F: FnMut(&[u8]) -> bool>(&mut self, mut sink: F) -> Result<(), Error> {
-        let _unrar = lock();
+        let _unrar = self.enter()?;
         let state = self.state();
         state.stopped = false;
         state.sink = Some(Sink {
@@ -588,7 +612,7 @@ impl Archive {
     /// Whether the password set is that of the entry just read, if the archive
     /// can tell without decoding.
     pub fn check_password(&mut self) -> Option<bool> {
-        let _unrar = lock();
+        let _unrar = self.enter().ok()?;
         // SAFETY: the handle is live.
         match unsafe { ffi::tka_unrar_check_password(self.raw.as_ptr()) } {
             0 => Some(false),
@@ -602,7 +626,7 @@ impl Archive {
     pub fn link_data(&mut self) -> Result<Vec<u8>, Error> {
         let mut buffer = vec![0u8; MAX_NAME];
         let mut length = 0;
-        let _unrar = lock();
+        let _unrar = self.enter()?;
         // SAFETY: the handle is live, and the buffer comes with its length.
         let code = unsafe {
             ffi::tka_unrar_link_data(
@@ -622,7 +646,7 @@ impl Archive {
     /// readable headers.
     pub fn raw_name(&mut self) -> Option<Vec<u8>> {
         let mut buffer = vec![0u8; MAX_NAME];
-        let _unrar = lock();
+        let _unrar = self.enter().ok()?;
         // SAFETY: the handle is live, and the buffer comes with its length.
         let length = unsafe {
             ffi::tka_unrar_raw_name(self.raw.as_ptr(), buffer.as_mut_ptr(), buffer.len())
@@ -659,14 +683,39 @@ unsafe fn units_at<'a>(pointer: *const u32, length: usize) -> &'a [u32] {
     }
 }
 
-impl Drop for Archive {
-    fn drop(&mut self) {
-        let _unrar = lock();
-        // SAFETY: the handle is live and this is its last use. After it the
-        // shim no longer has the state, so the box can be freed.
+/// What is left of a dropped [`Archive`], until UnRAR is free to close it.
+struct Remains {
+    raw: NonNull<ffi::TkaArchive>,
+    state: NonNull<State>,
+}
+
+// SAFETY: as for `Archive`; nothing else has these pointers any more.
+unsafe impl Send for Remains {}
+
+impl Remains {
+    fn free(self) {
+        // SAFETY: the handle is live and this is its last use, from inside the
+        // gate. After it the shim no longer has the state, so the box can be
+        // freed.
         unsafe {
             ffi::tka_unrar_free(self.raw.as_ptr());
             drop(Box::from_raw(self.state.as_ptr()));
+        }
+    }
+}
+
+impl Drop for Archive {
+    fn drop(&mut self) {
+        let remains = Remains {
+            raw: self.raw,
+            state: self.state,
+        };
+        // Waits its turn, so that the files are closed when this returns. A
+        // cancelled job does not wait: its files are closed as soon as whoever
+        // is inside leaves.
+        match gate::enter(&*self.cancelled) {
+            Some(_unrar) => remains.free(),
+            None => gate::bury(move || remains.free()),
         }
     }
 }

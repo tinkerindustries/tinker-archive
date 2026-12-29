@@ -97,7 +97,9 @@ fn main() {
             .flag_if_supported("-fstack-clash-protection");
         // Needs optimisation to do anything, and warns without it.
         if env::var("OPT_LEVEL").is_ok_and(|level| level != "0") {
-            build.flag("-U_FORTIFY_SOURCE").define("_FORTIFY_SOURCE", "2");
+            build
+                .flag("-U_FORTIFY_SOURCE")
+                .define("_FORTIFY_SOURCE", "2");
         }
     }
 

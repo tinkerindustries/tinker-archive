@@ -9,6 +9,7 @@ use tinker_archive_unrar as unrar;
 
 use crate::entry::{CivilTime, EntryPath};
 use crate::error::{Damage, Error, IoOp, Limit};
+use crate::job::CancelToken;
 use crate::password::Password;
 
 /// What an entry is, as its header says.
@@ -69,11 +70,18 @@ pub(super) struct OpenFailure {
     pub wants_password: bool,
 }
 
-/// How much the decoder may take.
-#[derive(Clone, Copy, Debug)]
+/// How much the decoder may take, and when to give up waiting for it.
+#[derive(Clone, Debug)]
 pub(super) struct Allowance {
     pub threads: usize,
     pub memory: u64,
+    pub cancel: CancelToken,
+}
+
+/// The decoder for this thread alone, across several quick calls. It serves
+/// one thread at a time, so nothing may be waited for while this is held.
+pub(super) fn hold(cancel: &CancelToken) -> Result<unrar::Hold, Error> {
+    unrar::hold(&|| cancel.is_cancelled()).ok_or(Error::Cancelled)
 }
 
 pub(super) struct Reader {
@@ -92,7 +100,7 @@ impl Reader {
     pub fn scan(
         path: &Path,
         password: Option<&Password>,
-        allowance: Allowance,
+        allowance: &Allowance,
     ) -> Result<Self, OpenFailure> {
         Self::open(path, unrar::Mode::ListParts, password, allowance)
     }
@@ -101,7 +109,7 @@ impl Reader {
     pub fn decode(
         path: &Path,
         password: Option<&Password>,
-        allowance: Allowance,
+        allowance: &Allowance,
     ) -> Result<Self, OpenFailure> {
         Self::open(path, unrar::Mode::Extract, password, allowance)
     }
@@ -110,10 +118,19 @@ impl Reader {
         path: &Path,
         mode: unrar::Mode,
         password: Option<&Password>,
-        allowance: Allowance,
+        allowance: &Allowance,
     ) -> Result<Self, OpenFailure> {
         let password = password.map(Password::expose);
-        match unrar::Archive::open(path, mode, password, allowance.threads, allowance.memory) {
+        let cancel = allowance.cancel.clone();
+        let opened = unrar::Archive::open(
+            path,
+            mode,
+            password,
+            allowance.threads,
+            allowance.memory,
+            move || cancel.is_cancelled(),
+        );
+        match opened {
             Ok(archive) => {
                 let solid = archive.is_solid();
                 Ok(Self {
@@ -398,8 +415,8 @@ pub(super) fn file_name(path: &Path) -> String {
 }
 
 /// The first volume of the set `path` belongs to, by its name.
-pub(super) fn first_volume(path: &Path, numbered: bool) -> Option<PathBuf> {
-    unrar::first_volume(path, numbered)
+pub(super) fn first_volume(path: &Path, numbered: bool, cancel: &CancelToken) -> Option<PathBuf> {
+    unrar::first_volume(path, numbered, &|| cancel.is_cancelled())
 }
 
 pub(super) fn next_volume(path: &Path, numbered: bool) -> Option<PathBuf> {

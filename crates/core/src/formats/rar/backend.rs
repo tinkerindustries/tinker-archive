@@ -7,6 +7,7 @@
 
 mod extract;
 
+use std::collections::VecDeque;
 use std::fs;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
@@ -25,15 +26,17 @@ use crate::sink::Sink;
 const MAX_VOLUMES: usize = 100_000;
 /// How far past a missing volume to look for more of the set.
 const MAX_GAP: usize = 16;
+/// Headers read in one turn with the decoder, which other jobs wait for.
+const BATCH: usize = 256;
 
 impl Backend for RarBackend {
     fn open(&self, path: &Path, _format: Format, job: &JobContext) -> Result<Box<dyn Archive>> {
         let allowance = allowance(job);
-        let (mut opened, password) = open_headers(path, job, allowance)?;
+        let (mut opened, password) = open_headers(path, job, &allowance)?;
         let mut first = path.to_owned();
         if let Some(numbered) = opened.numbered
             && !opened.is_first
-            && let Some(start) = adapter::first_volume(path, numbered)
+            && let Some(start) = adapter::first_volume(path, numbered, job.cancel_token())
             && start != path
         {
             if !start.is_file() {
@@ -41,7 +44,7 @@ impl Backend for RarBackend {
                     volume: adapter::file_name(&start),
                 });
             }
-            opened = probe(&start, password.as_ref(), allowance).map_err(|f| f.error)?;
+            opened = probe(&start, password.as_ref(), &allowance).map_err(|f| f.error)?;
             first = start;
         }
 
@@ -90,6 +93,7 @@ fn allowance(job: &JobContext) -> Allowance {
     Allowance {
         threads: job.threads(),
         memory: job.memory().total(),
+        cancel: job.cancel_token().clone(),
     }
 }
 
@@ -105,7 +109,7 @@ struct Opened {
 fn probe(
     path: &Path,
     password: Option<&Password>,
-    allowance: Allowance,
+    allowance: &Allowance,
 ) -> Result<Opened, OpenFailure> {
     let mut reader = Reader::scan(path, password, allowance)?;
     if let Err(failure) = reader.next() {
@@ -128,7 +132,7 @@ fn probe(
 fn open_headers(
     path: &Path,
     job: &JobContext,
-    allowance: Allowance,
+    allowance: &Allowance,
 ) -> Result<(Opened, Option<Password>)> {
     match probe(path, None, allowance) {
         Ok(opened) => Ok((opened, None)),
@@ -161,6 +165,8 @@ struct RarArchive {
 /// Reads headers, joining the parts of files split over volumes.
 struct Scanner {
     reader: Reader,
+    /// Headers read and not yet handed out.
+    read: VecDeque<Item>,
     index: u64,
     /// A file whose last part has not been read.
     open: Option<Item>,
@@ -177,10 +183,11 @@ struct Scanned {
 
 impl Scanner {
     fn new(archive: &RarArchive, job: &JobContext) -> Result<Self> {
-        let reader = Reader::scan(&archive.first, archive.password.as_ref(), allowance(job))
+        let reader = Reader::scan(&archive.first, archive.password.as_ref(), &allowance(job))
             .map_err(|failure| failure.error)?;
         Ok(Self {
             reader,
+            read: VecDeque::new(),
             index: 0,
             open: None,
             failed: None,
@@ -188,28 +195,21 @@ impl Scanner {
         })
     }
 
-    fn next(&mut self, job: &JobContext) -> Result<Option<Scanned>> {
-        loop {
-            job.check_cancelled()?;
-            if self.done {
-                if let Some(item) = self.open.take() {
-                    return Ok(Some(self.number(item)));
-                }
-                return match self.failed.take() {
-                    Some(error) => Err(error),
-                    None => Ok(None),
-                };
-            }
+    /// Reads the next headers into `read`. Nothing is waited for meanwhile
+    /// but the disk, so other jobs are not held up for long.
+    fn fill(&mut self, job: &JobContext) -> Result<()> {
+        let _turn = adapter::hold(job.cancel_token())?;
+        while !self.done && self.read.len() < BATCH {
             let mut item = match self.reader.next() {
                 Ok(Some(item)) => item,
                 Ok(None) => {
                     self.done = true;
-                    continue;
+                    break;
                 }
                 Err(failure) => {
                     self.failed = Some(failure.error);
                     self.done = true;
-                    continue;
+                    break;
                 }
             };
             // The target of an encrypted link needs the password, which only
@@ -224,6 +224,26 @@ impl Scanner {
                 self.failed = Some(failure.error);
                 self.done = true;
             }
+            self.read.push_back(item);
+        }
+        Ok(())
+    }
+
+    fn next(&mut self, job: &JobContext) -> Result<Option<Scanned>> {
+        loop {
+            job.check_cancelled()?;
+            if self.read.is_empty() && !self.done {
+                self.fill(job)?;
+            }
+            let Some(mut item) = self.read.pop_front() else {
+                if let Some(item) = self.open.take() {
+                    return Ok(Some(self.number(item)));
+                }
+                return match self.failed.take() {
+                    Some(error) => Err(error),
+                    None => Ok(None),
+                };
+            };
 
             match self.open.take() {
                 Some(mut whole) if item.continued => {

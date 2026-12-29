@@ -121,9 +121,7 @@ impl Plan {
         };
         // A copy may be decoded again beside the main pass.
         let second = if self.sources.is_empty() { 0 } else { window };
-        window
-            .saturating_add(second)
-            .saturating_add(DECODER + ppmd)
+        window.saturating_add(second).saturating_add(DECODER + ppmd)
     }
 }
 
@@ -152,8 +150,7 @@ fn plan(archive: &RarArchive, job: &JobContext, selection: &Selection) -> Result
             copies.push((index, name.clone()));
         }
         if item.encrypted && !item.password_check {
-            plan.unchecked
-                .insert(index, item.path.as_str().to_owned());
+            plan.unchecked.insert(index, item.path.as_str().to_owned());
         }
         plan.slots.push(Slot {
             selected,
@@ -248,12 +245,11 @@ impl Cursor {
         job: &JobContext,
         password: Option<&Password>,
     ) -> Result<Self, Failure> {
-        let reader = Reader::decode(&archive.first, password, allowance(job)).map_err(|f| {
-            Failure {
+        let reader =
+            Reader::decode(&archive.first, password, &allowance(job)).map_err(|f| Failure {
                 error: f.error,
                 position_kept: false,
-            }
-        })?;
+            })?;
         Ok(Self {
             reader,
             next: 0,
@@ -471,27 +467,23 @@ impl Run<'_> {
         if !item.password_check {
             return Ok(Some(self.locked.clone().unwrap_or(Error::PasswordRequired)));
         }
-        let found = self.job.unlock(
-            &self.archive.first,
-            Some(item.path.as_str()),
-            |password| {
+        let found = self
+            .job
+            .unlock(&self.archive.first, Some(item.path.as_str()), |password| {
                 reader.set_password(Some(password));
                 Ok(if reader.check_password() == Some(false) {
                     Trial::Rejected(Rejection::Wrong)
                 } else {
                     Trial::Opened(password.clone())
                 })
-            },
-        );
+            });
         match found {
             Ok(password) => {
                 reader.set_password(Some(&password));
                 self.password = Some(password);
                 Ok(None)
             }
-            Err(error @ (Error::PasswordRequired | Error::WrongPassword { .. })) => {
-                Ok(Some(error))
-            }
+            Err(error @ (Error::PasswordRequired | Error::WrongPassword { .. })) => Ok(Some(error)),
             Err(error) => Err(error),
         }
     }
@@ -506,7 +498,12 @@ impl Run<'_> {
         self.unlock_unchecked()?;
         let mut cursor = Cursor::open(self.archive, self.job, self.password.as_ref())
             .map_err(|failure| failure.error)?;
-        let widest = self.plan.slots.iter().filter(|s| s.decode).map(|s| s.window);
+        let widest = self
+            .plan
+            .slots
+            .iter()
+            .filter(|s| s.decode)
+            .map(|s| s.window);
         cursor.reader.set_window_limit(widest.max().unwrap_or(0));
 
         while cursor.next <= last {
@@ -577,7 +574,10 @@ impl Run<'_> {
         } else {
             None
         };
+        // A question about what is in the way is asked before decoding starts,
+        // because the decoder is shared and nobody may be waited for inside it.
         let mut output = match ticket {
+            Some(ticket) if self.sink.asks_about(&ticket)? => Some(self.sink.open(ticket)?),
             Some(ticket) => Some(pipeline.open(ticket)?),
             None => None,
         };

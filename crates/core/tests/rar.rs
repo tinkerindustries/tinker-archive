@@ -14,6 +14,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, UNIX_EPOCH};
 
 use rar_corpus::{archives, data, describe, extract, hex, job, list, options, password};
@@ -160,9 +161,15 @@ fn encryption_needs_the_right_password() {
     // (sample, whether the format can tell that a password is wrong)
     let cases = [
         ("libarchive/test_read_format_rar4_encrypted.rar", false),
-        ("libarchive/test_read_format_rar4_encrypted_filenames.rar", false),
+        (
+            "libarchive/test_read_format_rar4_encrypted_filenames.rar",
+            false,
+        ),
         ("libarchive/test_read_format_rar5_solid_encrypted.rar", true),
-        ("libarchive/test_read_format_rar5_solid_encrypted_filenames.rar", true),
+        (
+            "libarchive/test_read_format_rar5_solid_encrypted_filenames.rar",
+            true,
+        ),
         ("rarfile/rar5-psw.rar", true),
         ("rarfile/rar5-hpsw.rar", true),
         ("sharpcompress/Rar.encrypted_japanese_password.rar", false),
@@ -206,7 +213,10 @@ fn encrypted_headers_hide_the_list_until_a_password_is_given() {
     let name = "rarfile/rar5-hpsw.rar";
     let error = list(&sample(name), &job(None)).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::PasswordRequired);
-    assert_eq!(list(&sample(name), &job(Some("password"))).unwrap().len(), 2);
+    assert_eq!(
+        list(&sample(name), &job(Some("password"))).unwrap().len(),
+        2
+    );
 }
 
 fn copy_to(directory: &Path, names: &[&str]) {
@@ -326,7 +336,11 @@ fn self_extracting_files_open_and_the_name_does_not_matter() {
         ] {
             let path = directory.path().join(file);
             fs::write(&path, content).unwrap();
-            assert_eq!(extracted(&path, password(name)), expected, "{name} as {file}");
+            assert_eq!(
+                extracted(&path, password(name)),
+                expected,
+                "{name} as {file}"
+            );
         }
     }
 }
@@ -354,7 +368,10 @@ fn hard_links_file_copies_and_symbolic_links_reach_the_disk() {
     if !symlinks_work() {
         return skip("symbolic links cannot be made here");
     }
-    for name in ["rarfile/rar3-symlink-unix.rar", "rarfile/rar5-symlink-unix.rar"] {
+    for name in [
+        "rarfile/rar3-symlink-unix.rar",
+        "rarfile/rar5-symlink-unix.rar",
+    ] {
         let out = tempfile::tempdir().unwrap();
         extract(&sample(name), &job(None), out.path()).unwrap();
         let found = tree(out.path());
@@ -421,7 +438,10 @@ fn part_of_a_solid_archive_can_be_taken() {
         ("libarchive/test_read_format_rar5_solid.rar", "test3.bin"),
         ("rarfile/rar3-solid.rar", "stest2.txt"),
         ("sharpcompress/Rar4.mixed.ppm_solid.rar", "noise.bin"),
-        ("libarchive/test_read_format_rar4_solid_encrypted.rar", "c.txt"),
+        (
+            "libarchive/test_read_format_rar4_solid_encrypted.rar",
+            "c.txt",
+        ),
         (
             "libarchive/test_read_format_rar5_multiarchive_solid.part01.rar",
             "test6.bin",
@@ -480,7 +500,10 @@ fn a_dictionary_past_the_budget_is_refused_before_it_is_allocated() {
     )
     .unwrap();
     assert!(
-        matches!(outcome.error, Some(Error::LimitExceeded(Limit::Memory { .. }))),
+        matches!(
+            outcome.error,
+            Some(Error::LimitExceeded(Limit::Memory { .. }))
+        ),
         "{:?}",
         outcome.error
     );
@@ -490,7 +513,10 @@ fn a_dictionary_past_the_budget_is_refused_before_it_is_allocated() {
 fn damaged_data_is_reported_and_not_left_behind() {
     // Stored files, checked by CRC-32 and by BLAKE2.
     for (name, file) in [
-        ("libarchive/test_read_format_rar5_stored.rar", "helloworld.txt"),
+        (
+            "libarchive/test_read_format_rar5_stored.rar",
+            "helloworld.txt",
+        ),
         ("rarfile/rar5-blake.rar", "stest2.txt"),
         ("rarfile/rar3-subdirs.rar", "sub/dir1/file1.txt"),
     ] {
@@ -559,7 +585,11 @@ fn whole_contents(name: &str) -> Option<BTreeSet<String>> {
 /// number of cases for each sample, and `TKA_FUZZ_FIRST` to start elsewhere.
 #[test]
 fn damaged_archives_do_no_harm() {
-    let number = |name: &str| std::env::var(name).ok().and_then(|value| value.parse().ok());
+    let number = |name: &str| {
+        std::env::var(name)
+            .ok()
+            .and_then(|value| value.parse().ok())
+    };
     let cases: u64 = number("TKA_FUZZ_CASES").unwrap_or(30);
     let first: u64 = number("TKA_FUZZ_FIRST").unwrap_or(0);
 
@@ -657,7 +687,11 @@ fn cancelling_stops_in_the_middle_of_a_file_and_removes_it() {
         done.store(true, Ordering::Relaxed);
         outcome
     });
-    assert!(matches!(outcome.error, Some(Error::Cancelled)), "{:?}", outcome.error);
+    assert!(
+        matches!(outcome.error, Some(Error::Cancelled)),
+        "{:?}",
+        outcome.error
+    );
     assert!(!out.path().join("ppmd_lzss_conversion_test.txt").exists());
 }
 
@@ -714,5 +748,118 @@ fn an_archive_that_stops_early_is_not_taken_for_a_whole_one() {
             let found = first_error(&path, &job(None), out.path());
             assert!(found.is_some(), "{name} cut to {length}");
         }
+    }
+}
+
+/// A question nobody has answered yet: tells `asked`, then waits for `answer`.
+struct Stuck {
+    asked: mpsc::Sender<()>,
+    answer: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Stuck {
+    fn new() -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (asked, was_asked) = mpsc::channel();
+        let (answer, answered) = mpsc::channel();
+        let answered = Mutex::new(answered);
+        let stuck = Self {
+            asked,
+            answer: answered,
+        };
+        (Arc::new(stuck), was_asked, answer)
+    }
+
+    fn wait(&self) {
+        let _ = self.asked.send(());
+        // Also returns if the test gives up and drops its end.
+        let _ = self.answer.lock().unwrap().recv_timeout(PATIENCE);
+    }
+}
+
+impl engine::ConflictResolver for Stuck {
+    fn resolve(&self, _conflict: &engine::Conflict<'_>) -> engine::Resolution {
+        self.wait();
+        engine::Resolution::Replace
+    }
+}
+
+impl engine::PasswordProvider for Stuck {
+    fn password(&self, _request: &engine::PasswordRequest<'_>) -> engine::PasswordReply {
+        self.wait();
+        engine::PasswordReply::GiveUp
+    }
+}
+
+const PATIENCE: Duration = Duration::from_secs(60);
+
+/// Lists and extracts another archive, on a thread of its own so that being
+/// blocked fails the test rather than hanging it.
+fn another_job_runs() {
+    let (done, finished) = mpsc::channel();
+    std::thread::spawn(move || {
+        let name = "rarfile/rar5-subdirs.rar";
+        let listed = list(&sample(name), &job(None)).unwrap().len();
+        let written = extracted(&sample(name), None).len();
+        done.send((listed, written)).unwrap();
+    });
+    let found = finished
+        .recv_timeout(PATIENCE / 2)
+        .expect("another RAR job was held up by one waiting for a person");
+    assert_eq!(found, (10, 4));
+}
+
+#[test]
+fn a_job_waiting_for_an_overwrite_answer_holds_up_no_other() {
+    // The file in the way is the first of 230 MiB, far more than the writers
+    // buffer, so the decoder cannot run ahead of the question.
+    let name = "libarchive/test_read_format_rar_multivolume.part0001.rar";
+    let out = tempfile::tempdir().unwrap();
+    let existing = out.path().join("ppmd_lzss_conversion_test.txt");
+    fs::write(&existing, "old").unwrap();
+    let (stuck, was_asked, answer) = Stuck::new();
+
+    let path = sample(name);
+    let destination = out.path().to_owned();
+    let waiting = std::thread::spawn(move || {
+        let job = job(None).with_threads(4);
+        let mut archive = engine::open(&path, &job).unwrap();
+        let mut options = options(archive.as_ref());
+        options.overwrite = engine::Overwrite::Ask(stuck);
+        engine::extract(
+            archive.as_mut(),
+            &Destination::Folder(destination),
+            &Selection::All,
+            options,
+            &job,
+        )
+    });
+    was_asked.recv_timeout(PATIENCE).expect("no question");
+    another_job_runs();
+    answer.send(()).unwrap();
+
+    let outcome = waiting.join().unwrap();
+    assert!(outcome.error.is_none(), "{:?}", outcome.error);
+    assert_eq!(fs::metadata(existing).unwrap().len(), 241_647_978);
+}
+
+#[test]
+fn a_job_waiting_for_a_password_holds_up_no_other() {
+    for name in [
+        // For the headers, and for an entry.
+        "rarfile/rar5-hpsw.rar",
+        "rarfile/rar5-psw.rar",
+        "libarchive/test_read_format_rar4_encrypted.rar",
+    ] {
+        let (stuck, was_asked, answer) = Stuck::new();
+        let path = sample(name);
+        let waiting = std::thread::spawn(move || {
+            let job = engine::JobContext::new().with_password_provider(stuck);
+            let out = tempfile::tempdir().unwrap();
+            extract(&path, &job, out.path()).map(drop)
+        });
+        was_asked.recv_timeout(PATIENCE).expect("no question");
+        another_job_runs();
+        answer.send(()).unwrap();
+        let _ = waiting.join().unwrap();
     }
 }
