@@ -143,9 +143,10 @@ entry, `reject` it and carry on; for headers, return it. Never put a password in
 ## Errors
 
 Where an error goes is its scope. Recorded in the sink (`reject`, `fail`) it ends one entry and the rest carry on;
-returned from `extract` it ends the archive. Use the typed variants: `UnsupportedMethod`, `Corrupt(Damage::Checksum)`,
-`Error::corrupt(detail)`, `Truncated`, `MissingVolume`, `LimitExceeded`. No panics on any input, and no `unwrap` on
-anything read from the archive. Data that fails its checksum must reach `fail`, not `finish`: check before finishing.
+returned from `extract` it ends the archive. `Error::Cancelled` is never counted against an entry. Use the typed
+variants: `UnsupportedMethod`, `Corrupt(Damage::Checksum)`, `Error::corrupt(detail)`, `Truncated`, `MissingVolume`,
+`LimitExceeded`. No panics on any input, and no `unwrap` on anything read from the archive. Data that fails its checksum
+must reach `fail`, not `finish`: check before finishing.
 
 ## Testing
 

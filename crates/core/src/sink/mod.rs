@@ -481,6 +481,10 @@ impl Sink {
     }
 
     fn record_failure(&self, index: u64, path: &str, error: Error) {
+        // Cancelling ends the job. It is not this entry that failed.
+        if matches!(error, Error::Cancelled) {
+            return;
+        }
         self.notify(index, path, EntryStatus::Failed(&error));
         let mut report = lock(&self.report);
         report.failed += 1;
@@ -506,12 +510,11 @@ impl Sink {
         if !renamed && !observer.wants_all() {
             return;
         }
-        let full = self.disk().map(|disk| disk.shown(output));
-        let status = match &full {
+        // Relative to the destination, which a late move changes.
+        let written = self.disk().is_some().then_some(output);
+        let status = match written {
             Some(output) if renamed => EntryStatus::Renamed { output },
-            _ => EntryStatus::Done {
-                output: full.as_deref(),
-            },
+            _ => EntryStatus::Done { output: written },
         };
         self.notify(index, path, status);
     }
@@ -528,6 +531,14 @@ impl Sink {
 
     fn count(&self, add: impl FnOnce(&mut Report)) {
         add(&mut lock(&self.report));
+    }
+
+    /// Counts a file that was kept, or that passed a test.
+    fn count_file(&self, bytes: u64) {
+        self.count(|report| {
+            report.files += 1;
+            report.bytes = report.bytes.saturating_add(bytes);
+        });
     }
 
     fn entry_done(&self) {
@@ -591,7 +602,6 @@ impl Sink {
         }
         let error = error.or_else(|| self.check().err());
         let mut report = std::mem::take(&mut *lock(&self.report));
-        report.bytes = self.bytes.load(Ordering::Relaxed);
         report.failures.sort_by_key(|failure| failure.index);
         report.destination = self.disk().map(Disk::destination);
         let tops = lock(&self.tops);

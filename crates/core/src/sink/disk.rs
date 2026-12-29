@@ -277,7 +277,7 @@ impl Disk {
         } else {
             Existing::File
         });
-        match decide(&path, &metadata, protected || is_folder)? {
+        match decide(&self.shown(relative), &metadata, protected || is_folder)? {
             Decision::Fail => Err(in_the_way),
             Decision::Skip => Ok(Made::Skipped),
             Decision::Rename => {
@@ -342,7 +342,7 @@ impl Disk {
         } else {
             Existing::File
         });
-        match decide(&path, &metadata, protected || is_folder)? {
+        match decide(&self.shown(relative), &metadata, protected || is_folder)? {
             Decision::Fail => Err(in_the_way),
             Decision::Skip => Ok(Made::Skipped),
             Decision::Rename => Ok(Made::Done(self.first_free(&root, relative, make)?.0)),

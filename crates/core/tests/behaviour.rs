@@ -209,6 +209,7 @@ fn a_link_where_the_folder_would_go_is_not_followed() {
 struct Answer {
     resolution: Resolution,
     asked: Mutex<Vec<(String, u64, Option<u64>)>>,
+    paths: Mutex<Vec<std::path::PathBuf>>,
 }
 
 impl ConflictResolver for Answer {
@@ -218,6 +219,7 @@ impl ConflictResolver for Answer {
             conflict.existing_size,
             conflict.entry_size,
         ));
+        self.paths.lock().unwrap().push(conflict.path.to_owned());
         self.resolution
     }
 }
@@ -242,12 +244,15 @@ fn a_resolver_is_asked_about_each_file_in_the_way() {
         let answer = Arc::new(Answer {
             resolution,
             asked: Mutex::default(),
+            paths: Mutex::default(),
         });
         let archive = fixture.archive("a.tar", &bytes);
         let outcome = fixture.overwriting(&archive, Overwrite::Ask(answer.clone()));
 
         // Folders are never asked about.
         assert_eq!(*answer.asked.lock().unwrap(), [("a".into(), 3, Some(3))]);
+        // The destination as it was given, not as the file system resolves it.
+        assert_eq!(*answer.paths.lock().unwrap(), [fixture.out().join("a")]);
         assert_eq!(fixture.read("a"), expected);
         assert_eq!(outcome.report.renamed, renamed);
         assert_eq!(outcome.report.skipped, skipped);
@@ -264,11 +269,14 @@ fn cancel_from_the_resolver_stops_the_job() {
     let answer = Arc::new(Answer {
         resolution: Resolution::Cancel,
         asked: Mutex::default(),
+        paths: Mutex::default(),
     });
     let bytes = Tar::new().file("a", "new").file("b", "new").finish();
     let outcome = fixture.overwriting(&fixture.archive("a.tar", &bytes), Overwrite::Ask(answer));
     assert_eq!(error_kind(&outcome), Some(ErrorKind::Cancelled));
     assert_eq!(fixture.read("a"), "old");
+    assert_eq!(failures(&outcome), []);
+    assert_eq!(outcome.report.failed, 0);
 }
 
 #[test]
@@ -678,7 +686,7 @@ struct Hold {
 }
 
 #[cfg(windows)]
-struct Holder(Arc<Hold>);
+struct Holder(Arc<Hold>, std::path::PathBuf);
 
 #[cfg(windows)]
 impl Observer for Holder {
@@ -698,7 +706,7 @@ impl Observer for Holder {
         let file = fs::OpenOptions::new()
             .read(true)
             .share_mode(3)
-            .open(output)
+            .open(self.1.join(output))
             .unwrap();
         *self.0.held.lock().unwrap() = Some(file);
         if let Some(after) = self.0.release {
@@ -717,7 +725,7 @@ impl Observer for Holder {
 
 #[cfg(windows)]
 #[test]
-fn a_move_waits_for_a_file_held_open_and_gives_up_in_time() {
+fn row73_a_move_waits_for_a_file_held_open_and_gives_up_in_time() {
     let mut tar = Tar::new().file("src/held", "h").file("src/other", "o");
     tar = tar.file("LICENSE", "l");
     let run = |release| {
@@ -727,7 +735,7 @@ fn a_move_waits_for_a_file_held_open_and_gives_up_in_time() {
             held: Mutex::default(),
         });
         let outcome = auto_with(&fixture, "many.tar", &tar.clone().finish(), |o| {
-            o.observer = Some(Arc::new(Holder(hold.clone())));
+            o.observer = Some(Arc::new(Holder(hold.clone(), fixture.out())));
         });
         (fixture, outcome, hold)
     };

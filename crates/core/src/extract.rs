@@ -408,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn when_the_move_fails_the_archive_is_extracted_again_into_the_folder() {
+    fn row74_when_the_move_fails_the_archive_is_extracted_again_into_the_folder() {
         use tinker_archive_testkit::tar::Tar;
 
         let tar = Tar::new().file("src/a", "a").file("LICENSE", "l");

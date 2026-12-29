@@ -80,6 +80,8 @@ pub struct EntryWriter<'a> {
     sink: &'a Sink,
     index: u64,
     name: String,
+    /// Bytes passed on to wherever the entry goes, counted once it is kept.
+    written: u64,
     state: State<'a>,
 }
 
@@ -119,6 +121,7 @@ impl<'a> EntryWriter<'a> {
             sink,
             index,
             name,
+            written: 0,
             state: State::Discard,
         };
         if sink.drops_queued_work() {
@@ -199,6 +202,7 @@ impl<'a> EntryWriter<'a> {
             sink,
             index,
             name,
+            written: 0,
             state: State::Piped(file),
         }
     }
@@ -221,6 +225,7 @@ impl<'a> EntryWriter<'a> {
 
     /// Writes data that has already been counted against the limits.
     pub(super) fn put(&mut self, data: &[u8]) -> Result<()> {
+        self.written += data.len() as u64;
         match &mut self.state {
             State::Direct { out, .. } => {
                 if let Err(e) = out.write(data) {
@@ -309,7 +314,7 @@ impl<'a> EntryWriter<'a> {
                         {
                             disk.record_file(done.renamed.as_deref().unwrap_or(&done.relative));
                         }
-                        self.sink.count(|report| report.files += 1);
+                        self.sink.count_file(self.written);
                         let at = done.renamed.as_deref().unwrap_or(&done.relative);
                         self.sink
                             .made(self.index, &self.name, at, done.renamed.is_some());
@@ -324,13 +329,13 @@ impl<'a> EntryWriter<'a> {
                 self.sink.entry_done();
             }
             State::Count { turn, path } => {
-                self.sink.count(|report| report.files += 1);
+                self.sink.count_file(self.written);
                 self.sink.made(self.index, &self.name, &path, false);
                 self.sink.record_written(&path, turn.seq(), None);
                 self.sink.entry_done();
             }
             State::Stream { .. } => {
-                self.sink.count(|report| report.files += 1);
+                self.sink.count_file(self.written);
                 self.sink.entry_done();
             }
             State::Piped(file) => file.finish()?,
