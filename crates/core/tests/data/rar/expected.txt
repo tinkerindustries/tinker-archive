@@ -1,0 +1,413 @@
+== libarchive/test_read_format_rar.rar
+file "test.txt" size=20 time=2011-06-26T14:53:46 mode=0644 store crc=bec8a242
+symlink "testlink" -> "test.txt" time=2011-06-24T09:38:34 mode=0777
+file "testdir/test.txt" size=20 time=2011-06-26T14:59:07 mode=0644 store crc=bec8a242
+dir "testdir" time=2011-06-26T14:59:07 mode=0755
+dir "testemptydir" time=2011-06-21T21:28:59 mode=0755
+data "test.txt" 20 5a5f16e01faf8adf92eb4499a2d3e93010c4b41dbb7f698f4a8466d9f58e6dd2
+data "testdir/test.txt" 20 5a5f16e01faf8adf92eb4499a2d3e93010c4b41dbb7f698f4a8466d9f58e6dd2
+== libarchive/test_read_format_rar4_encrypted.rar
+file "a.txt" size=18 time=2024-03-22T10:59:09 store crc=ee5a6e55
+file "b.txt" size=18 time=2024-03-22T10:59:14 aes128+m3 crc=a9fa1485
+file "c.txt" size=18 time=2024-03-22T10:59:28 store crc=949a3d35
+file "d.txt" size=18 time=2024-03-22T12:34:27 aes128+m3 crc=26bae125
+failed "d.txt": wrong_password
+data "a.txt" 18 02dc86d8b326a1cd07526f75b66bb7207c43376b21d9ac2c20bfedf510898861
+data "b.txt" 18 7ff61dd11ab812fc7f28f4f3b2e2ddf482148942a10ee079ac19295076ff741e
+data "c.txt" 18 0b8a3f12dc4e493b99fb5e0699c96006b51b05c0461c2e048f25d86a50a58eb8
+== libarchive/test_read_format_rar4_encrypted_filenames.rar
+file "a.txt" size=18 time=2024-03-22T10:59:09 aes128+m3 crc=ee5a6e55
+file "b.txt" size=18 time=2024-03-22T10:59:14 aes128+m3 crc=a9fa1485
+file "c.txt" size=18 time=2024-03-22T10:59:28 aes128+m3 crc=949a3d35
+file "d.txt" size=18 time=2024-03-22T12:34:27 aes128+m3 crc=26bae125
+data "a.txt" 18 02dc86d8b326a1cd07526f75b66bb7207c43376b21d9ac2c20bfedf510898861
+data "b.txt" 18 7ff61dd11ab812fc7f28f4f3b2e2ddf482148942a10ee079ac19295076ff741e
+data "c.txt" 18 0b8a3f12dc4e493b99fb5e0699c96006b51b05c0461c2e048f25d86a50a58eb8
+data "d.txt" 18 7e57320eb71e376207695ee851ed2f339cb2000fa3359a19de4c494b472699e1
+== libarchive/test_read_format_rar4_solid_encrypted.rar
+file "a.txt" size=18 time=2024-03-22T10:59:09 aes128+m3 crc=ee5a6e55
+file "b.txt" size=18 time=2024-03-22T10:59:14 aes128+m3 crc=a9fa1485
+file "c.txt" size=18 time=2024-03-22T10:59:28 aes128+m3 crc=949a3d35
+file "d.txt" size=18 time=2024-03-22T12:34:27 aes128+m3 crc=26bae125
+data "a.txt" 18 02dc86d8b326a1cd07526f75b66bb7207c43376b21d9ac2c20bfedf510898861
+data "b.txt" 18 7ff61dd11ab812fc7f28f4f3b2e2ddf482148942a10ee079ac19295076ff741e
+data "c.txt" 18 0b8a3f12dc4e493b99fb5e0699c96006b51b05c0461c2e048f25d86a50a58eb8
+data "d.txt" 18 7e57320eb71e376207695ee851ed2f339cb2000fa3359a19de4c494b472699e1
+== libarchive/test_read_format_rar5_arm.rar
+file "elf-Linux-ARMv7-ls" size=90808 time=1538206123.209742100Z mode=0755 m5 crc=886f91eb
+data "elf-Linux-ARMv7-ls" 90808 e68c62b49184ed764f324fb4722481d60e1bf321b722238d95247f391960605c
+== libarchive/test_read_format_rar5_blake2.rar
+file "cebula.txt" size=814 time=1538290392.741864800Z mode=0644 m5
+data "cebula.txt" 814 1e98540238b2b13d1a22f4f4fa8e2eb6c66e24d46115ffdfafd3f3f981b212e7
+== libarchive/test_read_format_rar5_compressed.rar
+file "test.bin" size=1200 time=1538021259.514660600Z mode=0644 m5 crc=7cca70cd
+data "test.bin" 1200 588870a2dade35c2650fbb7898c9a9c7f21fce7c281198604e8d0c9737f2c375
+== libarchive/test_read_format_rar5_hardlink.rar
+file "file.txt" size=5 time=1555533112.000000000Z mode=0644 store crc=7d931721
+hardlink "hardlink.txt" -> "file.txt" time=1555533112.000000000Z mode=0644
+data "file.txt" 5 a883dafc480d466ee04e0d6da986bd78eb1fdd2178d04693723da3a8f95d42f4
+== libarchive/test_read_format_rar5_multiarchive_solid.part01.rar
+file "cebula.txt" size=814 time=1538290392.741864800Z mode=0644 m5 crc=7e5ec49e
+file "test.bin" size=1200 time=1538021259.514660600Z mode=0644 m5 crc=7cca70cd
+file "test1.bin" size=4096 time=1538023271.278813200Z mode=0644 m5 crc=7e13b2c6
+file "test2.bin" size=4096 time=1538023290.393434100Z mode=0644 m5 crc=f166afcb
+file "test3.bin" size=4096 time=1538023294.050347400Z mode=0644 m5 crc=9fb123d9
+file "test4.bin" size=4096 time=1538023297.303900300Z mode=0644 m5 crc=10c43ed4
+file "test5.bin" size=4096 time=1538025308.273011700Z mode=0644 m5 crc=b9d155f2
+file "test6.bin" size=4096 time=1538025311.399806200Z mode=0644 m5 crc=36a448ff
+file "elf-Linux-ARMv7-ls" size=90808 time=1538206123.209742100Z mode=0755 m5 crc=886f91eb
+data "cebula.txt" 814 1e98540238b2b13d1a22f4f4fa8e2eb6c66e24d46115ffdfafd3f3f981b212e7
+data "elf-Linux-ARMv7-ls" 90808 e68c62b49184ed764f324fb4722481d60e1bf321b722238d95247f391960605c
+data "test.bin" 1200 588870a2dade35c2650fbb7898c9a9c7f21fce7c281198604e8d0c9737f2c375
+data "test1.bin" 4096 7d89f86f9f69d744ffff3fc043e15bf89fc3ffc134ffcbb31d164a99bb8b67b0
+data "test2.bin" 4096 f81e6fceeeab366306b23466bf6bb3aac2875e0906dc20a8652be0696ceb15a2
+data "test3.bin" 4096 5e621f2b6ce8fed758c3df8221f994eda55d1e432c7cc4349c34a30ec2e1c43d
+data "test4.bin" 4096 2627f40180217252956edb9a426e8d3e344adaf89019d3bccbe04f6c3416dcdd
+data "test5.bin" 4096 b0622b648b174abd9c5f3965155bbcc82c642f997ab8949add0a8632bf94e636
+data "test6.bin" 4096 0b79ce23670b7c2e5a0d4b62f0de7b0c745522be9ed6a9ec70da6991c2f010f2
+== libarchive/test_read_format_rar5_multiple_files_solid.rar
+file "test1.bin" size=4096 time=1538023271.278813200Z mode=0644 m5 crc=7e13b2c6
+file "test2.bin" size=4096 time=1538023290.393434100Z mode=0644 m5 crc=f166afcb
+file "test3.bin" size=4096 time=1538023294.050347400Z mode=0644 m5 crc=9fb123d9
+file "test4.bin" size=4096 time=1538023297.303900300Z mode=0644 m5 crc=10c43ed4
+data "test1.bin" 4096 7d89f86f9f69d744ffff3fc043e15bf89fc3ffc134ffcbb31d164a99bb8b67b0
+data "test2.bin" 4096 f81e6fceeeab366306b23466bf6bb3aac2875e0906dc20a8652be0696ceb15a2
+data "test3.bin" 4096 5e621f2b6ce8fed758c3df8221f994eda55d1e432c7cc4349c34a30ec2e1c43d
+data "test4.bin" 4096 2627f40180217252956edb9a426e8d3e344adaf89019d3bccbe04f6c3416dcdd
+== libarchive/test_read_format_rar5_solid.rar
+file "test.bin" size=1200 time=1538021259.514660600Z mode=0644 m5 crc=7cca70cd
+file "test1.bin" size=4096 time=1538023271.278813200Z mode=0644 m5 crc=7e13b2c6
+file "test2.bin" size=4096 time=1538023290.393434100Z mode=0644 m5 crc=f166afcb
+file "test3.bin" size=4096 time=1538023294.050347400Z mode=0644 m5 crc=9fb123d9
+file "test4.bin" size=4096 time=1538023297.303900300Z mode=0644 m5 crc=10c43ed4
+file "test5.bin" size=4096 time=1538025308.273011700Z mode=0644 m5 crc=b9d155f2
+file "test6.bin" size=4096 time=1538025311.399806200Z mode=0644 m5 crc=36a448ff
+data "test.bin" 1200 588870a2dade35c2650fbb7898c9a9c7f21fce7c281198604e8d0c9737f2c375
+data "test1.bin" 4096 7d89f86f9f69d744ffff3fc043e15bf89fc3ffc134ffcbb31d164a99bb8b67b0
+data "test2.bin" 4096 f81e6fceeeab366306b23466bf6bb3aac2875e0906dc20a8652be0696ceb15a2
+data "test3.bin" 4096 5e621f2b6ce8fed758c3df8221f994eda55d1e432c7cc4349c34a30ec2e1c43d
+data "test4.bin" 4096 2627f40180217252956edb9a426e8d3e344adaf89019d3bccbe04f6c3416dcdd
+data "test5.bin" 4096 b0622b648b174abd9c5f3965155bbcc82c642f997ab8949add0a8632bf94e636
+data "test6.bin" 4096 0b79ce23670b7c2e5a0d4b62f0de7b0c745522be9ed6a9ec70da6991c2f010f2
+== libarchive/test_read_format_rar5_solid_encrypted.rar
+file "a.txt" size=18 time=1711130349.178918000Z aes256+m3 crc=ee5a6e55
+file "b.txt" size=18 time=1711130354.344894600Z aes256+m3
+file "c.txt" size=18 time=1711130368.296761400Z aes256+m3
+file "d.txt" size=18 time=1711136067.939673100Z aes256+m3
+data "a.txt" 18 02dc86d8b326a1cd07526f75b66bb7207c43376b21d9ac2c20bfedf510898861
+data "b.txt" 18 7ff61dd11ab812fc7f28f4f3b2e2ddf482148942a10ee079ac19295076ff741e
+data "c.txt" 18 0b8a3f12dc4e493b99fb5e0699c96006b51b05c0461c2e048f25d86a50a58eb8
+data "d.txt" 18 7e57320eb71e376207695ee851ed2f339cb2000fa3359a19de4c494b472699e1
+== libarchive/test_read_format_rar5_solid_encrypted_filenames.rar
+file "a.txt" size=18 time=1711130349.178918000Z aes256+m3 crc=ee5a6e55
+file "b.txt" size=18 time=1711130354.344894600Z aes256+m3 crc=a9fa1485
+file "c.txt" size=18 time=1711130368.296761400Z aes256+m3 crc=949a3d35
+file "d.txt" size=18 time=1711136067.939673100Z aes256+m3 crc=26bae125
+data "a.txt" 18 02dc86d8b326a1cd07526f75b66bb7207c43376b21d9ac2c20bfedf510898861
+data "b.txt" 18 7ff61dd11ab812fc7f28f4f3b2e2ddf482148942a10ee079ac19295076ff741e
+data "c.txt" 18 0b8a3f12dc4e493b99fb5e0699c96006b51b05c0461c2e048f25d86a50a58eb8
+data "d.txt" 18 7e57320eb71e376207695ee851ed2f339cb2000fa3359a19de4c494b472699e1
+== libarchive/test_read_format_rar5_stored.rar
+file "helloworld.txt" size=29 time=1537937022.437184800Z mode=0644 store crc=95a043b4
+data "helloworld.txt" 29 fef9ad8cf601b43f76c6320075f62267c6e5c0a526d750a70b80c919a4a0aad8
+== libarchive/test_read_format_rar5_symlink.rar
+file "file.txt" size=5 time=1555533112.000000000Z mode=0644 store crc=7d931721
+symlink "symlink.txt" -> "file.txt" time=1555533143.000000000Z mode=0755
+symlink "dirlink" -> "dir" time=1555535433.000000000Z mode=0755
+dir "dir" time=1555535430.000000000Z mode=0755
+data "file.txt" 5 a883dafc480d466ee04e0d6da986bd78eb1fdd2178d04693723da3a8f95d42f4
+== libarchive/test_read_format_rar5_unicode.rar
+file "👋🌎.txt" size=13 time=1695235404.949331800Z store crc=ebe6c6e6
+hardlink "Ⓗⓐⓡⓓ Ⓛⓘⓝⓚ.txt" -> "👋🌎.txt" time=1695235404.949331800Z
+symlink "𝒮𝓎𝓂𝒷𝑜𝓁𝒾𝒸 𝐿𝒾𝓃𝓀.txt" -> "👋🌎.txt" time=1695243256.698371000Z
+data "👋🌎.txt" 13 315f5bdb76d078c43b8ac0064e4a0164612b1fce77c869345bfc94c75894edd3
+== libarchive/test_read_format_rar5_win32.rar
+dir "testdir" time=1556872382.089813400Z
+file "test.bin" size=1200 time=1538456715.410975600Z m3 crc=7cca70cd
+file "test1.bin" size=4096 time=1538456713.973480200Z m3 crc=7e13b2c6
+file "test2.bin" size=4096 time=1538456714.192243600Z m3 crc=f166afcb
+file "test3.bin" size=4096 time=1538456714.378867600Z m3 crc=9fb123d9
+file "test4.bin" size=4096 time=1538456714.759680200Z m3 crc=10c43ed4
+file "test5.bin" size=4096 time=1538456715.067293800Z m3 crc=b9d155f2
+file "test6.bin" size=4096 time=1538456715.270299700Z m3 crc=36a448ff
+data "test.bin" 1200 588870a2dade35c2650fbb7898c9a9c7f21fce7c281198604e8d0c9737f2c375
+data "test1.bin" 4096 7d89f86f9f69d744ffff3fc043e15bf89fc3ffc134ffcbb31d164a99bb8b67b0
+data "test2.bin" 4096 f81e6fceeeab366306b23466bf6bb3aac2875e0906dc20a8652be0696ceb15a2
+data "test3.bin" 4096 5e621f2b6ce8fed758c3df8221f994eda55d1e432c7cc4349c34a30ec2e1c43d
+data "test4.bin" 4096 2627f40180217252956edb9a426e8d3e344adaf89019d3bccbe04f6c3416dcdd
+data "test5.bin" 4096 b0622b648b174abd9c5f3965155bbcc82c642f997ab8949add0a8632bf94e636
+data "test6.bin" 4096 0b79ce23670b7c2e5a0d4b62f0de7b0c745522be9ed6a9ec70da6991c2f010f2
+== libarchive/test_read_format_rar_compress_best.rar
+file "LibarchiveAddingTest.html" size=20111 time=2011-06-26T22:25:45 mode=0644 m5 crc=5e05a663
+symlink "testlink" -> "LibarchiveAddingTest.html" time=2011-07-22T13:16:18 mode=0777
+file "testdir/test.txt" size=20 time=2011-06-26T14:59:07 mode=0644 m5 crc=bec8a242
+file "testdir/LibarchiveAddingTest.html" size=20111 time=2011-07-22T13:15:22 mode=0644 m5 crc=5e05a663
+dir "testdir" time=2011-07-22T13:15:22 mode=0755
+dir "testemptydir" time=2011-06-21T21:28:59 mode=0755
+data "LibarchiveAddingTest.html" 20111 ee16390e87152d7dec632ae2b37566da6135966e46b5166e6f40a1c827fa61ad
+data "testdir/LibarchiveAddingTest.html" 20111 ee16390e87152d7dec632ae2b37566da6135966e46b5166e6f40a1c827fa61ad
+data "testdir/test.txt" 20 5a5f16e01faf8adf92eb4499a2d3e93010c4b41dbb7f698f4a8466d9f58e6dd2
+== libarchive/test_read_format_rar_encryption_data.rar
+file "foo.txt" size=16 time=2013-09-17T09:37:10 mode=0664 aes128+m3 crc=a6ad865c
+file "bar.txt" size=16 time=2013-09-17T09:37:12 mode=0664 aes128+m3 crc=cd90e2be
+data "bar.txt" 16 7113d093a90b4a5cbac15a3bc8e85efbac50556c2a1f58f70a283cb2c373f1d5
+data "foo.txt" 16 325d7b459b439684cad8825cbf2e488de15518103de09c56a42d6b1875081ee7
+== libarchive/test_read_format_rar_encryption_header.rar
+file "foo.txt" size=16 time=2013-09-17T09:37:10 mode=0664 aes128+m3 crc=a6ad865c
+file "bar.txt" size=16 time=2013-09-17T09:37:12 mode=0664 aes128+m3 crc=cd90e2be
+data "bar.txt" 16 7113d093a90b4a5cbac15a3bc8e85efbac50556c2a1f58f70a283cb2c373f1d5
+data "foo.txt" 16 325d7b459b439684cad8825cbf2e488de15518103de09c56a42d6b1875081ee7
+== libarchive/test_read_format_rar_encryption_partially.rar
+file "foo.txt" size=16 time=2013-09-17T09:37:10 mode=0664 aes128+m3 crc=a6ad865c
+file "bar.txt" size=16 time=2013-09-17T09:37:12 mode=0664 m3 crc=cd90e2be
+data "bar.txt" 16 7113d093a90b4a5cbac15a3bc8e85efbac50556c2a1f58f70a283cb2c373f1d5
+data "foo.txt" 16 325d7b459b439684cad8825cbf2e488de15518103de09c56a42d6b1875081ee7
+== libarchive/test_read_format_rar_filter.rar
+file "bsdcat.exe" size=204288 time=2022-02-09T13:33:04 m3 crc=4db10349
+data "bsdcat.exe" 204288 a961532b3a196e0b2c0126ad6f35d511c9fdfeadacbe78a1b15dc221251ad9a2
+== libarchive/test_read_format_rar_multi_lzss_blocks.rar
+file "multi_lzss_blocks_test.txt" size=20131111 time=2011-07-14T20:01:29 mode=0644 m3 crc=6ba21570
+data "multi_lzss_blocks_test.txt" 20131111 49a84a381599f749f93beaf486f3d661883d45659d9f46bfde9d34f72644f208
+== libarchive/test_read_format_rar_multivolume.part0001.rar
+file "ppmd_lzss_conversion_test.txt" size=241647978 time=2011-08-18T13:47:49 mode=0644 m5 crc=f72b4477
+file "LibarchiveAddingTest.html" size=20111 time=2011-08-18T16:14:01 mode=0644 m5 crc=5e05a663
+symlink "testlink" -> "LibarchiveAddingTest.html" time=2011-08-18T16:41:20 mode=0777
+file "testdir/test.txt" size=20 time=2011-08-18T16:13:36 mode=0644 m5 crc=bec8a242
+file "testdir/LibarchiveAddingTest.html" size=20111 time=2011-08-18T16:13:36 mode=0644 m5 crc=5e05a663
+dir "testdir" time=2011-08-18T16:13:36 mode=0755
+dir "testemptydir" time=2011-08-18T16:13:46 mode=0755
+data "LibarchiveAddingTest.html" 20111 ee16390e87152d7dec632ae2b37566da6135966e46b5166e6f40a1c827fa61ad
+data "ppmd_lzss_conversion_test.txt" 241647978 a0b8a5130c56577e61620f3f51ae29478a4c5251f1ed575cec73455fc9b485ea
+data "testdir/LibarchiveAddingTest.html" 20111 ee16390e87152d7dec632ae2b37566da6135966e46b5166e6f40a1c827fa61ad
+data "testdir/test.txt" 20 5a5f16e01faf8adf92eb4499a2d3e93010c4b41dbb7f698f4a8466d9f58e6dd2
+== libarchive/test_read_format_rar_unicode.rar
+file "表だよ/新しいフォルダ/新規テキスト ドキュメント.txt" size=0 time=2011-07-01T13:09:05 store crc=00000000
+file "表だよ/漢字長いファイル名long-filename-in-漢字.txt" size=5 time=2011-03-20T10:37:44 store crc=426f9ddc
+dir "表だよ/新しいフォルダ" time=2011-07-01T13:09:05
+dir "表だよ" time=2011-07-01T13:08:31
+symlink "表だよ/ファイル" -> "漢字長いファイル名long-filename-in-漢字.txt" time=2011-08-11T10:34:48 mode=0755
+file "abcdefghijklmnopqrsテスト.txt" size=16 time=2012-03-07T16:38:58 mode=0664 m3 crc=15b6d005
+data "abcdefghijklmnopqrsテスト.txt" 16 84674f2bcd7325f909505e1532c6a07fdd33d441168618f5aa24f8346f6bec6e
+data "表だよ/新しいフォルダ/新規テキスト ドキュメント.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+data "表だよ/漢字長いファイル名long-filename-in-漢字.txt" 5 7faabe854be71defacd1fd3b0403f2c54f446dd60a46db60b7d823cf988a6deb
+== libarchive/test_read_format_rar_windows.rar
+file "testdir/test.txt" size=16 time=2011-08-18T12:11:24 store crc=97d612f1
+file "test.txt" size=16 time=2011-08-18T12:11:24 store crc=97d612f1
+file "testshortcut.lnk" size=441 time=2011-08-18T12:14:15 store crc=5b5cd737
+dir "testdir" time=2011-08-18T12:11:43
+dir "testemptydir" time=2011-08-18T12:11:51
+data "test.txt" 16 2d45c5f87d1b6cef59a1d67a0ddeea9c75a7df81e5b64d30ecff39199b411bd9
+data "testdir/test.txt" 16 2d45c5f87d1b6cef59a1d67a0ddeea9c75a7df81e5b64d30ecff39199b411bd9
+data "testshortcut.lnk" 441 08b633f146f22534956b11bbc92e85f3f975e2820ecb892f958db5ae7bd7cf1f
+== rarfile/ctime4.rar
+file "afile.txt" size=0 time=2011-05-10T21:28:47 store crc=00000000
+data "afile.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== rarfile/rar2-unix-owner.rar
+file "file.txt" size=4 time=2026-07-15T22:00:22 mode=0664 m3 crc=7e3265a8
+data "file.txt" 4 b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c
+== rarfile/rar3-comment-hpsw.rar
+file "file1.txt" size=0 time=2010-11-02T10:03:25 mode=0644 aes128+m3 crc=00000000
+file "file2.txt" size=0 time=2010-11-02T10:03:25 mode=0644 aes128+m3 crc=00000000
+data "file1.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+data "file2.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== rarfile/rar3-comment-plain.rar
+file "file1.txt" size=0 time=2010-11-02T10:03:25 mode=0644 m3 crc=00000000
+file "file2.txt" size=0 time=2010-11-02T10:03:25 mode=0644 m3 crc=00000000
+data "file1.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+data "file2.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== rarfile/rar3-comment-psw.rar
+file "file1.txt" size=0 time=2010-11-02T10:03:25 mode=0644 aes128+m3 crc=00000000
+file "file2.txt" size=0 time=2010-11-02T10:03:25 mode=0644 aes128+m3 crc=00000000
+data "file1.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+data "file2.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== rarfile/rar3-old.rar
+file "vols/bigfile.txt" size=205000 time=2016-05-24T11:42:37 mode=0664 store crc=509ad74c
+file "vols/smallfile.txt" size=2050 time=2016-05-24T11:42:43 mode=0664 store crc=d08a1f86
+data "vols/bigfile.txt" 205000 57613b4a0d18b31472c9abe90780dcaf834f4edf48e79008f027a99710cf3632
+data "vols/smallfile.txt" 2050 6805973b24128edda3148235c77a7f7b5a7a9be6272bc882a6e030871b2b18d1
+== rarfile/rar3-readonly-unix.rar
+file "ro_dir/ro_file.txt" size=9 time=2020-07-26T22:11:42 mode=0444 store crc=818d2276
+dir "ro_dir" time=2020-07-26T22:11:42 mode=0555
+data "ro_dir/ro_file.txt" 9 e8556b2a4c237957175ab9e9f63a67b39feb54b8d33b2b27f7e3c9af0d323900
+== rarfile/rar3-solid.rar
+file "stest1.txt" size=2048 time=2011-06-12T12:53:33 mode=0644 m3 crc=c5b7e6a2
+file "stest2.txt" size=2048 time=2011-06-12T12:53:33 mode=0644 m3 crc=c5b7e6a2
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar3-subdirs.rar
+file "sub/dir2/file2.txt" size=6 time=2020-07-20T21:01:44 mode=0644 store crc=c904a4c7
+file "sub/with space/long fn.txt" size=8 time=2020-07-20T21:02:17 mode=0644 store crc=71b7247d
+file "sub/üȵĩöḋè/file.txt" size=5 time=2020-07-20T21:07:00 mode=0644 store crc=2fec89c1
+file "sub/dir1/file1.txt" size=6 time=2020-07-20T21:01:33 mode=0644 store crc=e229f704
+dir "sub/dir2" time=2020-07-20T21:01:44 mode=0755
+dir "sub/with space" time=2020-07-20T21:02:17 mode=0755
+dir "sub/empty" time=2020-07-20T21:01:09 mode=0755
+dir "sub/üȵĩöḋè" time=2020-07-20T21:07:00 mode=0755
+dir "sub/dir1" time=2020-07-20T21:01:33 mode=0755
+dir "sub" time=2020-07-20T21:06:42 mode=0755
+data "sub/dir1/file1.txt" 6 ecdc5536f73bdae8816f0ea40726ef5e9b810d914493075903bb90623d97b1d8
+data "sub/dir2/file2.txt" 6 67ee5478eaadb034ba59944eb977797b49ca6aa8d3574587f36ebcbeeb65f70e
+data "sub/with space/long fn.txt" 8 e708f3c52269d19a8ac86b5934ff9cf2a80c696cb04a66a435e96f9ca44f7c18
+data "sub/üȵĩöḋè/file.txt" 5 8b911a8716b94442f9ca3dff20584048536e4c2f47b8b5bb9096cbd43c3432d5
+== rarfile/rar3-symlink-unix.rar
+symlink "data_link" -> "data.txt" time=2020-07-26T23:13:58 mode=0777
+file "data.txt" size=5 time=2020-07-26T23:13:33 mode=0664 store crc=e6c1c582
+symlink "random_link" -> "../random123" time=2020-07-26T23:32:08 mode=0777
+data "data.txt" 5 6667b2d1aab6a00caa5aee5af8ad9f1465e567abf1c209d15727d57b3e8f6e5f
+== rarfile/rar3-versions.rar
+file "versioned.txt;1" size=2 time=2020-07-30T22:52:46 mode=0644 store crc=6751fc53
+file "versioned.txt;2" size=2 time=2020-07-30T22:52:46 mode=0644 store crc=4c7caf90
+file "versioned.txt" size=2 time=2020-07-30T22:52:46 mode=0644 store crc=55679ed1
+data "versioned.txt" 2 1121cfccd5913f0a63fec40a6ffd44ea64f9dc135c66634ba001d10bcf4302a2
+data "versioned.txt;1" 2 4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865
+data "versioned.txt;2" 2 53c234e5e8472b6ac51c1ae1cab3fe06fad053beb8ebfd8977b010655bfdd3c3
+== rarfile/rar5-blake.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0644 m3
+file "stest2.txt" size=2048 time=1307872413.000000000Z mode=0644 store
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-crc.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0644 m3 crc=c5b7e6a2
+file "stest2.txt" size=2048 time=1307872413.000000000Z mode=0644 store crc=c5b7e6a2
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-dups.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z m3 crc=c5b7e6a2
+file "stest2.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+file "stest3.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+file "stest4.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+file "stest5.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+file "stest6.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+file "stest7.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+file "stest8.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+file "stest9.txt" size=2048 time=1307872413.000000000Z store crc=00000000
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest3.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest4.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest5.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest6.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest7.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest8.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest9.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-evil-symlink-traversal.rar
+symlink "up" -> ".." time=1778536766.388379100Z mode=0755
+file "up/pwned.txt" size=23 time=1778536766.388813200Z mode=0644 store crc=c0327d47
+data "up/pwned.txt" 23 e17a996f7f8f472e8a4c410c86ac4239425c0f4831f6528b3bb998b1b96f211f
+== rarfile/rar5-hlink.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0664 m3 crc=c5b7e6a2
+hardlink "stest2.txt" -> "stest1.txt" time=1307872413.000000000Z mode=0664
+hardlink "stest3.txt" -> "stest1.txt" time=1307872413.000000000Z mode=0664
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-hpsw.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0644 aes256+m3 crc=c5b7e6a2
+file "stest2.txt" size=2048 time=1307872413.000000000Z mode=0644 aes256+store crc=c5b7e6a2
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-psw-blake.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0644 aes256+m3
+file "stest2.txt" size=2048 time=1307872413.000000000Z mode=0644 aes256+store
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-psw.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0644 aes256+m3
+file "stest2.txt" size=2048 time=1307872413.000000000Z mode=0644 aes256+store
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-solid-qo.rar
+file "somedir/stest1.txt" size=2048 time=1463910516.000000000Z mode=0644 m3 crc=c5b7e6a2
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0644 m3 crc=c5b7e6a2
+file "somedir/stest2.txt" size=2048 time=1463910516.000000000Z mode=0644 m3 crc=c5b7e6a2
+file "stest2.txt" size=2048 time=1307872413.000000000Z mode=0644 m3 crc=c5b7e6a2
+data "somedir/stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "somedir/stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-solid.rar
+file "stest1.txt" size=2048 time=- mode=0666 m3 crc=c5b7e6a2
+file "stest2.txt" size=2048 time=- mode=0666 m3 crc=c5b7e6a2
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+data "stest2.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-subdirs.rar
+file "sub/dir2/file2.txt" size=6 time=1595268104.319218800Z mode=0644 store crc=c904a4c7
+file "sub/with space/long fn.txt" size=8 time=1595268137.499892000Z mode=0644 store crc=71b7247d
+file "sub/üȵĩöḋè/file.txt" size=5 time=1595268420.141758600Z mode=0644 store crc=2fec89c1
+file "sub/dir1/file1.txt" size=6 time=1595268093.875008200Z mode=0644 store crc=e229f704
+dir "sub/dir2" time=1595268104.335219100Z mode=0755
+dir "sub/with space" time=1595268137.511892300Z mode=0755
+dir "sub/empty" time=1595268069.182513600Z mode=0755
+dir "sub/üȵĩöḋè" time=1595268420.153758800Z mode=0755
+dir "sub/dir1" time=1595268093.887008500Z mode=0755
+dir "sub" time=1595268402.241383800Z mode=0755
+data "sub/dir1/file1.txt" 6 ecdc5536f73bdae8816f0ea40726ef5e9b810d914493075903bb90623d97b1d8
+data "sub/dir2/file2.txt" 6 67ee5478eaadb034ba59944eb977797b49ca6aa8d3574587f36ebcbeeb65f70e
+data "sub/with space/long fn.txt" 8 e708f3c52269d19a8ac86b5934ff9cf2a80c696cb04a66a435e96f9ca44f7c18
+data "sub/üȵĩöḋè/file.txt" 5 8b911a8716b94442f9ca3dff20584048536e4c2f47b8b5bb9096cbd43c3432d5
+== rarfile/rar5-symlink-unix.rar
+symlink "data_link" -> "data.txt" time=1595794438.125453100Z mode=0777
+file "data.txt" size=5 time=1595794413.568312800Z mode=0664 store crc=e6c1c582
+symlink "random_link" -> "../random123" time=1595795528.896575800Z mode=0777
+data "data.txt" 5 6667b2d1aab6a00caa5aee5af8ad9f1465e567abf1c209d15727d57b3e8f6e5f
+== rarfile/rar5-symlink-win.rar
+file "content/file.txt" size=9 time=1595871555.672228900Z store crc=35f39d4d
+symlink "links/bad_link" -> "../../missing" time=1595871823.625091100Z
+symlink "links/file_link" -> "../content/file.txt" time=1595871602.484275100Z
+dir "content/dir1" time=1595871559.969920300Z
+dir "content/dir2" time=1595871561.062348800Z
+symlink "links/dir_junction" -> "/??/C:/Users/User/stuff/content/dir2" time=1595871648.345425800Z
+symlink "links/dir_link" -> "../content/dir1" time=1595871628.452838000Z
+dir "content" time=1595871797.077898200Z
+dir "links" time=1595871823.625091100Z
+data "content/file.txt" 9 0743bcde888f7850d063579501c234b33769bf3b857f73331aaf9167adcaece1
+== rarfile/rar5-times.rar
+file "stest1.txt" size=2048 time=1307872413.000000000Z mode=0644 m3 crc=c5b7e6a2
+data "stest1.txt" 2048 2eaebb4c18cdef7f20089f8a2fa3475bc59c2a193f66e2f1513609a4bef13e22
+== rarfile/rar5-times2.rar
+file "afile.txt" size=0 time=1305052127.899345100Z store crc=00000000
+data "afile.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== rarfile/rar5-vols.part1.rar
+file "vols/bigfile.txt" size=205000 time=1464079357.000000000Z mode=0664 store crc=509ad74c
+file "vols/smallfile.txt" size=2050 time=1464079363.000000000Z mode=0664 store crc=d08a1f86
+data "vols/bigfile.txt" 205000 57613b4a0d18b31472c9abe90780dcaf834f4edf48e79008f027a99710cf3632
+data "vols/smallfile.txt" 2050 6805973b24128edda3148235c77a7f7b5a7a9be6272bc882a6e030871b2b18d1
+== rarfile/unicode.rar
+file "уииоотивл.txt" size=2 time=2011-07-06T16:48:04 mode=0644 m5 crc=6751fc53
+file "𝐀𝐁𝐁𝐂.txt" size=2 time=2011-07-06T16:48:04 mode=0644 m5 crc=6751fc53
+data "уииоотивл.txt" 2 4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865
+data "𝐀𝐁𝐁𝐂.txt" 2 4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865
+== rarfile/unicode2.rar
+file "𝐀𝐁𝐁𝐂.txt" size=2 time=2011-07-06T16:48:04 store crc=6751fc53
+file "уииоотивл.txt" size=2 time=2011-07-06T16:48:04 store crc=6751fc53
+data "уииоотивл.txt" 2 4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865
+data "𝐀𝐁𝐁𝐂.txt" 2 4355a46b19d348dc2f57c046f8ef63d4538ebb936000f3c9ee954a27460dd865
+== sharpcompress/Rar.encrypted_japanese_password.rar
+file "a.txt" size=5 time=2025-01-01T00:00:00 aes128+store crc=3610a686
+data "a.txt" 5 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+== sharpcompress/Rar.encrypted_long_password.rar
+file "a.txt" size=5 time=2025-01-01T00:00:00 aes128+store crc=3610a686
+data "a.txt" 5 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+== sharpcompress/Rar4.mixed.ppm_solid.rar
+file "exact64k.txt" size=65536 time=2026-01-02T03:04:06 mode=0644 m5 crc=9499fef4
+file "text.txt" size=200005 time=2026-01-02T03:04:06 mode=0644 m5 crc=1efe87eb
+file "samples.raw" size=1200000 time=2026-01-02T03:04:06 mode=0644 m5 crc=92af365c
+file "code.bin" size=150005 time=2026-01-02T03:04:06 mode=0644 m5 crc=2f08b7f2
+file "empty.bin" size=0 time=2026-01-02T03:04:06 mode=0644 m5 crc=00000000
+file "noise.bin" size=40000 time=2026-01-02T03:04:06 mode=0644 m5 crc=f552259d
+file "tiny.txt" size=9 time=2026-01-02T03:04:06 mode=0644 m5 crc=de6a3c35
+data "code.bin" 150005 ad0a95e6ea4a4cdddaf8f760dc394dd9125da0a392ecf4cb8c40b398a32a50dd
+data "empty.bin" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+data "exact64k.txt" 65536 e46d32b5c4fe05296d83699d3ec8c80c79265ed0119a95379cfdbdaf128bac7f
+data "noise.bin" 40000 ba50ed6e08f9114966a11c9eb7d65e6d32207ec9bf73b888912d29b7aebe0113
+data "samples.raw" 1200000 24f27ce633f84daec80eeafc088a923d1bf6dff1beec5dc2eee38940b33f44e6
+data "text.txt" 200005 d6d11b4a4a4a83176e1c8a4fc78affdb62811bfef84384e54957b4b50c372d28
+data "tiny.txt" 9 3887c2cd3bec16420dc71507a74cf7f0a5effdd361f6d9cbe27b77831de8f65f
+== sharpcompress/Rar5.filtered_entry.rar
+file "samples.raw" size=1200000 time=1797883938.474246900Z mode=0644 m3 crc=f47f228e
+data "samples.raw" 1200000 34d592e29ba51924c2b71e08f2b979a58904eafbdda830a92b20ed65bdd5b57a
+== sharpcompress/Rar5.solid.encrypted_headers.rar
+file "f000.txt" size=40 time=1791196158.069910500Z mode=0644 aes256+m3 crc=6c167657
+file "f001.txt" size=40 time=1791196158.070352600Z mode=0644 aes256+m3 crc=6c167657
+file "f002.txt" size=40 time=1791196158.070627800Z mode=0644 aes256+m3 crc=6c167657
+data "f000.txt" 40 3c7c685f292e77107dd2a9d7231108d1cc5b856b72a653151dd1a66bcabfe5c4
+data "f001.txt" 40 3c7c685f292e77107dd2a9d7231108d1cc5b856b72a653151dd1a66bcabfe5c4
+data "f002.txt" 40 3c7c685f292e77107dd2a9d7231108d1cc5b856b72a653151dd1a66bcabfe5c4
