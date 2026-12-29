@@ -137,7 +137,8 @@ can be run through, `discard` is shown never to touch a file that was there befo
 ### 5. Desktop app
 Built to `docs/design/gui.md`, starting from the Slint files in `docs/design/gui/ui/`. Spike first, as listed in section
 22 of that document. It covers drop-in, drag-out, startup and scrolling speed, screen readers, and files opened from
-Finder, which macOS does not pass to a Slint app without our own application delegate. If drop-in does not work on
+Finder. Neither Slint nor winit passes those on, and winit's application delegate cannot be replaced, so the app adds
+`application:openURLs:` to it; this has not run on a Mac yet. If drop-in does not work on
 Windows or macOS, stop and report before building on it. On Linux it works on X11 only, and its absence is not a reason
 to stop. Drag-out is optional on Windows and macOS and not planned for Linux; nothing may depend on it.
 Then: open or drop an archive, browse as a tree with sort and search, extract all or a selection, password prompt,

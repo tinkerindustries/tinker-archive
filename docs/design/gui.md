@@ -4,6 +4,9 @@ The desktop app for tinker-archive. This document is the specification: phase 5 
 sections 6 and 16 for the shell menus and installer. A phase that finds it wrong says so in its PR. Plain statements are
 requirements. "Why" lines are not.
 
+The spike that opens phase 5 has run on Windows. Its findings are part of this document, and
+[its report](gui-spike.md) has the evidence. The macOS and Linux code has not run yet.
+
 The interface already exists as compiling Slint in [`gui/ui/`](gui/ui/), and every picture here is rendered from it.
 Phase 5 copies those files into `crates/gui/ui/` and connects them to the engine. Where this text and those files
 disagree, this text wins.
@@ -122,7 +125,7 @@ of `Drop an archive here`. Never invite a drop that cannot work.
 **Listing that needs the whole file** ([picture](gui/png/06-reading-light.png)). A tar.gz has no index.
 
 - Rows appear as they are found, in batches at most every 100ms. Keep the selection, the current row and the scroll
-  position when rows are added above.
+  position when rows are added above ([section 7](#7-browsing-and-picking) says how).
 - Facts: `Reading, 41,200 files so far`. The Rule shows compressed bytes read out of the file's size, so it is a real
   proportion.
 - If this takes longer than 1 second, a note under the destination says `You don’t have to wait for the list`.
@@ -241,8 +244,17 @@ exits. Requests with the same command that arrive within 400ms of each other joi
 process per selected file. Without this, five archives give five windows competing for the disk.
 
 - Use a per-user local socket or named pipe that other users cannot open. A message holds only a version, a command and
-  paths. Check it like any other input.
-- If the running instance does not answer within 500ms, carry on alone.
+  paths. Check it like any other input: at most 1 MiB and 10,000 paths, all absolute.
+- On Windows the pipe's name carries the user, the Windows session and whether the process is elevated, so an elevated
+  instance takes no orders from ordinary programs. The newcomer checks the pipe's owner before it sends anything, and
+  passes on the right to come to the front. On macOS and Linux the socket is in a folder only this user can open, and a
+  lock file decides which process listens. The socket form has not run on either yet.
+- The exchange has two steps. The newcomer sends its request, the running instance answers `ACK`, and the newcomer sends
+  `COMMIT` and exits. Only a committed request is acted on. *Why:* with one step, a newcomer that gave up waiting could
+  still have its files opened a second time.
+- If there is no `ACK` within 500ms, carry on alone.
+- Each request that joins restarts the 400ms, up to 2 seconds in all.
+- Before exiting, stop answering. If a request has had its `ACK` and not yet its `COMMIT`, stay for it, up to 1 second.
 - The process exits when its last window closes and its last job ends. Nothing stays in the background.
 - At most 2 jobs run at once across all windows, sharing one thread and memory budget. Others show `Waiting to start`.
 
@@ -308,7 +320,7 @@ the app never starts them.
 
 | Action | Target |
 |---|---|
-| Scrolling and holding an arrow key | No frame over 16ms on the bench machine |
+| Scrolling and holding an arrow key | No dropped frames on the bench machine |
 | Opening or closing a folder | Under 50ms |
 | Each typed letter in Find | Under 100ms to new results |
 | Sorting | Under 200ms |
@@ -316,7 +328,9 @@ the app never starts them.
 - The model is a custom `slint::Model` in Rust that formats a row when it is asked for. Never build 100,000 formatted
   rows, and never `VecModel` them.
 - Filtering and sorting run on a worker with a generation number. A result for an older query is dropped.
-- Opening a folder reports one inserted range, not a reset, so the scroll position stays.
+- Opening a folder reports inserted rows, not a reset, so the scroll position stays.
+- Rows that arrive above the view are reported one row at a time. *Why:* when one inserted range is longer than the
+  number of rows above the view, Slint 1.19.1 does not keep the top row where it is.
 
 **Names.** Archive names are untrusted text.
 
@@ -337,8 +351,11 @@ Dragging is a shortcut. **It is never the only way to do something**: the main b
 
 | Platform | First version |
 |---|---|
-| Windows, macOS | Yes, with the `drag` crate, if the spike passes |
+| Windows | Yes, with the `drag` crate |
+| macOS | Yes, with the `drag` crate, if the Mac run passes |
 | Linux | No |
+
+The Mac run has not happened yet and may change this section.
 
 1. The user presses on a row and moves more than 8px. If the row is in the selection, the whole selection is dragged.
    Otherwise only that row is, and it becomes the selection.
@@ -350,17 +367,25 @@ Dragging is a shortcut. **It is never the only way to do something**: the main b
 5. If the button was released too early, the facts say `Ready. Drag again, or press Extract.` The staged files are kept,
    so the second drag starts at once.
 
+- **Windows: start the drag outside winit's event handler.** Post a message to the window and call `drag::start_drag`
+  from a window subclass, wake the event loop every 30ms until it returns, then post the button release, which Windows
+  keeps to itself. *Why:* started from a Slint callback or timer, the window draws nothing and no timer runs until the
+  drag ends.
+- A button held through staging into a real drag has not been tried by hand
+  ([report](gui-spike.md#hand-tests)). If it does not work, use the `Drag again` path every time.
 - Over 1 GB unpacked, or unknown: do not stage. Facts: `Too large to drag. Press Extract instead.`
 - A password or an error during staging uses the same sheets and states as extracting.
 - Dragging always copies. The target application handles name clashes.
-- Dropping staged files on the app's own window does nothing.
+- Dropping staged files on the app's own window does nothing. Recognise them by their path.
 
 *Why staging, when Windows can ask for the bytes at drop time:* then Explorer would write the files, not our sink. That
 breaks the project's rule that every byte goes through the sink. It would also need separate code on each platform.
 
 **Cleaning up.** Staging is `tinker-archive-<random>` in the system's temporary folder, readable only by this user. The
-file manager may still be copying after it reports a drop. So: delete it when the window closes if nothing was dropped
-from it. Otherwise leave it, and at each start delete staging folders older than 24 hours.
+file manager may still be copying after it reports a drop. So: when the window closes, delete it only if every drag
+from it ended as cancelled, or none started. Otherwise leave it, and at each start delete staging folders older than
+24 hours. *Why only cancelled:* on Windows a target that refuses the files is still reported as a drop, and `drag` can
+return an error after a drop that worked.
 
 If dragging is not available, pressing and moving on a row does nothing, and no text in the app mentions dragging out.
 
@@ -583,19 +608,36 @@ In Find: `↓` or `Enter` goes to the first result, `Esc` clears it.
 (one stop), and round again. The list is a single stop, and arrows move within it. In a sheet: its controls in visual
 order, then round again. With a job running, `Cancel` on the mat is part of that round.
 
-- Slint has no focus trap. While a sheet is open everything behind it is `inert`, which disables its focus scopes. The
-  components already do this.
 - Opening a sheet focuses the password field, or the first button. Closing it returns focus to where it was.
 - The focus ring appears only after keyboard use, 2px, outside the control. On the mat it is the mat's text colour.
 - The current row has a 2px outline while the list has focus.
 - `Ctrl+A` is handled by the list, not the menu bar, so it still selects text in a field.
+
+**The mockup components do not do all of this yet.** Slint has no focus trap, and `inert` neither moves focus out of
+what it disables nor stops menu shortcuts. Phase 5 makes these changes. The spike's `ProbeWindow` and `ProbeButton`
+([`spike.slint`](../../spikes/gui/ui/spike.slint)) show working versions of the first six.
+
+- A sheet takes focus in `init`: the password field, or the first button. Until then the arrow keys and `Space` still
+  reach the list.
+- Menu items are `enabled` only while no sheet is open, or `Ctrl+Shift+E` and `Ctrl+D` act behind it.
+- A sheet's `FocusScope` has `focus-on-tab-navigation: false`, or it is an extra, unnamed tab stop.
+- Remember which area had focus when a sheet opens, and focus it when the sheet closes. Otherwise focus is nowhere.
+- Declare the menu button first and place it with `x`, or `Clear` comes before it in the Tab order.
+- `AppWindow` cannot call `Contents.focus-find` or `reveal`, because `Contents` is inside an `if`. Give `Contents` a
+  property and watch it with `changed`.
+- `Label` is `inert` whenever a sheet is open, apart from `Cancel`. Without this, a clash during a job lets Tab reach
+  the menu button.
+- `HeaderCell` needs a `FocusScope`, or column headings are never focused.
+- `list-key` returns `bool`, and Slint turns it into `EventResult`, which Rust cannot name.
+- Modifier keys on their own are ignored before type-ahead.
 
 ## 15. Accessibility
 
 | Element | Role | Label |
 |---|---|---|
 | Title | text | Full name, uncut |
-| Facts | text, polite live region | Its text |
+| Facts | text | Its text |
+| Spoken facts | text, polite live region, not visible | The facts, rationed as below |
 | Destination | text | `Extract to`, then the full path |
 | Main button | button | Its text |
 | Rule | progress indicator, only during a job | The archive's name. Value: `36 percent` |
@@ -611,10 +653,12 @@ order, then round again. With a job running, `Cancel` on the mat is part of that
 `Day 2 - Golden Circle, folder, 988 megabytes, level 1`, `Gullfoss panorama.jpg, 22.8 megabytes, 15 June 2026, level 2`,
 `update.exe, blocked, it would be written outside the folder`. Selection and open or closed are separate properties, so
 do not put them in the text. *Why the level is in the text:* Slint has no working tree role.
+Each row also sets `accessible-item-index`, or a screen reader has no position to give (`0 of 8`).
 
-- **Live text is rationed.** Facts change 10 times a second, but the live region must not. Give the spoken text its own
-  property and update it at the start, at 25, 50 and 75 percent, and at the end. Search results: 500ms after the last
-  letter.
+- **Live text is rationed.** Facts change 10 times a second and every change of a live region is announced, so the
+  visible facts are not one. A second `Text` holds what is spoken, with `opacity: 0` and `height: 1px`. Do not use
+  `visible: false`, which silences it. Update it at the start, at 25, 50 and 75 percent, and at the end. Search results:
+  500ms after the last letter.
 - **Contrast** is measured by [`contrast.py`](gui/tools/contrast.py), which reads the theme file and fails if a pair is
   too low. Text needs 4.5:1. Outlines, meaningful icons and progress need 3:1. The closest are below; the lowest text
   pair is 4.9:1.
@@ -640,6 +684,8 @@ do not put them in the text. *Why the level is in the text:* Slint has no workin
   their text.
 - **Known gaps in the first version:** no roles for heading, dialog or tree; no Windows high-contrast theme; the
   background is still visible to a screen reader's browse mode while a sheet is open. Record these in the README.
+- **Checked so far:** the tree was read through Windows UI Automation. No screen reader has been run, and the Mac has
+  not been read.
 
 ## 16. Platforms
 
@@ -653,8 +699,8 @@ do not put them in the text. *Why the level is in the text:* Slint has no workin
 | Settings | `Settings…` | `Settings…`, in the app menu | `Settings…` |
 | Last window closed | Exits | Exits | Exits |
 | Case of buttons and menus | Sentence case | Sentence case | Sentence case |
-| Drop in | Yes | Yes | X11 only |
-| Drag out | If the spike passes | If the spike passes | No |
+| Drop in | Yes | Yes, not yet run | X11 only, not yet run |
+| Drag out | Yes | If the Mac run passes | No |
 | Shell commands | Explorer menu | Finder, see below | Nautilus, Dolphin, Nemo, Thunar |
 
 - **The title bar is always the system's.** No custom one: it costs snapping, accessibility and window-menu behaviour,
@@ -667,8 +713,16 @@ do not put them in the text. *Why the level is in the text:* Slint has no workin
 - **Windows 11's new right-click menu** shows only commands from apps with package identity. A plain registry command is
   under `Show more options`. Phase 7 starts with the registry, and may add a sparse package once there is a certificate.
 - **macOS:** a double-clicked file arrives as `application:openURLs:`, not as an argument. Neither Slint nor winit handles
-  it. See [spike test 3](#22-the-phase-5-spike). For the shell commands, evaluate a Finder Sync extension against Quick
-  Actions in phase 7. I could not confirm which is better.
+  it. winit installs its own application delegate and panics if it is replaced, so the app adds that method to winit's
+  delegate class at run time ([`macos_open.rs`](../../spikes/gui/src/macos_open.rs)). This has not run on a Mac. If it
+  fails, try our own `NSAppleEventManager` handler for the `odoc` event.
+- **macOS shell commands:** evaluate a Finder Sync extension against Quick Actions in phase 7. I could not confirm which
+  is better.
+- **Windows text size.** Slint does not read it. The app reads it at start
+  (`HKCU\Software\Microsoft\Accessibility\TextScaleFactor`, 100 to 225) and zooms the whole window: its scale factor is
+  the screen's times the text size. It also sets the minimum window size itself, in physical pixels. The zoom enlarges
+  everything, so at 150% the narrowest window is 600px on a 100% screen, and at 225% it is 900px. A change while the app
+  runs takes effect at the next start. Do not use `SLINT_SCALE_FACTOR`, which stops the window following DPI changes.
 - **Linux:** the file picker comes from the desktop portal, and needs one to be installed.
 - **Installer:** association and both shell commands are separate choices, all off by default.
 
@@ -694,8 +748,8 @@ except sizes that are part of one component's geometry.
 | `danger-ink`, `warning-ink` | `#a42a1c`, `#7a4c00` | `#ff9f92`, `#f0c05a` | Problems, blocked |
 
 The mat stays deep green in the light scheme: it is the app's face. The scheme follows the system and changes live
-(`Theme.dark` is bound to `Palette.color-scheme`). There is no setting for it. The system's accent colour is not used,
-because it could be anything and yellow has a meaning here.
+(phase 5 binds `Theme.dark` to `Palette.color-scheme`). There is no setting for it. The system's accent colour is not
+used, because it could be anything and yellow has a meaning here.
 
 **Type.** Atkinson Hyperlegible Next, Regular and SemiBold, bundled (SIL Open Font License 1.1, 130 KB). *Why:* it was
 drawn so that `I l 1` and `O 0` cannot be confused, which is what file names need. Other scripts fall back to the
@@ -712,6 +766,11 @@ system's font. The licence text ships with the app.
 
 **Space.** 20px side margins. Rows 30px. Controls 34px, the main button 40px. Corners 4px, sheets 8px at the bottom only.
 A shadow only under a sheet.
+
+**Nothing depends on rotation or on a shadow.** The software renderer ignores `transform-rotation`, so the arrow of an
+open folder is a second icon, not a turned one: `icons/caret-right-bold.svg` when closed, and
+`icons/caret-down-bold.svg` (Phosphor Caret Down, bold) when open, chosen through `source`. The mockup still turns the
+first one and phase 5 changes it. The sheet's shadow is decoration: the dimmed background is what sets the sheet apart.
 
 **Icons.** Phosphor Icons (MIT), only those in use, as SVG tinted by `colorize`. A file's icon shows its broad kind: text,
 picture, code, sound, video, archive, other. *Why not the system's file icons:* they need a file on disk or a call per
@@ -799,9 +858,16 @@ example of what Rust must supply. In Rust:
 
 **Still to add in phase 5.** The files show appearance and structure. These parts are described here but not in them:
 
-- the 400ms guard on the main button, and `Label` text for the live region (`spoken`-style, separate from `facts`);
+- the 400ms guard on the main button, and the second, invisible `Text` for the live region
+  ([section 15](#15-accessibility));
 - the sheet's sliding, the row context menu, tooltips for cut names, `F6`, `F10` and the drag gesture;
+- the focus and Tab order changes of [section 14](#14-keyboard-and-focus);
+- the second folder arrow and binding `Theme.dark` ([section 17](#17-visual-system));
 - `accessible-item-index` on rows, and saving settings.
+
+The spike's Rust code for drops, dragging, files opened on macOS, the single instance, the row model and text size is
+meant to be copied: see [the list](gui-spike.md#what-phase-5-should-copy). A window has only one winit event hook, so
+drops and text size share it.
 
 Remove the `force-focus` and `show-focus` properties, which exist only for still pictures.
 
@@ -851,29 +917,44 @@ archive-named folder, whose own name is also the next free one.
 ## 21. What Slint can do
 
 Checked on 29 December 2026 in Slint's source and documentation at tag v1.19.1, the newest release, and in winit 0.30.13,
-which it uses. "Ran" means I ran it here on Windows 11 with the official `slint-viewer` 1.19.1.
+which it uses. "Ran" means it ran on Windows 11, with the official `slint-viewer` 1.19.1 or in the
+[spike](gui-spike.md). The spike ran in a disconnected session, with no cursor and no real screen. The Mac run has not
+happened yet and may change any row that concerns macOS.
 
 | Need | Finding | Status |
 |---|---|---|
-| Files dropped in | Slint's `DropArea` does **not** receive system drops on the winit backend, only on Qt. But `winit` reports `HoveredFile` and `DroppedFile`, and Slint passes them on through `Window::on_winit_window_event`, behind the `unstable-winit-030` feature. One event per file, no position | Confirmed in source. Not run |
-| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing | Confirmed in source |
+| Files dropped in | Slint's `DropArea` does **not** receive system drops on the winit backend, only on Qt. But `winit` reports `HoveredFile` and `DroppedFile`, and Slint passes them on through `Window::on_winit_window_event`, behind the `unstable-winit-030` feature. One event per file, no position. A zero-length timer started at the first one runs after the last | Ran: 1 and 20 files. Not run on macOS |
+| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing | Confirmed in source. Not run |
 | Files dragged out | Slint: Qt backend only. The winit backend needs winit 0.31, which is in beta | Confirmed in source and in Slint issue 1967 |
-| `drag` crate 2.2.0 | MIT or Apache-2.0. Windows and macOS from a winit window. Linux needs a GTK window, so it cannot be used. **The files must exist before the drag starts** | Confirmed in source. Not run |
-| Virtual list | `ListView` creates only visible rows | Ran: the last of 100,000 and of 1,000,000 rows of 30px were placed correctly at 1.5x, in 0.19s including start. Scrolling was not measured |
+| `drag` crate 2.2.0 | MIT or Apache-2.0. Windows and macOS from a winit window. Linux needs a GTK window, so it cannot be used. **The files must exist before the drag starts.** On Windows it must be started outside winit's handler, and only a cancelled result means nothing was taken ([section 8](#8-dragging-out)) | Ran without a button held. Not run on macOS |
+| Virtual list | `ListView` creates only visible rows | Ran: the last of 100,000 and of 1,000,000 rows of 30px were placed correctly at 1.5x, in 0.19s including start. Scrolling 100,000 was measured in the [spike](gui-spike.md#5-scrolling-100000-rows). One inserted range above the view can move it ([section 7](#7-browsing-and-picking)) |
 | Many rows, positions | Positions are 32-bit floats, exact to 2px at 30 million px | Fine to about 500,000 rows. Beyond that, check for uneven rows |
-| Accessibility | AccessKit on all three. Roles for list, item, button, text field and progress. Live regions. `Tree` is in the list but "not provided yet". None for dialog or heading | Confirmed in documentation. Not tested with a screen reader |
+| Accessibility | AccessKit on all three. Roles for list, item, button, text field and progress. Live regions. `Tree` is in the list but "not provided yet". None for dialog or heading | Ran: read through UI Automation. Rows have no position without `accessible-item-index`. No screen reader has been run. Not read on macOS |
 | Menus | `MenuBar` is native on Windows and macOS. Roles for the macOS app menu. Shortcuts work while it is hidden. Context menus | Confirmed in documentation. Compiles |
 | File and folder pickers | Slint has none. `rfd` 0.18.0 (MIT) covers all three | Confirmed in its documentation |
 | Several windows | One event loop serves every window and ends when the last one closes. No modal windows, so this design does not use any | Documented for `run_event_loop`. Not run |
 | Light and dark | `Palette.color-scheme` follows the system | Confirmed. Both rendered |
 | Reduced motion | Followed on Windows and Android only | Confirmed in source |
 | Right-to-left text | Shaped correctly, and cutting it works since 1.19 | Ran: Arabic and Hebrew names |
-| macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit documents registering your own application delegate for it | Confirmed in source. Not run |
+| macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit's documentation says to register your own application delegate, but 0.30.13 panics if its own is replaced. Adding the method to winit's delegate is the plan ([section 16](#16-platforms)) | Confirmed in source. Not run: the Mac run may change this |
+| Focus behind a sheet | `inert` does not move focus out of what it disables, and menu shortcuts still run ([section 14](#14-keyboard-and-focus)) | Ran on Slint's testing backend |
+| Windows text size | Neither Slint nor winit reads it. Zooming the window works ([section 16](#16-platforms)) | Ran at 1.5 |
+| Display scale | The window redraws at 100, 150 and 200% when told the scale changed | Ran. A move between two real screens was not tried |
+| Software renderer | Ignores `transform-rotation`. Draws the sheet's shadow | Ran: snapshots compared with FemtoVG's |
 | Taskbar or Dock progress | Not in Slint | Left out of the first version |
 
 **Choices:** winit backend, not Qt (Qt would add a large dependency with its own licence duties, only for dragging).
-FemtoVG renderer with the software renderer as fallback. Nothing in this design needs Skia. Style `fluent` everywhere, so
-that `ListView` and `ScrollView` look the same on every platform.
+Nothing in this design needs Skia. Style `fluent` everywhere, so that `ListView` and `ScrollView` look the same on every
+platform.
+
+**Renderer.** Compile in both the software renderer and FemtoVG, and choose between them in one place
+(`select_backend` in the spike).
+
+- **Windows: software.** A warm start to the first frame took 60ms against FemtoVG's 315ms, and scrolling in a
+  1600 x 1000 window missed 2 frames of 9520 against 2577. These were measured in a disconnected session, not on a real
+  screen ([machine, commands and spread](gui-spike.md#5-scrolling-100000-rows)).
+- **macOS and Linux: not decided.** Start-up and 1600 x 1000 frame times with each renderer decide it, on each. The Mac
+  has a Retina screen, so the same window is four times the pixels.
 
 `unstable-winit-030` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
 winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. Keep each behind a small trait
@@ -884,11 +965,14 @@ winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. K
 Do this before the rest of phase 5, in a throwaway branch. It needs no engine, so it may run beside phases 2 to 4. Test 8
 can use a stand-in window, and test 4 a delay in place of staging. Record each result in the phase's PR.
 
+It has run on Windows. [The report](gui-spike.md) has each result and the hand tests still to do. The macOS and Linux
+runs are still to come.
+
 | # | Test | If it fails |
 |---|---|---|
 | 1 | One file, then 20 files, dropped from Explorer, Finder and an X11 file manager arrive through `on_winit_window_event`. Find how to tell when a group is complete (try one turn of the event loop) | On Windows or macOS, **stop and report**, as the plan says. On Linux, carry on without it: the picker and double-click still work |
 | 2 | Windows and macOS: `drag::start_drag` from a Slint window with 3 existing files. Do the window, timers and later clicks still work during and after it? Windows runs its own loop inside the call | Ship without dragging out. Nothing else changes |
-| 3 | macOS: a bundled app receives a double-clicked file, at start and while running, with our own application delegate and Slint's event loop | Needed for macOS. Report it before going on |
+| 3 | macOS: a bundled app receives a double-clicked file, at start and while running, with `application:openURLs:` added to winit's delegate and Slint's event loop | Needed for macOS. Report it before going on |
 | 4 | Dragging: press, wait 2 seconds while files are staged, then start the drag with the button still down | Use the "Drag again" path every time |
 | 5 | Scroll 100,000 rows with a custom `Model`, wheel and held key. Record frame times | Report before building the list |
 | 6 | Time from start to first frame, for FemtoVG and software rendering, cold and warm. Aim for under 200ms warm | Choose the faster one. This is what "instant" means here |

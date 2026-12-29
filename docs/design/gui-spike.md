@@ -3,14 +3,16 @@
 The ten tests of [`gui.md` section 22](gui.md#22-the-phase-5-spike). The code is in [`spikes/gui/`](../../spikes/gui/),
 and its [README](../../spikes/gui/README.md) says how to run each test.
 
+[`gui.md`](gui.md) now includes these findings and is what phase 5 builds from. This report is their evidence.
+
 **Nothing found on Windows stops phase 5.** Five things need work before or during it:
 
 - The mockup components do not keep focus or shortcuts inside a sheet (test 9).
 - Dragging out freezes the window unless it is started in one particular way (test 2).
 - Rows do not tell a screen reader their position, and the facts cannot be the live region (test 7).
 - macOS is untested, and the design's plan for "open file" there cannot work as written (test 3).
-- The software renderer should be the default, but it does not draw the open-folder arrow as the mockup makes it
-  (test 6).
+- On Windows the renderer should be the software one, which does not draw the open-folder arrow as the mockup makes it
+  (test 6). macOS and Linux are not decided.
 
 Run on 29 December 2026 on Windows 11 build 26300, AMD Ryzen 7 5800X, 64 GB, RTX 4080 SUPER, with Slint 1.19.1 and
 winit 0.30.13, built by Rust 1.99.1 and checked with 1.98.0. The macOS and Linux code compiles and passes Clippy for
@@ -29,7 +31,7 @@ messages, OLE calls and Slint's testing backend. No setting on the PC was change
 | 3 | macOS opens a file | **Not run.** The planned way cannot work | winit 0.30 installs its own application delegate and panics if it is replaced | `macos_open.rs` adds the method to winit's delegate. Wait for the Mac run |
 | 4 | Drag after 2 s of staging | **Windows: likely, needs hands** | The row is still pressed after 2 s. A real button held into a real drag was not possible | Keep the design and its "Drag again" path |
 | 5 | Scrolling 100,000 rows | **Software renderer: smooth. FemtoVG: drops frames in a large window** | At 1600 x 1000, frames over 25 ms: FemtoVG 2577 of 9520, software 2 | The list design holds. Sorting goes on a worker |
-| 6 | Start to first frame | **Software passes 200 ms warm. FemtoVG does not** | Warm, median (lowest): software 60 (57) ms, FemtoVG 315 (289) ms | Make software the default renderer |
+| 6 | Start to first frame | **Software passes 200 ms warm. FemtoVG does not** | Warm, median (lowest): software 60 (57) ms, FemtoVG 315 (289) ms | Software on Windows. macOS and Linux to be measured |
 | 7 | Screen readers | **Windows: mostly works.** macOS: not run. No screen reader was run | Read through UI Automation: rows, list, selection, progress, password and messages are right. Rows have no position | Add `accessible-item-index`. Separate live text |
 | 8 | Second launch | **Windows: works** | Five launches at once hand over and arrive as one group. Only this user can open the pipe | Copy `single*.rs` |
 | 9 | Tab order and `inert` | **Fails with the mockup components.** Fixes work | Focus stays behind every sheet, keys and shortcuts act through it, column headings cannot be reached | Fix the components as listed below |
@@ -166,17 +168,21 @@ builds: 46% before, 31% after. Milliseconds:
 `main`, presumably on the virus scan. Neither is a cold start after a reboot, which was not measured. An earlier run
 with the CPU at 100% gave warm medians of 151 ms (software) and 704 ms (FemtoVG).
 
-**Recommendation: make the software renderer the default.** It starts five times as fast, and it scrolled better at all
-three sizes (test 5). FemtoVG's time is spent inside the process, after `main`.
+**Recommendation for Windows: software.** It starts five times as fast, and it scrolled better at all three sizes
+(test 5). FemtoVG's time is spent inside the process, after `main`.
 
-It draws the mockups almost the same (`snap`, compared by eye at 720 x 540), with two differences that matter:
+**macOS and Linux are not decided.** These numbers are from one Windows PC with its session disconnected. Start-up and
+1600 x 1000 frame times with each renderer decide it on each of the other two. The Mac has a Retina screen, so the same
+window is four times the pixels. Keep both renderers compiled in, and choose in one place.
 
-- **The arrow of an open folder stays closed.** It is turned with `transform-rotation`, which the software renderer
-  ignores. Use a second icon, `caret-down-bold.svg`, instead. This must be fixed before switching.
-- **The sheet has no drop shadow.** The dimmed background still sets it apart. Accept it.
+The software renderer draws the mockups almost the same (`snap` at 720 x 540), with one difference that matters:
+**the arrow of an open folder stays closed.** It is turned with `transform-rotation`, which the software renderer
+ignores. Use a second icon, `caret-down-bold.svg`. Small text is also spaced slightly less evenly.
 
-Small text is also spaced slightly less evenly. Keep a way to choose FemtoVG. Tests 1, 2, 7
-and 10 ran with FemtoVG only, and nothing was measured on a high-DPI screen or a real monitor.
+It does draw the sheet's drop shadow. An earlier version of this report said it did not. That came from comparing the
+pictures by eye, and was wrong: in both snapshots the pixels below the sheet darken and fade alike.
+
+Tests 1, 2, 7 and 10 ran with FemtoVG only, and nothing was measured on a high-DPI screen or a real monitor.
 
 ## 7. Screen readers
 
@@ -276,9 +282,9 @@ All paths are under `spikes/gui/`.
 | Renderer snapshots | `src/t6_snap.rs` | To check the renderers against each other |
 | Focus in sheets | `ProbeWindow` and `ProbeButton` in `ui/spike.slint` | Recipes, to apply to the mockup components |
 | A tab order test | `src/t9_focus.rs` | For acceptance check 29 |
-| Backend choice | `select_backend` in `src/lib.rs` | Ask for `software` |
+| Backend choice | `select_backend` in `src/lib.rs` | The one place that chooses. `software` on Windows |
 
-## Changes gui.md needs
+## Changes made to gui.md
 
 | Section | Change |
 |---|---|
@@ -289,10 +295,11 @@ All paths are under `spikes/gui/`.
 | 16 or 17 | Text size zooms the window, and is read at start |
 | 19, Components | Phase 5 also adds a focus stop on headings, `changed` properties for focus and reveal, `bool` from `list-key`, and binds `Theme.dark` to the system scheme |
 | 21, What Slint can do | macOS "open file": winit's delegate cannot be replaced. Text size is not read. A long insert above a `ListView`'s view moves it |
-| 21, Choices | The software renderer is the default, not the fallback. It does not draw rotation or shadows |
+| 17, Visual system | Nothing depends on rotation or a shadow. The open folder has its own arrow, `caret-down-bold.svg` |
+| 21, Choices | Both renderers, chosen in one place: software on Windows, macOS and Linux to be measured |
 | 7, Browsing | Rows added above the view are reported one at a time (test 9) |
 | 7, Targets | "No frame over 16ms" cannot be met frame to frame at 60 Hz, where a frame is 16.7ms. Say "no dropped frames" |
-| 22, test 3 | "With `application:openURLs:` added to winit's delegate", not "with our own application delegate". [`PLAN.md`](../PLAN.md) phase 5 says the same and needs the same change |
+| 22, test 3 | "With `application:openURLs:` added to winit's delegate", not "with our own application delegate". The same in [`PLAN.md`](../PLAN.md) phase 5 |
 
 ## Hand tests
 
@@ -331,3 +338,9 @@ On the branch of this spike:
 
 The macOS script covers tests 1, 2, 3, 7 and 8. The Linux script covers tests 1 and 8, and needs `pkg-config` and
 `libfontconfig-dev`. Each check prints `PASS`, `FAIL` or `NEEDS HANDS`.
+
+Neither script measures the renderers. For that, after a script has built the program, run in `spikes/gui`, on an
+unlocked screen:
+
+    ./target/release/gui-spike startup --runs 25
+    ./target/release/gui-spike frames --runs 20 --size 1600x1000
