@@ -1,42 +1,101 @@
 # Benchmarks
 
-`tka` measured against the other extractors on the same machine. This is the baseline of phase 6, taken before any
-tuning. **It is from one Windows PC that was busy with other work**, with an old 7-Zip. Linux and macOS are not measured
-yet.
+`tka` measured against the other extractors on the same machine. The baselines of phase 6 were taken before any
+tuning. The one to go by is from a **quiet Linux laptop with a current 7-Zip**. A Windows PC and a Mac, both busy with
+other work, were measured too: the PC has an old 7-Zip and the Mac has none. What has been tuned since is
+[further down](#tuning).
 
 ## The short of it
 
-On the Windows run below, in the full mode:
+On the Linux run below, in the full mode, against 7-Zip 24.09:
 
-- **Ahead:** many small files (1.15 to 1.6 times as fast as 7-Zip, level with `tar` on a `.tar.gz`), `.tar.gz` and ZIP of
-  one large file (2.4 to 2.7 times as fast as 7-Zip), ZIP of a mixed tree (2.4 to 3.4 times as fast as 7-Zip), 7z with
-  many LZMA2 blocks (1.5 to 5.9 times, growing with the data), and the largest RAR sample.
-- **Behind:** 7z whose 400 MB of text is one solid LZMA2 block, and 7z of 256 MB of random bytes. 7-Zip 19.00 is 1.1 to
-  1.3 times as fast, with two thirds to three quarters of the processor time, and with a 256 MB dictionary it also needs
-  half the memory.
-- **Memory:** `tka` nearly always has the higher peak, because it works on several things at once.
+- **Ahead:** ZIP (1.4 to 5.7 times as fast), `.tar.gz` (1.3 to 2.8 times), 7z with many LZMA2 blocks (3.2 to 5.3 times),
+  and the largest RAR sample (2.2 to 2.5 times). Plain tar is level to 1.5 times.
+- **Level:** many small files from 7z, PPMd, and one block of data that does not compress.
+- **Behind:** 7z that is one solid LZMA2 block (7-Zip is 1.03 to 1.14 times as fast on text, 1.10 on a mixed tree),
+  the same with a 256 MB dictionary (1.17 to 1.19), and RAR samples of a few milliseconds (1.3 to 1.8).
+- **Memory:** `tka` has the higher peak wherever it works on several things at once: 376 MB against 11 to extract a
+  252 MB ZIP, 923 against 521 with a 256 MB dictionary.
 
-A difference under about 1.2 times is not settled by this run: see [how busy the PC was](#how-busy-the-pc-was).
+The Windows and Mac runs further down point the same way where they have the same tools, by other margins.
 
 ## Where `tka` loses
 
-Medians of wall time. CPU is user plus system time; peak is the most memory the process held.
+Linux, medians of wall time. CPU is user plus system time; peak is the most memory the process held.
 
-| Case | Data | `tka` | 7-Zip 19.00 | 7-Zip is | CPU, `tka` / 7-Zip | Peak, `tka` / 7-Zip |
+| Case | Data | `tka` | 7-Zip 24.09 | 7-Zip is | CPU, `tka` / 7-Zip | Peak, `tka` / 7-Zip |
 |---|---|---|---|---|---|---|
-| 7z LZMA2, one block: extract | 400 MB, one file | 1.05 s | 873 ms | 1.20× as fast | 5.8 / 3.9 s | 640 / 527 MB |
-| the same: test | | 876 ms | 721 ms | 1.21× | 5.0 / 3.7 s | 639 / 527 MB |
-| 7z LZMA2, one block: extract | 400 MB, 40 files | 898 ms | 829 ms | 1.08× | 5.2 / 3.7 s | 641 / 529 MB |
-| the same: test | | 958 ms | 741 ms | 1.29× | 5.4 / 3.8 s | 641 / 529 MB |
-| 7z LZMA2, 256 MB dictionary: extract | 400 MB, 40 files | 3.02 s | 2.31 s | 1.31× | 5.1 / 3.5 s | 1037 / 523 MB |
-| the same: test | | 3.64 s | 2.86 s | 1.27× | 5.6 / 4.3 s | 1035 / 523 MB |
-| 7z LZMA2 of data that does not compress | 256 MB | 277 ms | 219 ms | 1.26× | 0.47 / 0.34 s | 362 / 521 MB |
+| 7z LZMA2, one block: extract | 400 MB, one file | 900 ms | 870 ms | 1.03× as fast | 5.0 / 4.1 s | 638 / 524 MB |
+| the same: test | | 897 ms | 790 ms | 1.14× | 4.9 / 4.1 s | 638 / 524 MB |
+| 7z LZMA2, one block: extract | 400 MB, 40 files | 935 ms | 876 ms | 1.07× | 5.1 / 4.2 s | 640 / 526 MB |
+| the same: test | | 907 ms | 800 ms | 1.13× | 5.0 / 4.1 s | 640 / 526 MB |
+| 7z LZMA2, 256 MB dictionary: extract | 400 MB, 40 files | 3.30 s | 2.82 s | 1.17× | 5.2 / 4.3 s | 923 / 521 MB |
+| the same: test | | 3.28 s | 2.75 s | 1.19× | 5.0 / 4.2 s | 923 / 521 MB |
+| 7z LZMA2, one block: extract | 252 MB mixed tree | 806 ms | 736 ms | 1.10× | 2.6 / 1.9 s | 460 / 392 MB |
+| RAR, solid PPMd: extract | 1.6 MB sample | 42 ms | 32 ms | 1.3× | 49 / 32 ms | 15 / 11 MB |
+| the same: test | | 39 ms | 29 ms | 1.3× | 42 / 29 ms | 14 / 11 MB |
+| RAR5 with a filter: extract | 1.1 MB sample | 19 ms | 11 ms | 1.7× | 30 / 10 ms | 14 / 11 MB |
+| the same: test | | 16 ms | 10 ms | 1.6× | 21 / 10 ms | 13 / 11 MB |
 
-The processor time points at the LZMA2 decoder itself: `lzma-rust2` does about two thirds as much per thread as 7-Zip,
-and more threads hide only part of that.
+The processor time on the 7z rows points at the LZMA2 decoder: see [a faster LZMA2 decoder](#a-faster-lzma2-decoder).
+The RAR samples are so small that a few milliseconds decide them.
 
-Smaller losses, on RAR samples so small that they are mostly the time a process takes to start: a solid PPMd archive
-(test: 47 ms against 41; extract: 52 against 50) and a RAR5 archive with a filter (21 against 18, and 18 against 17).
+## All cases, Linux
+
+- Dell XPS 15 9530: Intel Core i7-13700H (20 threads), 32 GB, corpus and output on an SK hynix PC801 NVMe drive (ext4)
+- Ubuntu 26.04.1, kernel 7.0, `powersave` governor with the balanced profile, on mains
+- `tka` at `4c6eaf1`; 7-Zip 24.09, GNU tar 1.35, Info-ZIP UnZip 6.00. No UnRAR
+- `tka-bench run DIR --full`, seed 1, 29 December 2026
+- Quiet: nothing is marked busy, and other programs used 0.23 cores on average (0.56 at most). 17 of 93 results are
+  marked because their runs differed much. The processor slowed itself for heat at times during the run (1022 core and
+  511 package throttle events, up to 93 °C). Swap was full
+
+The times in brackets are how long the tool took as a multiple of `tka`'s. `~` the runs differed much. Every figure is
+in [benchmarks/linux-2026-12-29.md](benchmarks/linux-2026-12-29.md).
+
+| Case | Size | tka | 7-Zip | tar | unzip |
+|---|---|---|---|---|---|
+| small/tar x | 19 MB | 70 ms ~ | 93 ms (1.32×) | 68 ms (0.97×) ~ | - |
+| small/tar.gz x | 19 MB | 106 ms | 141 ms (1.33×) ~ | 110 ms (1.04×) | - |
+| small/zip-deflate x | 19 MB | 88 ms | 219 ms (2.50×) | - | 218 ms (2.48×) |
+| small/zip-stored x | 19 MB | 77 ms ~ | 107 ms (1.39×) | - | 157 ms (2.05×) |
+| small/7z-lzma2 x | 19 MB | 256 ms | 257 ms (1.00×) | - | - |
+| small/7z-lzma2-blocks x | 19 MB | 259 ms | 253 ms (0.98×) | - | - |
+| large/tar x | 400 MB | 96 ms | 106 ms (1.10×) | 179 ms (1.86×) | - |
+| large/tar t | 400 MB | 48 ms ~ | 54 ms (1.14×) ~ | - | - |
+| large/tar.gz x | 400 MB | 1.05 s | 2.36 s (2.25×) | 1.79 s (1.71×) | - |
+| large/tar.gz t | 400 MB | 1.03 s | 2.30 s (2.24×) | - | - |
+| large/zip-deflate x | 400 MB | 1.09 s | 2.40 s (2.19×) | - | 2.79 s (2.54×) |
+| large/zip-deflate t | 400 MB | 1.03 s | 2.31 s (2.24×) | - | 2.70 s (2.62×) |
+| large/7z-lzma2 x | 400 MB | 900 ms | 870 ms (0.97×) | - | - |
+| large/7z-lzma2 t | 400 MB | 897 ms | 790 ms (0.88×) | - | - |
+| random/tar x | 256 MB | 67 ms ~ | 72 ms (1.06×) | 120 ms (1.79×) | - |
+| random/tar.gz x | 256 MB | 60 ms ~ | 168 ms (2.79×) | 565 ms (9.41×) | - |
+| random/zip-stored x | 256 MB | 79 ms | 131 ms (1.66×) | - | 1.10 s (13.95×) |
+| random/7z-lzma2 x | 256 MB | 204 ms | 213 ms (1.05×) | - | - |
+| mixed/tar x | 252 MB | 73 ms ~ | 110 ms (1.50×) | 139 ms (1.89×) | - |
+| mixed/tar.gz x | 252 MB | 477 ms | 1.03 s (2.16×) | 926 ms (1.94×) | - |
+| mixed/zip-deflate x | 252 MB | 186 ms ~ | 1.07 s (5.74×) | - | 1.50 s (8.06×) |
+| mixed/zip-stored x | 252 MB | 77 ms | 164 ms (2.15×) | - | 1.12 s (14.60×) |
+| mixed/7z-lzma2 x | 252 MB | 806 ms | 736 ms (0.91×) | - | - |
+| mixed/7z-lzma2-blocks x | 252 MB | 549 ms | 1.75 s (3.18×) | - | - |
+| parts/7z-lzma2 x | 400 MB | 935 ms | 876 ms (0.94×) | - | - |
+| parts/7z-lzma2 t | 400 MB | 907 ms | 800 ms (0.88×) | - | - |
+| parts/7z-lzma2-blocks x | 400 MB | 682 ms | 3.42 s (5.01×) | - | - |
+| parts/7z-lzma2-blocks t | 400 MB | 639 ms | 3.35 s (5.25×) | - | - |
+| parts/7z-lzma2-256m x | 400 MB | 3.30 s | 2.82 s (0.86×) | - | - |
+| parts/7z-lzma2-256m t | 400 MB | 3.28 s | 2.75 s (0.84×) | - | - |
+| ppmd/7z-ppmd t | 32 MB | 4.64 s | 4.59 s (0.99×) | - | - |
+| rar-multi-lzss/rar x | 19 MB | 23 ms | 26 ms (1.12×) ~ | - | - |
+| rar-multi-lzss/rar t | 19 MB | 16 ms | 23 ms (1.43×) ~ | - | - |
+| rar-ppmd-solid/rar x | 1.6 MB | 42 ms | 32 ms (0.77×) ~ | - | - |
+| rar-ppmd-solid/rar t | 1.6 MB | 39 ms ~ | 29 ms (0.74×) ~ | - | - |
+| rar-multivolume/rar x | 230 MB | 77 ms | 190 ms (2.46×) | - | - |
+| rar-multivolume/rar t | 230 MB | 65 ms ~ | 144 ms (2.21×) | - | - |
+| rar-filtered/rar x | 1.1 MB | 19 ms ~ | 11 ms (0.55×) | - | - |
+| rar-filtered/rar t | 1.1 MB | 16 ms | 10 ms (0.62×) | - | - |
+
+`tka`'s peak on the small cases is about what the harness itself held (11 MB), which is the least this can read on Linux.
 
 ## All cases, Windows
 
@@ -92,6 +151,10 @@ differed much. Every figure, with the spread, processor time, memory and threads
 | rar-filtered/rar x | 1.1 MB | 21 ms ! | 18 ms (0.90×) ! | - | - | 63 ms (3.06×) ! |
 | rar-filtered/rar t | 1.1 MB | 18 ms ! | 17 ms (0.91×) ! | - | - | 63 ms (3.39×) ! |
 
+Against this old 7-Zip, `tka` is behind on one-block LZMA2 (1.2 to 1.3 times as long), on a 256 MB dictionary (1.3),
+on data that does not compress from 7z (1.26) and on the two smallest RAR samples (up to 1.16). A difference under about
+1.2 times is not settled by this run.
+
 `failed` in the RAR multivolume row: that sample holds a symbolic link, which Windows would not let `tka` make, and which
 7-Zip writes as a file. The harness has since been changed to have every tool leave the link out; with that, on 30
 December, `tka` took 95 ms, 7-Zip 199 ms and UnRAR 218 ms (7 runs, `tka` with the engine of `main` after PR #13).
@@ -109,6 +172,46 @@ and rerun on a quiet machine before leaning on a small difference.
 5,000 files of 19 MB in all take `tka` 2.4 to 2.5 s from every format, ZIP, 7z and tar alike. That is Windows creating
 files, with the virus scanner looking at each, and not decoding. `tka` uses up to 16 writing threads and is still the
 fastest, by a modest margin.
+
+## All cases, macOS
+
+- Apple M5 (4 performance and 6 efficiency cores), 32 GB, internal SSD (APFS), macOS 26.5.1
+- bsdtar 3.5.3 and Info-ZIP UnZip 6.00 of the system. No 7-Zip and no UnRAR, so the testkit wrote the 7z archives
+- `tka-bench run DIR --full` at `4c6eaf1`, 29 December 2026 (UTC), 13 minutes
+- Busy: 51 of 52 rows are marked. Other programs used a median of 2.8 of the 10 cores
+
+`tka` was ahead of `tar` and `unzip` in every case where they ran:
+
+| Case | `tka` | System tool | It took | CPU, `tka` / it | Peak, `tka` / it |
+|---|---|---|---|---|---|
+| many small files, tar | 281 ms | `tar` 408 ms | 1.45× | 1.44 / 0.37 s | 17 / 3.1 MB |
+| many small files, tar.gz | 292 ms | `tar` 413 ms | 1.42× | 1.50 / 0.40 s | 17 / 3.2 MB |
+| many small files, ZIP | 290 ms | `unzip` 699 ms | 2.41× | 1.45 / 0.66 s | 12 / 2.7 MB |
+| many small files, ZIP stored | 309 ms | `unzip` 619 ms | 2.01× | 1.53 / 0.60 s | 11 / 2.6 MB |
+| one large file, tar | 312 ms | `tar` 591 ms | 1.89× | 0.25 / 0.46 s | 24 / 3.0 MB |
+| one large file, tar.gz | 678 ms | `tar` 917 ms | 1.35× | 0.84 / 0.79 s | 24 / 3.2 MB |
+| one large file, ZIP | 930 ms | `unzip` 2.36 s | 2.53× | 0.85 / 2.26 s | 9.2 / 2.5 MB |
+| the same: test | 667 ms | `unzip` 2.04 s | 3.06× | 0.67 / 2.04 s | 9.1 / 2.4 MB |
+| random data, tar | 155 ms | `tar` 375 ms | 2.41× | 0.11 / 0.33 s | 24 / 3.0 MB |
+| random data, tar.gz | 159 ms | `tar` 182 ms | 1.14× | 0.13 / 0.13 s | 25 / 3.2 MB |
+| random data, ZIP stored | 159 ms | `unzip` 910 ms | 5.73× | 0.10 / 0.84 s | 9.0 / 2.4 MB |
+| mixed tree, tar | 292 ms | `tar` 564 ms | 1.93× | 1.00 / 0.51 s | 73 / 3.1 MB |
+| mixed tree, tar.gz | 456 ms | `tar` 608 ms | 1.33× | 1.13 / 0.55 s | 65 / 3.3 MB |
+| mixed tree, ZIP | 261 ms | `unzip` 1.55 s | 5.94× | 1.20 / 1.47 s | 378 / 2.6 MB |
+| mixed tree, ZIP stored | 280 ms | `unzip` 1.14 s | 4.07× | 1.12 / 1.08 s | 27 / 2.5 MB |
+
+Every case, with `tka`'s 7z and RAR times, is in [benchmarks/macos-2026-12-29.md](benchmarks/macos-2026-12-29.md).
+
+Three things in it:
+
+- **The one-block 7z cases are not comparable with Windows.** Without 7-Zip the testkit writes those 400 MB as 8 LZMA2
+  parts of 50 MiB with a 1 MiB dictionary, and `tka` read them on **one thread** (3.3 to 3.5 s): it sized its allowance
+  from the dictionary. That has been [fixed](#tuning).
+- **Memory:** 378 MB to extract a 252 MB ZIP. Also [changed](#tuning).
+- **Many small files cost processor time:** 1.44 s on 12 threads for 281 ms of wall time, where `tar` needs 0.37 s in
+  all. `tka` still finishes first.
+
+Spotlight probably read the harness's own files during this run; the harness now keeps it off them.
 
 ## The sink before and after PR #13
 
@@ -134,17 +237,67 @@ run:
 
     tka-bench run DIR --full --runs 25 --no-others --only small/ --tka old=OLD/tka --tka new=NEW/tka
 
+On the quiet Linux machine that was done, 25 runs each. **No slowdown to be seen**, though the runs of the tar and ZIP
+cases spread widely (11 to 44%), so only `.tar.gz` and 7z would show a few percent:
+
+| From | `c2a180d` | after PR #13 |
+|---|---|---|
+| tar | 65 ms | 61 ms |
+| tar.gz | 104 ms | 104 ms |
+| ZIP, deflate | 86 ms | 83 ms |
+| ZIP, stored | 64 ms | 61 ms |
+| 7z, one block | 251 ms | 257 ms |
+| 7z, many blocks | 258 ms | 253 ms |
+
+## What could still be done
+
+### A faster LZMA2 decoder
+
+The one-block 7z cases are limited by the decoder, and what makes 7-Zip's faster is its assembly. The raw LZMA2 stream of
+the 400 MB sample, decoded on one thread, five rounds in turn, 30 December:
+
+| Decoder | Linux, quiet | Windows PC, busy |
+|---|---|---|
+| `lzma-rust2` 0.27, as `tka` uses it | 4.06 s | 3.96 to 5.03 s |
+| 7-Zip (`t -mmt=1`, which decodes and checks) | 3.29 s | |
+| `liblzma` (xz 5.8.3), built by gcc, with its assembly | 3.12 s | |
+| `liblzma`, built by MSVC, so without assembly | | 4.36 to 4.99 s |
+| The LZMA SDK's C decoder, without assembly | | 3.93 to 5.11 s |
+| The LZMA SDK's decoder with its x86-64 assembly | | 2.75 to 3.55 s |
+
+`lzma-rust2` is as good as the C it follows, so a newer version of it would gain nothing. Both ways of getting assembly
+would be C code reading untrusted input, and neither is taken up for now.
+
+- **Vendor the SDK's decoder** (`LzmaDec.c`, `Lzma2Dec.c` and `LzmaDecOpt`, about 3,200 lines, public domain). One to two
+  days with its tests. Expected: about 1.4 times as fast per thread as now on x86-64 (measured on Windows, round by
+  round: 1.44); it has assembly for arm64 too, unmeasured. It would also decode into a buffer that serves as the
+  dictionary, which takes away the rest of the memory that 7-Zip saves. Against it: C and assembly behind `unsafe` of
+  our own, and on Linux on x86-64 the assembly needs the `asmc` or UASM assembler to build.
+- **Use `liblzma`** (XZ Utils, C, 0BSD licence) through the `liblzma` crate (MIT or Apache-2.0), which builds it with the
+  C compiler that ZIP and zstd already need. Measured on Linux: 1.30 times as fast as now, per thread. Its assembly is
+  inline, so gcc and clang use it with no assembler to install, and it is for x86-64 only: **MSVC builds and Apple
+  silicon would gain nothing**, which makes this a gain for Linux and Intel Macs. It would take:
+  - for raw LZMA2, which is what 7z mostly holds: the crate's raw decoder with the LZMA2 filter in place of
+    `Lzma2Reader`, in the reading thread and in each unit decoded beside it;
+  - for LZMA (older 7z, ZIP method 14): the raw decoder with the LZMA1 filter, stopping at the size the archive states
+    where a stream has no end mark. `liblzma` refuses streams with `lc + lp` over 4, which 7-Zip can write, so
+    `lzma-rust2` would stay for those;
+  - a reader over its stream interface, its memory counted against the budget, and the damaged-archive tests run again.
+    About a day. No `unsafe` of our own.
+- **Profile-guided builds** of what there is: no change to the code. Not measured.
+
 ## What this cannot show
 
 - **RAR.** Nothing here may create a RAR archive, so only samples that other projects made and that are in this repository
   are timed. They are tiny (under 1 MB packed), compress unnaturally well, and there is no large one, solid or not. They
   show that `tka` starts quickly and unpacks the samples about as fast as 7-Zip; they say nothing about speed on real
   RAR archives. To judge that, time your own: `tka t` against `unrar t`.
-- **Current 7-Zip.** 19.00 is from 2019. Newer releases have faster decoders for several methods.
+- **Current 7-Zip on Windows and macOS.** The PC's 19.00 is from 2019, and the Mac has none.
 - **Cold cache.** Archives are read into the file cache before timing. On a slow disk the disk decides.
 - **Other archives.** The data is generated: text of made-up words, records, and random bytes. Real files compress
   differently.
-- **Linux and macOS**, not yet measured. The file systems differ enough that the small-file results will not carry over.
+- **Other file systems and scanners.** Writing many small files takes `tka` 2.4 s on the Windows PC, 0.3 s on the Mac and
+  under 0.3 s on Linux. It is the system being timed as much as the tool.
 
 ## Reproducing
 
