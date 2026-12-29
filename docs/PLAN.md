@@ -66,7 +66,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 
 | # | Phase | Depends on | Status |
 |---|---|---|---|
-| 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | todo |
+| 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | in review |
 | 2 | ZIP | 1 | todo |
 | 3 | 7z | 1 | todo |
 | 4 | RAR | 1 | todo |
