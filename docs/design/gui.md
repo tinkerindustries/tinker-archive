@@ -4,8 +4,8 @@ The desktop app for tinker-archive. This document is the specification: phase 5 
 sections 6 and 16 for the shell menus and installer. A phase that finds it wrong says so in its PR. Plain statements are
 requirements. "Why" lines are not.
 
-The spike that opens phase 5 has run on Windows and, in part, on Linux. Its findings are part of this document, and
-[its report](gui-spike.md) has the evidence. The macOS code has not run yet.
+The spike that opens phase 5 has run on Windows and, in part, on Linux and macOS. Its findings are part of this
+document, and [its report](gui-spike.md) has the evidence.
 
 The interface already exists as compiling Slint in [`gui/ui/`](gui/ui/), and every picture here is rendered from it.
 Phase 5 copies those files into `crates/gui/ui/` and connects them to the engine. Where this text and those files
@@ -248,7 +248,12 @@ process per selected file. Without this, five archives give five windows competi
 - On Windows the pipe's name carries the user, the Windows session and whether the process is elevated, so an elevated
   instance takes no orders from ordinary programs. The newcomer checks the pipe's owner before it sends anything, and
   passes on the right to come to the front. On macOS and Linux the socket is in a folder only this user can open, and a
-  lock file decides which process listens. The socket form has run on Linux, not on macOS.
+  lock file decides which process listens. The socket form has run on Linux.
+- **The socket's path must be short.** macOS allows 103 bytes, and its per-user temporary folder takes 49. Use
+  `tka-<uid>/` with files named by 8 hex digits of a fixed hash, and test the longest path against 104 on every
+  platform. On macOS take that folder from `confstr(_CS_DARWIN_USER_TEMP_DIR)`, not `$TMPDIR`, which differs with
+  whoever started the app. Never fall back to a folder that others can write to. If the socket cannot be made, log why
+  and open a window as if alone, with the files. The short form has not run on a Mac.
 - **The socket and lock files stay behind**, after a crash and after a normal exit, so every start copes with finding
   them. The system drops a lock when its process ends, however it ends. Take the lock first, then remove any old socket
   before binding. A process that finds the lock held connects, retrying for the 500ms if the socket is not there yet.
@@ -356,10 +361,10 @@ Dragging is a shortcut. **It is never the only way to do something**: the main b
 | Platform | First version |
 |---|---|
 | Windows | Yes, with the `drag` crate |
-| macOS | Yes, with the `drag` crate, if the Mac run passes |
+| macOS | Yes, with the `drag` crate |
 | Linux | No |
 
-The Mac run has not happened yet and may change this section.
+On a Mac the drag starts and the app carries on. No real drag has been tried there by hand.
 
 1. The user presses on a row and moves more than 8px. If the row is in the selection, the whole selection is dragged.
    Otherwise only that row is, and it becomes the selection.
@@ -375,6 +380,9 @@ The Mac run has not happened yet and may change this section.
   from a window subclass, wake the event loop every 30ms until it returns, then post the button release, which Windows
   keeps to itself. *Why:* started from a Slint callback or timer, the window draws nothing and no timer runs until the
   drag ends.
+- **macOS: no detour.** Call `drag::start_drag` from Slint: timers and drawing carry on. Start it only while the button
+  is down. A session started without it did not end by itself, and the test could then not quit, most likely because
+  quitting waits for the drag to end ([report](gui-spike.md#2-and-4-dragging-out)).
 - A button held through staging into a real drag has not been tried by hand
   ([report](gui-spike.md#hand-tests)). If it does not work, use the `Drag again` path every time.
 - Over 1 GB unpacked, or unknown: do not stage. Facts: `Too large to drag. Press Extract instead.`
@@ -688,8 +696,8 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   their text.
 - **Known gaps in the first version:** no roles for heading, dialog or tree; no Windows high-contrast theme; the
   background is still visible to a screen reader's browse mode while a sheet is open. Record these in the README.
-- **Checked so far:** the tree was read through Windows UI Automation. No screen reader has been run, and the Mac has
-  not been read.
+- **Checked so far:** the tree was read through Windows UI Automation and macOS NSAccessibility. No screen reader has
+  been run.
 
 ## 16. Platforms
 
@@ -703,8 +711,8 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 | Settings | `Settings…` | `Settings…`, in the app menu | `Settings…` |
 | Last window closed | Exits | Exits | Exits |
 | Case of buttons and menus | Sentence case | Sentence case | Sentence case |
-| Drop in | Yes | Yes, not yet run | X11 only |
-| Drag out | Yes | If the Mac run passes | No |
+| Drop in | Yes | Yes | X11 only |
+| Drag out | Yes | Yes, not tried by hand | No |
 | Shell commands | Explorer menu | Finder, see below | Nautilus, Dolphin, Nemo, Thunar |
 
 - **The title bar is always the system's.** No custom one: it costs snapping, accessibility and window-menu behaviour,
@@ -718,8 +726,9 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   under `Show more options`. Phase 7 starts with the registry, and may add a sparse package once there is a certificate.
 - **macOS:** a double-clicked file arrives as `application:openURLs:`, not as an argument. Neither Slint nor winit handles
   it. winit installs its own application delegate and panics if it is replaced, so the app adds that method to winit's
-  delegate class at run time ([`macos_open.rs`](../../spikes/gui/src/macos_open.rs)). This has not run on a Mac. If it
-  fails, try our own `NSAppleEventManager` handler for the `odoc` event.
+  delegate class at run time ([`macos_open.rs`](../../spikes/gui/src/macos_open.rs)). On a Mac, files arrived this way at
+  start, while running and two at once. Opening by file type is not yet shown: Launch Services did not know the test app,
+  which was built in a temporary folder.
 - **macOS shell commands:** evaluate a Finder Sync extension against Quick Actions in phase 7. I could not confirm which
   is better.
 - **Windows text size.** Slint does not read it. The app reads it at start
@@ -923,24 +932,24 @@ archive-named folder, whose own name is also the next free one.
 Checked on 29 December 2026 in Slint's source and documentation at tag v1.19.1, the newest release, and in winit 0.30.13,
 which it uses. "Ran" means it ran on Windows 11, with the official `slint-viewer` 1.19.1 or in the
 [spike](gui-spike.md), unless it names Linux. The Windows runs were in a disconnected session, with no cursor and no real
-screen. The Mac run has not happened yet and may change any row that concerns macOS.
+screen. On macOS the spike's script has run; its timings have not.
 
 | Need | Finding | Status |
 |---|---|---|
-| Files dropped in | Slint's `DropArea` does **not** receive system drops on the winit backend, only on Qt. But `winit` reports `HoveredFile` and `DroppedFile`, and Slint passes them on through `Window::on_winit_window_event`, behind the `unstable-winit-030` feature. One event per file, no position. A zero-length timer started at the first one runs after the last | Ran: 1 and 20 files. Not run on macOS |
+| Files dropped in | Slint's `DropArea` does **not** receive system drops on the winit backend, only on Qt. But `winit` reports `HoveredFile` and `DroppedFile`, and Slint passes them on through `Window::on_winit_window_event`, behind the `unstable-winit-030` feature. One event per file, no position. A zero-length timer started at the first one runs after the last | Ran on Windows and macOS: 1 and 20 files, from a program |
 | Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing | Ran on Linux under Xwayland: 1 and 20 files from a second X11 client. Not tried from a file manager |
 | Files dragged out | Slint: Qt backend only. The winit backend needs winit 0.31, which is in beta | Confirmed in source and in Slint issue 1967 |
-| `drag` crate 2.2.0 | MIT or Apache-2.0. Windows and macOS from a winit window. Linux needs a GTK window, so it cannot be used. **The files must exist before the drag starts.** On Windows it must be started outside winit's handler, and only a cancelled result means nothing was taken ([section 8](#8-dragging-out)) | Ran without a button held. Not run on macOS |
+| `drag` crate 2.2.0 | MIT or Apache-2.0. Windows and macOS from a winit window. Linux needs a GTK window, so it cannot be used. **The files must exist before the drag starts.** On Windows it must be started outside winit's handler, and only a cancelled result means nothing was taken ([section 8](#8-dragging-out)) | Ran on Windows and macOS without a button held |
 | Virtual list | `ListView` creates only visible rows | Ran: the last of 100,000 and of 1,000,000 rows of 30px were placed correctly at 1.5x, in 0.19s including start. Scrolling 100,000 was measured in the [spike](gui-spike.md#5-scrolling-100000-rows). One inserted range above the view can move it ([section 7](#7-browsing-and-picking)) |
 | Many rows, positions | Positions are 32-bit floats, exact to 2px at 30 million px | Fine to about 500,000 rows. Beyond that, check for uneven rows |
-| Accessibility | AccessKit on all three. Roles for list, item, button, text field and progress. Live regions. `Tree` is in the list but "not provided yet". None for dialog or heading | Ran: read through UI Automation. Rows have no position without `accessible-item-index`. No screen reader has been run. Not read on macOS |
+| Accessibility | AccessKit on all three. Roles for list, item, button, text field and progress. Live regions. `Tree` is in the list but "not provided yet". None for dialog or heading | Ran: read through UI Automation and NSAccessibility. On Windows rows have no position without `accessible-item-index`. No screen reader has been run |
 | Menus | `MenuBar` is native on Windows and macOS. Roles for the macOS app menu. Shortcuts work while it is hidden. Context menus | Confirmed in documentation. Compiles |
 | File and folder pickers | Slint has none. `rfd` 0.18.0 (MIT) covers all three | Confirmed in its documentation |
 | Several windows | One event loop serves every window and ends when the last one closes. No modal windows, so this design does not use any | Documented for `run_event_loop`. Not run |
 | Light and dark | `Palette.color-scheme` follows the system | Confirmed. Both rendered |
 | Reduced motion | Followed on Windows and Android only | Confirmed in source |
 | Right-to-left text | Shaped correctly, and cutting it works since 1.19 | Ran: Arabic and Hebrew names |
-| macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit's documentation says to register your own application delegate, but 0.30.13 panics if its own is replaced. Adding the method to winit's delegate is the plan ([section 16](#16-platforms)) | Confirmed in source. Not run: the Mac run may change this |
+| macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit's documentation says to register your own application delegate, but 0.30.13 panics if its own is replaced. Adding the method to winit's delegate works ([section 16](#16-platforms)) | Ran on macOS. Opening by file type not yet shown |
 | Focus behind a sheet | `inert` does not move focus out of what it disables, and menu shortcuts still run ([section 14](#14-keyboard-and-focus)) | Ran on Slint's testing backend |
 | Windows text size | Neither Slint nor winit reads it. Zooming the window works ([section 16](#16-platforms)) | Ran at 1.5 |
 | Display scale | The window redraws at 100, 150 and 200% when told the scale changed | Ran. A move between two real screens was not tried |
@@ -973,8 +982,8 @@ winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. K
 Do this before the rest of phase 5, in a throwaway branch. It needs no engine, so it may run beside phases 2 to 4. Test 8
 can use a stand-in window, and test 4 a delay in place of staging. Record each result in the phase's PR.
 
-It has run on Windows, and tests 1, 5, 6 and 8 on Linux. [The report](gui-spike.md) has each result and the hand tests
-still to do. The macOS run is still to come.
+It has run on Windows, tests 1, 5, 6 and 8 on Linux, and tests 1, 2, 3, 7 and 8 on macOS. [The report](gui-spike.md)
+has each result and the hand tests still to do. The macOS timings are still to come.
 
 | # | Test | If it fails |
 |---|---|---|

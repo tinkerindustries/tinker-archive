@@ -431,8 +431,18 @@ fn window(own: Vec<PathBuf>) {
         ..Default::default()
     });
     ui.set_message_heading("Waiting for another launch".into());
-    if let Some(primary) = &primary {
-        primary.push(request);
+    match &primary {
+        Some(primary) => primary.push(request),
+        // Nobody else will open them, so this window does.
+        None => {
+            let names: Vec<_> = request
+                .paths
+                .iter()
+                .filter_map(|p| p.file_name()?.to_str())
+                .collect();
+            ui.set_message_heading("Running alone".into());
+            ui.set_message_body(names.join(", ").into());
+        }
     }
     let _ = ui.run();
     if primary.is_some() {

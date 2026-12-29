@@ -18,6 +18,9 @@ out="$target/spike-macos"
 mkdir -p "$out/files"
 report="$out/report.txt"
 
+# Nothing is drawn while the display sleeps. This wakes it and keeps it on until the script ends.
+caffeinate -du -w $$ &
+
 # Stops a program that hangs, so the script always ends.
 limit() { perl -e 'alarm shift; exec @ARGV' "$@"; }
 
@@ -117,6 +120,8 @@ PLIST
     echo "NEEDS HANDS see the hand-test list in docs/design/gui-spike.md for what only a person can do"
 } | tee "$report"
 
+failed=$(grep -c '^FAIL' "$report")
 echo
-echo "FAIL lines: $(grep -c '^FAIL' "$report")   NEEDS HANDS lines: $(grep -c '^NEEDS HANDS' "$report")"
+echo "FAIL lines: $failed   NEEDS HANDS lines: $(grep -c '^NEEDS HANDS' "$report")"
 echo "Saved to $report"
+[ "$failed" -eq 0 ]

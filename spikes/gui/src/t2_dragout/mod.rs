@@ -13,6 +13,7 @@ mod auto_windows;
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -25,15 +26,19 @@ use slint::ComponentHandle;
 pub const STAGING: Duration = Duration::from_secs(2);
 
 static INVOKED: AtomicU32 = AtomicU32::new(0);
+static TICKS: AtomicU32 = AtomicU32::new(0);
+static FRAMES: AtomicU32 = AtomicU32::new(0);
+/// What the unattended test was last doing, for its watchdog.
+pub static STAGE: Mutex<&str> = Mutex::new("waiting for the event loop to start the test");
+/// The counters as the drag was started.
+pub static STARTED: Mutex<Option<Sample>> = Mutex::new(None);
 /// Cleared to see what a drag does when nothing else wakes the event loop.
 pub static WORKER_ON: AtomicBool = AtomicBool::new(true);
 
-/// Things that should keep happening during a drag.
+/// Things that should keep happening during a drag. Statics, so that the watchdog can read them
+/// while the UI thread is stuck.
 #[derive(Clone, Default)]
-pub struct Counters {
-    ticks: Rc<Cell<u32>>,
-    frames: Rc<Cell<u32>>,
-}
+pub struct Counters;
 
 #[derive(Clone, Copy, Default)]
 pub struct Sample {
@@ -45,8 +50,8 @@ pub struct Sample {
 impl Counters {
     pub fn now(&self) -> Sample {
         Sample {
-            ticks: self.ticks.get(),
-            frames: self.frames.get(),
+            ticks: TICKS.load(Ordering::SeqCst),
+            frames: FRAMES.load(Ordering::SeqCst),
             invoked: INVOKED.load(Ordering::SeqCst),
         }
     }
@@ -101,17 +106,18 @@ pub fn main(args: &[String]) {
     let app = App {
         ui: ui.as_weak(),
         files,
-        counters: Counters::default(),
+        counters: Counters,
         dropped: Rc::default(),
         staged: Rc::default(),
     };
 
-    let ticks = app.counters.ticks.clone();
     let tick_timer = slint::Timer::default();
     tick_timer.start(
         slint::TimerMode::Repeated,
         Duration::from_millis(50),
-        move || ticks.set(ticks.get() + 1),
+        move || {
+            TICKS.fetch_add(1, Ordering::SeqCst);
+        },
     );
     std::thread::spawn(|| {
         loop {
@@ -126,11 +132,10 @@ pub fn main(args: &[String]) {
             }
         }
     });
-    let frames = app.counters.frames.clone();
     ui.window()
         .set_rendering_notifier(move |state, _| {
             if matches!(state, slint::RenderingState::AfterRendering) {
-                frames.set(frames.get() + 1);
+                FRAMES.fetch_add(1, Ordering::SeqCst);
             }
         })
         .expect("rendering notifier");
@@ -150,7 +155,18 @@ pub fn main(args: &[String]) {
         // A drag that never ends would block the UI thread for good.
         std::thread::spawn(|| {
             std::thread::sleep(Duration::from_secs(45));
-            println!("FAIL        watchdog: the test did not finish in 45 s");
+            let stage = *STAGE.lock().unwrap();
+            let since = STARTED.lock().unwrap().map_or_else(
+                || "the drag was not started".to_string(),
+                |before| format!("since the drag started: {}", Counters.now().since(before)),
+            );
+            // Only the macOS test keeps track of where it is.
+            let detail = if cfg!(target_os = "macos") {
+                format!("; last: {stage}; {since}")
+            } else {
+                String::new()
+            };
+            println!("FAIL        watchdog: the test did not finish in 45 s{detail}");
             std::process::exit(1);
         });
         #[cfg(windows)]

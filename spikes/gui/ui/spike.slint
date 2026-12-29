@@ -18,6 +18,10 @@ export component FramesWindow inherits Window {
     // bool, not EventResult: Slint 1.19.1 does not export EventResult to Rust.
     callback list-key(KeyEvent) -> bool;
     callback row-pressed();
+    // For macOS, where Slint draws without asking winit: the renderer reads `probe` when it draws
+    // after `frame-request` has changed. Declared first, so that it is read early.
+    in property <int> frame-request;
+    pure callback probe(int) -> color;
     public function reveal(row: int) { contents.reveal(row); }
     public function focus-list() { contents.focus-list(); }
 
@@ -29,6 +33,13 @@ export component FramesWindow inherits Window {
     background: Theme.surface;
     default-font-family: Theme.family;
     default-font-size: Theme.body-size;
+    Rectangle {
+        x: 0;
+        y: 0;
+        width: 1px;
+        height: 1px;
+        background: root.probe(root.frame-request);
+    }
     VerticalLayout {
         x: 0;
         y: 0;

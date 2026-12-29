@@ -49,6 +49,8 @@ run() {
     echo "NEEDS HANDS a drag from the real file manager: env -u WAYLAND_DISPLAY $bin drop"
 } | tee "$report"
 
+failed=$(grep -c '^FAIL' "$report")
 echo
-echo "FAIL lines: $(grep -c '^FAIL' "$report")   NEEDS HANDS lines: $(grep -c '^NEEDS HANDS' "$report")"
+echo "FAIL lines: $failed   NEEDS HANDS lines: $(grep -c '^NEEDS HANDS' "$report")"
 echo "Saved to $report"
+[ "$failed" -eq 0 ]

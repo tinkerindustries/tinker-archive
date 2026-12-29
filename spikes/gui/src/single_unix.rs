@@ -11,16 +11,43 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-/// The spike's own folder, so that its tests never touch the app's. Phase 5 uses `tinker-archive`.
-const FOLDER: &str = "tinker-archive-spike";
+use super::socket_names;
 
-/// `$XDG_RUNTIME_DIR` on Linux, the per-user temporary folder on macOS. The folder's name carries
-/// the user ID in case `$TMPDIR` is shared.
+/// The per-user temporary folder, as the system itself gives it. Not `$TMPDIR`, which is whatever
+/// the parent process says: two launches that were told differently would not find each other.
+/// There is no fallback.
+#[cfg(target_os = "macos")]
+fn base() -> io::Result<PathBuf> {
+    let mut buffer = [0u8; 1024];
+    // SAFETY: confstr writes at most `buffer.len()` bytes, NUL included.
+    let needed = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buffer.as_mut_ptr().cast(),
+            buffer.len(),
+        )
+    };
+    // `needed` counts the NUL, and is larger than the buffer if the value did not fit.
+    if needed < 2 || needed > buffer.len() {
+        return Err(io::Error::other("no per-user temporary folder"));
+    }
+    Ok(PathBuf::from(OsString::from_vec(
+        buffer[..needed - 1].to_vec(),
+    )))
+}
+
+/// `$XDG_RUNTIME_DIR`, or the temporary folder where there is none.
+#[cfg(not(target_os = "macos"))]
+fn base() -> io::Result<PathBuf> {
+    Ok(std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from))
+}
+
+/// The folder for the socket and the lock. Its name carries the user ID in case the folder it is in
+/// is shared, and it is used only if nobody else can enter it.
 fn folder() -> io::Result<PathBuf> {
     // SAFETY: getuid cannot fail and touches no memory.
     let uid = unsafe { libc::getuid() };
-    let base = std::env::var_os("XDG_RUNTIME_DIR").map_or_else(std::env::temp_dir, PathBuf::from);
-    let folder = base.join(format!("{FOLDER}-{uid}"));
+    let folder = base()?.join(socket_names::folder(uid));
     match DirBuilder::new().mode(0o700).create(&folder) {
         Ok(()) => {}
         Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {}
@@ -50,17 +77,20 @@ pub fn listen(name: &str) -> io::Result<Option<Listener>> {
         .truncate(false)
         .write(true)
         .mode(0o600)
-        .open(folder.join(format!("{name}.lock")))?;
+        .open(folder.join(socket_names::file(name, "lock")))?;
     match lock.try_lock() {
         Ok(()) => {}
         Err(TryLockError::WouldBlock) => return Ok(None),
         Err(TryLockError::Error(e)) => return Err(e),
     }
-    let path = folder.join(format!("{name}.sock"));
+    let path = folder.join(socket_names::file(name, "sock"));
     // Whoever made it is gone, or we would not have the lock.
     let _ = fs::remove_file(&path);
+    // Says which path, since the likeliest reason is its length.
+    let socket = UnixListener::bind(&path)
+        .map_err(|e| io::Error::new(e.kind(), format!("{}: {e}", path.display())))?;
     Ok(Some(Listener {
-        socket: UnixListener::bind(path)?,
+        socket,
         _lock: lock,
     }))
 }
@@ -80,7 +110,7 @@ impl Listener {
 }
 
 pub fn connect(name: &str, patience: Duration) -> io::Result<UnixStream> {
-    let path = folder()?.join(format!("{name}.sock"));
+    let path = folder()?.join(socket_names::file(name, "sock"));
     let started = Instant::now();
     // The instance that has just taken the lock may not have made its socket yet.
     let stream = loop {
@@ -108,7 +138,7 @@ pub fn connect(name: &str, patience: Duration) -> io::Result<UnixStream> {
 pub fn remove_leftovers(name: &str) -> io::Result<()> {
     let folder = folder()?;
     for extension in ["sock", "lock"] {
-        match fs::remove_file(folder.join(format!("{name}.{extension}"))) {
+        match fs::remove_file(folder.join(socket_names::file(name, extension))) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
         }

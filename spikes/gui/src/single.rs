@@ -47,6 +47,28 @@ pub struct Request {
     pub paths: Vec<PathBuf>,
 }
 
+/// What the Unix form calls its folder and files. Here rather than in `single_unix`, so that the
+/// length of the path they make is tested on every platform.
+pub mod socket_names {
+    /// A socket's path and its NUL must fit in this on macOS. Linux allows 108.
+    pub const SUN_PATH: usize = 104;
+
+    /// The spike's own folder, so that its tests never touch the app's. Phase 5 uses `tka-`.
+    pub fn folder(uid: u32) -> String {
+        format!("tkas-{uid}")
+    }
+
+    /// The same length however long `name` is, and the same in every build, so that an updated app
+    /// still finds the one that is running.
+    pub fn file(name: &str, extension: &str) -> String {
+        // FNV-1a. The standard library's hasher may change from one Rust release to the next.
+        let hash = name.bytes().fold(0x811c_9dc5_u32, |hash, byte| {
+            (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193)
+        });
+        format!("{hash:08x}.{extension}")
+    }
+}
+
 /// `MAGIC`, the body's length, then the body: verb, path count, and each path with its length.
 pub fn encode(request: &Request) -> Option<Vec<u8>> {
     let mut body = vec![request.verb as u8];
@@ -339,5 +361,34 @@ pub fn claim(
     match result {
         Ok(()) => Claim::Forwarded,
         Err(e) => Claim::Alone(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use super::socket_names::{SUN_PATH, file, folder};
+
+    /// The longest path the Unix form can make, under a per-user temporary folder as macOS gives it,
+    /// which is where `$TMPDIR` points there.
+    #[test]
+    fn the_longest_socket_path_leaves_room() {
+        let base = "/var/folders/ab/abcdefghijklmnopqrstuvwxyz0000/T/";
+        assert_eq!(base.len(), 49);
+        let path = PathBuf::from(base)
+            .join(folder(u32::MAX))
+            .join(file(&"a long name ".repeat(100), "sock"));
+        let with_nul = path.as_os_str().len() + 1;
+        assert!(
+            with_nul + 16 <= SUN_PATH,
+            "{with_nul} of {SUN_PATH} bytes: {}",
+            path.display()
+        );
+    }
+
+    #[test]
+    fn a_name_is_the_same_file_in_every_build() {
+        assert_eq!(file("tinker-archive", "sock"), "b71e7d15.sock");
     }
 }

@@ -11,6 +11,10 @@
 //!   For the software renderer, which has no notifier, until presented.
 //! - frame to frame: a gap of two refreshes or more is a dropped frame.
 //!
+//! On macOS 14 and later Slint draws from a `CADisplayLink` and winit reports no redraw request. There
+//! a frame is noticed by a property the renderer reads as it draws, so work starts a little later
+//! than elsewhere. `--probe` does the same on other platforms.
+//!
 //! Input goes through `slint::Window::dispatch_event`, so it skips the operating system's queue.
 
 use std::cell::{Cell, RefCell};
@@ -38,7 +42,7 @@ pub fn main(args: &[String]) {
     };
     if args.first().is_some_and(|a| a == "--child") {
         let size = parse_size(&args[2]);
-        child(&args[1], size);
+        child(&args[1], size, args.iter().any(|a| a == "--probe"));
         return;
     }
     let runs: usize = option("--runs").map_or(10, |v| v.parse().expect("--runs"));
@@ -50,7 +54,8 @@ pub fn main(args: &[String]) {
         || vec!["femtovg".to_string(), "software".to_string()],
         |r| vec![r],
     );
-    parent(runs, &sizes, &renderers);
+    let probe = args.iter().any(|a| a == "--probe");
+    parent(runs, &sizes, &renderers, probe);
 }
 
 fn parse_size(text: &str) -> (f32, f32) {
@@ -58,7 +63,7 @@ fn parse_size(text: &str) -> (f32, f32) {
     (w.parse().expect("width"), h.parse().expect("height"))
 }
 
-fn parent(runs: usize, sizes: &[String], renderers: &[String]) {
+fn parent(runs: usize, sizes: &[String], renderers: &[String], probe: bool) {
     machine::describe();
     println!(
         "COMMAND     {}",
@@ -74,6 +79,7 @@ fn parent(runs: usize, sizes: &[String], renderers: &[String]) {
             for _ in 0..runs {
                 let output = std::process::Command::new(&exe)
                     .args(["frames", "--child", renderer, size])
+                    .args(probe.then_some("--probe"))
                     .output()
                     .expect("cannot run a child");
                 for line in String::from_utf8_lossy(&output.stdout).lines() {
@@ -146,6 +152,17 @@ struct Run {
     frame: Cell<usize>,
     /// The list operation whose frame is awaited.
     op: Cell<Option<usize>>,
+    seen: Rc<Seen>,
+}
+
+/// What has happened to the window, to say what a run that stops was waiting for.
+#[derive(Default)]
+struct Seen {
+    /// Redraw requests from winit, which macOS does not send for Slint's own drawing.
+    redraws: Cell<u32>,
+    /// Frames noticed by the probe.
+    probed: Cell<u32>,
+    occluded: Cell<bool>,
 }
 
 #[derive(Clone, Copy)]
@@ -166,7 +183,8 @@ thread_local! {
     static RUN: RefCell<Option<Rc<Run>>> = const { RefCell::new(None) };
 }
 
-fn child(renderer: &str, size: (f32, f32)) {
+fn child(renderer: &str, size: (f32, f32), probe: bool) {
+    let by_probe = probe || cfg!(target_os = "macos");
     select_backend(renderer);
     let started = Instant::now();
     let tree = Tree::sample(ENTRIES);
@@ -226,6 +244,7 @@ fn child(renderer: &str, size: (f32, f32)) {
     });
 
     let redraw: Rc<Cell<Option<Instant>>> = Rc::default();
+    let seen: Rc<Seen> = Rc::default();
     let run = Rc::new(Run {
         ui: ui.as_weak(),
         model,
@@ -238,17 +257,42 @@ fn child(renderer: &str, size: (f32, f32)) {
         scenario: Cell::new(0),
         frame: Cell::new(0),
         op: Cell::new(None),
+        seen: seen.clone(),
     });
     RUN.with(|r| *r.borrow_mut() = Some(run));
 
     let requested = redraw.clone();
+    let events = seen.clone();
     ui.window().on_winit_window_event(move |_, event| {
-        if matches!(event, WinitEvent::RedrawRequested) {
-            requested.set(Some(Instant::now()));
-            // Runs once this frame has been drawn and presented.
-            let _ = slint::invoke_from_event_loop(frame_done);
+        match event {
+            WinitEvent::RedrawRequested => {
+                events.redraws.set(events.redraws.get() + 1);
+                if !by_probe {
+                    requested.set(Some(Instant::now()));
+                    // Runs once this frame has been drawn and presented.
+                    let _ = slint::invoke_from_event_loop(frame_done);
+                }
+            }
+            WinitEvent::Occluded(occluded) => events.occluded.set(*occluded),
+            _ => {}
         }
         EventResult::Propagate
+    });
+    let requested = redraw.clone();
+    let drawing = seen.clone();
+    ui.on_probe(move |request| {
+        // 0 is the value before the first input.
+        if by_probe && request > 0 {
+            drawing.probed.set(drawing.probed.get() + 1);
+            requested.set(Some(Instant::now()));
+            let _ = slint::invoke_from_event_loop(frame_done);
+        }
+        slint::Color::default()
+    });
+    // A window that another one covers completely is not drawn on macOS.
+    #[cfg(target_os = "macos")]
+    ui.window().with_winit_window(|w| {
+        w.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop)
     });
 
     later(800, || {
@@ -268,10 +312,41 @@ fn child(renderer: &str, size: (f32, f32)) {
     });
     // Never hang: a hidden window may stop being redrawn.
     later(30_000, || {
-        eprintln!("timed out");
+        eprintln!("timed out{}", waiting_for());
         std::process::exit(2);
     });
     ui.run().expect("event loop");
+}
+
+/// What the run was doing when it ran out of time.
+fn waiting_for() -> String {
+    let mut text = String::new();
+    with_run(|run| {
+        let what = match run.op.get() {
+            Some(index) => format!("the frame after `{}`", OPERATIONS[index].0),
+            None => match SCENARIOS.get(run.scenario.get()) {
+                Some(name) => format!("frame {} of `{name}`", run.frame.get() + 1),
+                None => "the list operations to start".to_string(),
+            },
+        };
+        let input = if run.input.get().is_some() {
+            "input given and not yet drawn"
+        } else {
+            "no input pending"
+        };
+        let state = run.ui.upgrade().and_then(|ui| {
+            ui.window()
+                .with_winit_window(|w| (w.has_focus(), w.is_visible()))
+        });
+        text = format!(
+            " waiting for {what} ({input}); winit redraw requests {}, probed frames {}, occluded {}, \
+             (focused, visible) {state:?}",
+            run.seen.redraws.get(),
+            run.seen.probed.get(),
+            run.seen.occluded.get(),
+        );
+    });
+    text
 }
 
 #[allow(unsafe_code)]
@@ -336,7 +411,12 @@ fn step(run: &Rc<Run>) {
         .set(run.input.get().map_or(Duration::ZERO, |i| i.elapsed()));
     run.redraw.set(None);
     run.drawn.set(None);
-    window.request_redraw();
+    ask_for_frame(&ui);
+}
+
+fn ask_for_frame(ui: &FramesWindow) {
+    ui.set_frame_request(ui.get_frame_request() + 1);
+    ui.window().request_redraw();
 }
 
 fn frame_done() {
@@ -444,5 +524,5 @@ fn operation(run: Rc<Run>, index: usize) {
     run.op.set(Some(index));
     apply(&run.model);
     println!("VALUE op {name}: model only {}", ms(started.elapsed()));
-    ui.window().request_redraw();
+    ask_for_frame(&ui);
 }

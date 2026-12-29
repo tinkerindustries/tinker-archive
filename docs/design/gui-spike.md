@@ -5,19 +5,21 @@ and its [README](../../spikes/gui/README.md) says how to run each test.
 
 [`gui.md`](gui.md) now includes these findings and is what phase 5 builds from. This report is their evidence.
 
-**Nothing found on Windows or Linux stops phase 5.** Five things need work before or during it:
+**Nothing found so far stops phase 5.** These need work before or during it:
 
 - The mockup components do not keep focus or shortcuts inside a sheet (test 9).
 - Dragging out freezes the window unless it is started in one particular way (test 2).
 - Rows do not tell a screen reader their position, and the facts cannot be the live region (test 7).
-- macOS is untested, and the design's plan for "open file" there cannot work as written (test 3).
+- The design's plan for "open file" on macOS could not work as written. Adding the method to winit's delegate does
+  (test 3).
+- macOS has room for only a short socket path (test 8).
 - On Windows and Linux the renderer should be the software one, which does not draw the open-folder arrow as the mockup
   makes it (test 6). macOS is not decided.
 
 Run on 29 December 2026 on Windows 11 build 26300, AMD Ryzen 7 5800X, 64 GB, RTX 4080 SUPER, with Slint 1.19.1 and
 winit 0.30.13, built by Rust 1.99.1 and checked with 1.98.0. Another session then ran commit 252d213 on
-[Linux](#linux): tests 1 and 8, and the timings of tests 5 and 6, with 0 failed. The macOS code compiles and passes
-Clippy for that target from Windows. **It has not been run.**
+[Linux](#linux): tests 1 and 8, and the timings of tests 5 and 6, with 0 failed. A third ran 4a9578d's script on
+[macOS](#macos). **The macOS timings are still to come, and nothing changed since that run has run on a Mac.**
 
 **Read every Windows result with this in mind:** the Windows session was disconnected the whole time. There was no mouse
 cursor and no real screen, and a test window could not take the keyboard. The tests drove the spike's own windows with
@@ -27,14 +29,14 @@ messages, OLE calls and Slint's testing backend. No setting on the PC was change
 
 | # | Test | Result | Evidence | Consequence |
 |---|---|---|---|---|
-| 1 | Files dropped in | **Windows, X11: works.** macOS: not run | A second process dragged 1 and then 20 files onto the window, with OLE and with XDND: one group each, names and order intact | Keep the design. One turn of the event loop completes a group |
-| 2 | Dragging out | **Windows: works, started outside winit's handler.** macOS: not run | From a Slint callback or timer: no timer ticks and no frames during the drag. From a window message, with a thread waking the loop: both carry on | Copy `dragout.rs`. Section 8's cleanup rule changes |
-| 3 | macOS opens a file | **Not run.** The planned way cannot work | winit 0.30 installs its own application delegate and panics if it is replaced | `macos_open.rs` adds the method to winit's delegate. Wait for the Mac run |
+| 1 | Files dropped in | **Windows, X11, macOS: works** | 1 and then 20 files dropped onto the window by a program, not by a file manager: one group each, names and order intact | Keep the design. One turn of the event loop completes a group |
+| 2 | Dragging out | **Windows: works, started outside winit's handler. macOS: starts and keeps running**, no real drag | From a Slint callback or timer: no timer ticks and no frames during the drag. From a window message, with a thread waking the loop: both carry on | Copy `dragout.rs`. Section 8's cleanup rule changes |
+| 3 | macOS opens a file | **Works**, though not the planned way. Opening by file type is untested | winit 0.30 installs its own application delegate and panics if it is replaced. With the method added to it, files arrived at start, while running and two at once | Copy `macos_open.rs` |
 | 4 | Drag after 2 s of staging | **Windows: likely, needs hands** | The row is still pressed after 2 s. A real button held into a real drag was not possible | Keep the design and its "Drag again" path |
 | 5 | Scrolling 100,000 rows | **Software renderer: smooth. FemtoVG: drops frames in a large window on Windows, not on Linux** | At 1600 x 1000 on Windows, frames over 25 ms: FemtoVG 2577 of 9520, software 2 | The list design holds. Sorting goes on a worker |
 | 6 | Start to first frame | **Software passes 200 ms warm. FemtoVG only on Linux** | Warm, median: Windows 60 and 315 ms, Linux 76 and 175 ms | Software on Windows and Linux. macOS to be measured |
-| 7 | Screen readers | **Windows: mostly works.** macOS: not run. No screen reader was run | Read through UI Automation: rows, list, selection, progress, password and messages are right. Rows have no position | Add `accessible-item-index`. Separate live text |
-| 8 | Second launch | **Windows, Linux: works** | Five launches at once hand over and arrive as one group. Only this user can open the pipe or socket | Copy `single*.rs` |
+| 7 | Screen readers | **Windows, macOS: mostly works.** No screen reader was run | Read through UI Automation and NSAccessibility: rows, list, progress and password are right. On Windows rows have no position | Add `accessible-item-index`. Separate live text |
+| 8 | Second launch | **Windows, Linux: works. macOS: failed, fixed since, not rerun** | Five launches at once hand over and arrive as one group. Only this user can open the pipe or socket | Copy `single*.rs` |
 | 9 | Tab order and `inert` | **Fails with the mockup components.** Fixes work | Focus stays behind every sheet, keys and shortcuts act through it, column headings cannot be reached | Fix the components as listed below |
 | 10 | Text size and screen scale | **Scale: works. Text size: Slint ignores it, a zoom works** | Redrawn correctly at 100, 150 and 200%. At a 1.5 zoom, clicks and the minimum size are right | Copy `textscale.rs` |
 
@@ -84,6 +86,16 @@ The gesture (press, move 8 px) and the arrival of the files on a drop target pas
 proven:** a drag with a real button held, after real staging (hand test 2). The download mark on dragged files was not
 part of this spike.
 
+On macOS, `drag::start_drag` returned at once, and in the 1.5 s the session was open there were 29 timer ticks, 14
+posted events and 171 frames. No detour is needed there.
+
+No button was held, so the session was still open when the checks were done, and the test then never exited. The likely
+cause, from the code: winit quits with `[NSApp stop:]`, which AppKit acts on only when its own run loop has control
+again, and the drag's tracking holds it until the mouse is released. If so, an app told to quit during a drag quits when
+the drag ends. With a held button that is a short wait. A session that starts after the button has already gone up waits
+for the next mouse event, and on a Mac nobody is touching, none comes. The app keeps drawing meanwhile. The test now
+tries to quit and says if that had not happened after 5 s. **Not confirmed on a Mac.**
+
 ## 3. macOS: files opened from Finder
 
 gui.md says to register our own application delegate, as winit's documentation suggests. In winit 0.30.13 that is not
@@ -92,9 +104,10 @@ a delegate that was not the one Winit has registered".
 
 `macos_open.rs` instead adds `application:openURLs:` to winit's delegate class at run time, then sets the delegate again
 so that AppKit notices. `scripts/run-macos.sh` builds a `.app` bundle and checks a file at start, one while running, two
-at once and one opened by its type. Nothing is known until it has run.
+at once and one opened by its type. The first three passed on macOS 26.
 
-If it fails, the next thing to try is our own `NSAppleEventManager` handler for the `odoc` event.
+Opening by type failed with Launch Services error -10814: no application claimed the test's own extension. The bundle
+was built under `$TMPDIR`, which may be why. That has not been tested.
 
 ## 5. Scrolling 100,000 rows
 
@@ -231,14 +244,24 @@ exits. With one step, a newcomer that gave up after 500 ms could still have its 
 
 On [Linux](#linux) all 15 checks of the Unix socket form passed.
 
+On [macOS](#macos) 11 checks failed, all with `path must be shorter than SUN_LEN`. A socket's path there may be 103
+bytes, and the per-user temporary folder takes 49. A folder named `tinker-archive-spike-<uid>` and a test's long name
+did not fit. The app's own names would have fit, at about 87 bytes, with nothing to make sure of it. Now:
+
+- the folder is `tkas-<uid>` (`tka-<uid>` in phase 5) and the files are 8 hex digits of a hash of the name;
+- on macOS the folder above comes from `confstr`, not `$TMPDIR`, so that launches given different variables still find
+  each other;
+- the longest path is 79 bytes of 104, which a unit test checks on every platform;
+- if the socket cannot be made, the app says why and opens its own window with its files. The spike's window used to
+  drop them.
+
 **Not proven:** an attempt by another user (only the DACL and the folder's mode were read back), Explorer starting five
 processes through a file verb (that needs registered verbs, phase 7), coming to the front (hand test 3), and anything on
 macOS.
 
-**Found by the Linux run:** the test left its `.lock` and `.sock` files in `/run/user/1000/tinker-archive-1000`, the
-folder the app will use. The spike now has a folder of its own, `tinker-archive-spike-<uid>`, and removes what it made.
-That change has not run on Linux or macOS. The app's files stay behind in the same way, so phase 5 has to cope with them
-at start: see [gui.md section 6](gui.md#6-shell-menu-commands).
+**Found by the Linux run:** the test left its `.lock` and `.sock` files in the folder the app would use. The spike now
+has a folder of its own and removes what it made. The app's files stay behind in the same way, so phase 5 has to cope
+with them at start: see [gui.md section 6](gui.md#6-shell-menu-commands).
 
 ## 9. Tab order and `inert`
 
@@ -310,6 +333,8 @@ All paths are under `spikes/gui/`.
 | 21, What Slint can do | macOS "open file": winit's delegate cannot be replaced. Text size is not read. A long insert above a `ListView`'s view moves it |
 | 17, Visual system | Nothing depends on rotation or a shadow. The open folder has its own arrow, `caret-down-bold.svg` |
 | 6, Second launch | From the Linux run: the socket and lock files stay behind, and every start copes with them |
+| 6, Second launch | From the Mac run: a short socket path, from `confstr`, and the files are kept if it cannot be made |
+| 8, 15, 16, 21 | From the Mac run: what has now run there |
 | 21, Choices | Both renderers, chosen in one place: software on Windows and Linux, macOS to be measured |
 | 7, Browsing | Rows added above the view are reported one at a time (test 9) |
 | 7, Targets | "No frame over 16ms" cannot be met frame to frame at 60 Hz, where a frame is 16.7ms. Say "no dropped frames" |
@@ -378,6 +403,21 @@ Frames over 25 ms in all runs: software 6, FemtoVG 10. Sorting by name took 74 m
 16.0 to 16.1 ms, is shorter than the 16.68 ms refresh, so it may not be locked to it, and nobody looked for tearing.
 FemtoVG's 0.15 ms for opening a folder looks like an artefact of the measurement.
 
+## macOS
+
+Commit 4a9578d, `scripts/run-macos.sh`, run by another session, which reported these results. macOS 26.5.1, Apple M5,
+Rust 1.98.0. Screen unlocked and lid open, but idle for 30 minutes.
+
+| Test | Result |
+|---|---|
+| 1, drops | Pass: 1 file and 20 files each as one group, after 53 and 57 ms, non-ASCII names intact |
+| 2 and 4, dragging out | The automatic checks passed. The test then hung ([above](#2-and-4-dragging-out)) |
+| 3, open file | Pass, except opening by file type |
+| 7, accessibility | Pass: all 8 rows read as the design's sentence, the list is named, progress has its value, the password field is secure, the sheet has its heading, and no rows behind the sheet are listed |
+| 8, second launch | 11 failures: the socket path was too long ([above](#8-second-launch)) |
+
+The script exited 0 in spite of 14 failed lines. It now exits 1 if anything failed, as the Linux one does.
+
 ## Running on macOS and Linux
 
 On the branch of this spike:
@@ -389,7 +429,7 @@ The macOS script covers tests 1, 2, 3, 7 and 8. The Linux script covers tests 1 
 `libfontconfig-dev`. Each check prints `PASS`, `FAIL` or `NEEDS HANDS`.
 
 Neither script measures the renderers. For that, after a script has built the program, run in `spikes/gui`, on an
-unlocked screen:
+unlocked screen that is awake (on macOS, `caffeinate -du` in front of each command sees to that):
 
     ./target/release/gui-spike startup --runs 25
     ./target/release/gui-spike frames --runs 20 --size 1600x1000
