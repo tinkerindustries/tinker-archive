@@ -169,7 +169,7 @@ keeping the last two parents and the item. The full path is the tooltip and the 
 
 **Until the listing is complete** the number of top-level items is unknown. Show the archive-named folder, and correct it
 when the listing ends. If extraction starts first, the engine decides as it goes
-([cli.md, "Archives that can only be read forwards"](cli.md)) and the finished label shows where things really are.
+([cli.md, "Archives that can only be read forwards"](cli.md#archives-that-can-only-be-read-forwards)) and the finished label shows where things really are.
 
 **Space.** If declared sizes add up to more than the free space, ask before starting:
 `Not enough space on Data (D:)` ([picture](gui/png/20-disk-space-light.png)).
@@ -186,7 +186,9 @@ when the listing ends. If extraction starts first, the engine decides as it goes
 ending, it ignores input for 400ms. When a job starts, focus moves to the list, so a second `Enter` cannot cancel. When
 it ends, focus goes to the main button, unless the user has moved it.
 
-**Progress** is bytes where the total is known, otherwise compressed bytes read. It never goes backwards.
+**Progress** is bytes where the total is known, otherwise compressed bytes read. It never goes
+backwards, with one exception: if the engine has to start an archive again (cli.md, section 4, step 4), progress starts
+again with it.
 If neither is known, use travelling ticks.
 
 **Time left** appears after 3 seconds, once two estimates a second apart agree within 30%. Round it: nearest 5 seconds
@@ -255,8 +257,9 @@ path bar, and it cannot select from two folders at once. Opening in place needs 
 - Folders come first, then files. Names sort the way people count (`2` before `10`), ignoring case.
 - Folders show the total size of what is inside, and the newest date.
 - If an archive has files in a folder but no entry for the folder itself, show the folder anyway.
-- Files whose names start with a dot are shown. `__MACOSX` folders and `.DS_Store` files are shown too, because the CLI
-  extracts them.
+- Files whose names start with a dot are shown.
+- A ZIP's top-level `__MACOSX` folder is listed, with `Left out unless you select it` beside it. As in the CLI,
+  `Extract all` leaves it out, and it does not count as a top-level item or in the totals.
 
 **Columns.** Name, Size, Modified. Clicking a heading sorts by it; clicking again reverses it. Size and Modified start
 with the largest and newest. Sorting applies inside each folder. No other columns, no resizing, no reordering.
@@ -457,7 +460,7 @@ Rules that go with the table:
 
 - `Delete those files` appears only if this job created something. It deletes exactly that.
 - `Try again` after a full disk continues: files this job already finished are not extracted again.
-- **Limit.** The engine stops at its limits ([cli.md, "Safety"](cli.md)). `Delete the files` is the main answer.
+- **Limit.** The engine stops at its limits ([cli.md, "Safety"](cli.md#12-safety)). `Delete the files` is the main answer.
   `Continue anyway` removes that one limit for this archive and starts again from nothing, replacing what the first try
   wrote. `Esc` closes the sheet and leaves the state as cancelled.
 - If declared sizes already break a limit, the same sheet appears before anything is written, with
@@ -530,6 +533,7 @@ Plain words and short sentences. Say what happened, then what to do. Never "erro
 | `exists` | `A folder with this name is in the way` or `A file is in the way` | |
 | `no_space` | `Not extracted. The disk was full` | |
 | `io`, writing | `Couldn’t write this file. {system message}` | |
+| `io`, removing | | Facts: `Stopped. {path} couldn’t be removed. {system message}` Main: `Show in {explorer}` |
 | `io`, reading | | `This archive can’t be read`. `{system message}` `Check that the disk is connected and that you have access.` |
 | `not_found` | | `This archive has been moved or deleted`. `{path}` |
 | Folder not writable | | Facts: `You don’t have permission to add files to {folder}.` Main: `Choose another folder…` |
@@ -812,7 +816,8 @@ Remove the `force-focus` and `show-focus` properties, which exist only for still
 
 ## 20. What the engine must provide
 
-The numbers refer to [section 16 of cli.md](cli.md), which already asks for most of this. **Bold** is new or stronger.
+The numbers refer to [section 16 of cli.md](cli.md#16-what-the-engine-must-provide), which already asks for most of this. **Bold** is
+new or stronger, and is what phase 5a delivers.
 
 | Need | CLI item | For the GUI |
 |---|---|---|
@@ -838,6 +843,10 @@ The numbers refer to [section 16 of cli.md](cli.md), which already asks for most
 | **Staging** | | Extract to a private folder with every sink rule and the download mark, for dragging |
 
 `discard` belongs in the core, beside the sink, so that no front end deletes files itself.
+
+With "next free name", a forward-only archive never needs the CLI's extra read to learn the layout. If the first top-level
+name is taken, write to its next free name. If a second one appears, move that item under its original name into the
+archive-named folder, whose own name is also the next free one.
 
 ## 21. What Slint can do
 
@@ -872,11 +881,12 @@ winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. K
 
 ## 22. The phase 5 spike
 
-Do this first, in a throwaway branch. Record each result in the phase's PR.
+Do this before the rest of phase 5, in a throwaway branch. It needs no engine, so it may run beside phases 2 to 4. Test 8
+can use a stand-in window, and test 4 a delay in place of staging. Record each result in the phase's PR.
 
 | # | Test | If it fails |
 |---|---|---|
-| 1 | One file, then 20 files, dropped from Explorer, Finder and an X11 file manager arrive through `on_winit_window_event`. Find how to tell when a group is complete (try one turn of the event loop) | **Stop and report**, as the plan says. The picker and double-click still work |
+| 1 | One file, then 20 files, dropped from Explorer, Finder and an X11 file manager arrive through `on_winit_window_event`. Find how to tell when a group is complete (try one turn of the event loop) | On Windows or macOS, **stop and report**, as the plan says. On Linux, carry on without it: the picker and double-click still work |
 | 2 | Windows and macOS: `drag::start_drag` from a Slint window with 3 existing files. Do the window, timers and later clicks still work during and after it? Windows runs its own loop inside the call | Ship without dragging out. Nothing else changes |
 | 3 | macOS: a bundled app receives a double-clicked file, at start and while running, with our own application delegate and Slint's event loop | Needed for macOS. Report it before going on |
 | 4 | Dragging: press, wait 2 seconds while files are staged, then start the drag with the button still down | Use the "Drag again" path every time |
