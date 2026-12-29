@@ -74,7 +74,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 4 | RAR | 1 | done (#12) |
 | 5a | Engine support for the app | 1 | done (#11) |
 | 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) done, its hand tests remain |
-| 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | todo |
+| 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | in progress: [baseline](benchmarks.md) on Windows |
 | 7 | Packaging and shell integration | 5, 6 | todo |
 
 Phases 2 to 4 and 5a run side by side, then 5 and 6, then 7. The spike that opens phase 5 needs no engine, so it may also

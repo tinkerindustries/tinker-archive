@@ -822,6 +822,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "tinker-archive-bench"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tinker-archive-testkit",
+ "windows-sys 0.101.0",
+]
+
+[[package]]
 name = "tinker-archive-cli"
 version = "0.1.0"
 dependencies = [
