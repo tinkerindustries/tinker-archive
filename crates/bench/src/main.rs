@@ -120,6 +120,20 @@ fn ops(dataset: &str, format: Format) -> &'static [Op] {
     }
 }
 
+/// Where the corpus and the output of the runs go. Spotlight does not read
+/// what is in a folder named `.noindex`, and it would be measured along with
+/// the tools.
+const CORPUS: &str = if cfg!(target_os = "macos") {
+    "corpus.noindex"
+} else {
+    "corpus"
+};
+const OUT: &str = if cfg!(target_os = "macos") {
+    "out.noindex"
+} else {
+    "out"
+};
+
 /// The folder, made and marked as the harness's own.
 fn work_folder(folder: &Path) -> Result<PathBuf, String> {
     let shown = folder.display();
@@ -140,7 +154,7 @@ fn work_folder(folder: &Path) -> Result<PathBuf, String> {
         }
         fs::write(
             &marker,
-            "Made by tka-bench. It deletes what is under out/.\n",
+            format!("Made by tka-bench. It deletes what is under {OUT}/.\n"),
         )
         .map_err(fail)?;
     }
@@ -148,7 +162,7 @@ fn work_folder(folder: &Path) -> Result<PathBuf, String> {
     // indexer has no business reading it: it would be measured along with the
     // tools. A file or folder made inside takes the attribute from its folder.
     if cfg!(windows) {
-        let out = folder.join("out");
+        let out = folder.join(OUT);
         fs::create_dir_all(&out).map_err(fail)?;
         for marked in [&folder, &out] {
             let _ = Command::new("attrib").arg("+I").arg(marked).status();
@@ -164,7 +178,7 @@ fn archives(options: &Options, folder: &Path) -> io::Result<Vec<Archive>> {
             .iter()
             .any(|&op| options.wants(dataset, format, op))
     };
-    let corpus = folder.join("corpus");
+    let corpus = folder.join(CORPUS);
     let mut archives = corpus::prepare(
         &corpus,
         options.mode(),
@@ -381,7 +395,7 @@ fn case(
         settle,
         archive,
         op,
-        out: folder.join("out").join("run"),
+        out: folder.join(OUT).join("run"),
         errors: folder.join("out-errors.txt"),
     };
     // The archive is read into the file cache before anything is timed.
