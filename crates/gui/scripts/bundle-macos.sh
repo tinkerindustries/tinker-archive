@@ -4,6 +4,12 @@
 #
 #   crates/gui/scripts/bundle-macos.sh [folder to make it in]
 #
+# The system registers the bundle by itself within seconds, before it is ever opened, and offers it under Open With for
+# the types below. No default application changes. To undo that:
+#
+#   /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -u <bundle>
+#   rm -rf <bundle>
+#
 # By default in cargo's target folder. Keep it out of the temporary folder: the system does not learn which files an
 # app there opens. Prints the bundle's path.
 
@@ -66,4 +72,11 @@ if [ "$name" != "Tinker Archive" ]; then
     exit 1
 fi
 codesign --force --sign - "$app" >&2
+lsregister=/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister
+cat >&2 <<UNDO
+The system registers this bundle by itself and offers it under Open With. No default application changes.
+To undo that, run:
+    $lsregister -u "$app"
+    rm -rf "$app"
+UNDO
 printf '%s\n' "$app"
