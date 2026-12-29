@@ -323,7 +323,11 @@ scripts:* losing a file cannot be undone, and `-y` is two characters.
 - An existing link is itself the conflict. `replace` replaces the link and never writes to its target.
 - tka never replaces a folder with a file, or a file with a folder. With `rename` the new file is renamed. A folder that
   meets a file fails in every mode but `skip`. `ask` does not ask about these; it treats them as `fail`.
-- Two entries with the same path in one archive are a conflict like any other.
+- Two entries with the same path in one archive are a conflict like any other. So are two whose names the disk takes
+  for one, as `Name.txt` and `name.txt` on Windows or macOS.
+- What an entry replaces of the same archive's is not counted: the result line and `--json` count what is on disk. When
+  the two names were spelled differently, tka warns, naming both (`merged_names`), since two files of the archive have
+  become one. An exact repeat of a path, which is how a tar is updated, is not remarked on.
 - An archive named in the command, or one of its volumes, is never replaced, not even with `-y`. It is an `exists`
   error.
 
@@ -729,7 +733,8 @@ error: ARCHIVE: ENTRY: what happened
 ARCHIVE is the path as typed. ENTRY is there only if it is about one entry. No full stop at the end. Text from the
 operating system is added in brackets. Errors appear when they happen. Consecutive errors of one kind in one archive
 share one hint, after the last. At most 20 entry errors are printed for each archive, then
-`and 312 more. Use -v or --json to see them all`. Warnings use `warning:` in the same form.
+`and 312 more. Use -v or --json to see them all`. Warnings use `warning:` in the same form, and those about entries are
+held to 20 in the same way: `and 312 more warnings. Use -v or --json to see them all`.
 
 ### Kinds and wording
 
@@ -768,6 +773,7 @@ Reasons for unsafe names: `it points outside the folder`, `it is an absolute pat
 | `trailing_data` | `ignored extra data after the end of the archive` |
 | `low_space` | `this needs {size}, and {disk} has {size} free` (from declared sizes, before starting; tka carries on) |
 | `unsafe_entries` | the listing and test warning in [Listing](#8-listing) |
+| `merged_names` | `replaced {earlier path}: this disk takes the two names for one`, about the later entry. After a great many, the earlier one may be `an entry spelled differently` |
 
 Warnings do not change the exit code.
 

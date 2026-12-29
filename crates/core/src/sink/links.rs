@@ -19,9 +19,11 @@ use std::time::SystemTime;
 
 use super::disk::{Disk, Linked, Made};
 use super::platform;
-use super::{Output, Overwrite, Sink};
+use super::written::{Note, Object, Standing};
+use super::{Output, Overwrite, Sink, Spelled};
 use crate::error::{Error, IoOp, Result, UnsafeReason};
 use crate::safety::{self, Rules};
+use crate::util::lock;
 
 /// Most links followed while resolving one target.
 const MAX_HOPS: u32 = 32;
@@ -35,6 +37,7 @@ pub(super) struct Link {
     pub(super) at: PathBuf,
     pub(super) modified: Option<SystemTime>,
     pub(super) kind: LinkKind,
+    pub(super) spelled: Spelled,
 }
 
 pub(super) enum LinkKind {
@@ -58,7 +61,7 @@ pub(super) fn make(sink: &Sink, mut links: Vec<Link>) {
     for link in &hard {
         if superseded(sink, link) {
             sink.skip(link.index, &link.name);
-        } else if finished_earlier(sink, link) {
+        } else if finished_earlier(sink, link, Object::Hardlink) {
             sink.count(|report| report.hardlinks += 1);
         } else if let LinkKind::Hard(target) = &link.kind {
             hard_link(sink, link, target);
@@ -74,7 +77,7 @@ pub(super) fn make(sink: &Sink, mut links: Vec<Link>) {
             sink.skip(link.index, &link.name);
             continue;
         }
-        if finished_earlier(sink, link) {
+        if finished_earlier(sink, link, Object::Symlink) {
             sink.count(|report| report.symlinks += 1);
             continue;
         }
@@ -85,9 +88,18 @@ pub(super) fn make(sink: &Sink, mut links: Vec<Link>) {
             sink.made(link.index, &link.name, &link.at, false);
             continue;
         };
+        let replacing = sink.replacing(&link.at, link.spelled);
         match symbolic_link(sink, disk, link, target) {
             Ok(Made::Done(linked)) => {
                 sink.count(|report| report.symlinks += 1);
+                if linked.replaced
+                    && let Some(replacing) = replacing
+                {
+                    sink.replaced(link.index, &link.name, replacing);
+                }
+                let renamed = (linked.at != link.at).then(|| linked.at.clone());
+                // Renamed ones are counted once they are known to stay.
+                sink.note_written(note(link, renamed, Object::Symlink));
                 // At once, so that a later link that takes its place, under
                 // another spelling of the name, is known to replace the job's.
                 record(disk, link, &linked);
@@ -105,16 +117,49 @@ pub(super) fn make(sink: &Sink, mut links: Vec<Link>) {
 /// Whether a later file took this link's place, so that the link must not
 /// replace it.
 fn superseded(sink: &Sink, link: &Link) -> bool {
-    matches!(sink.options.overwrite, Overwrite::Replace)
-        && sink
-            .written(&link.at)
-            .is_some_and(|(seq, _)| seq > link.seq)
+    if !matches!(sink.options.overwrite, Overwrite::Replace) {
+        return false;
+    }
+    if sink
+        .written(&link.at)
+        .is_some_and(|(seq, _)| seq > link.seq)
+    {
+        return true;
+    }
+    // The later file may have the name spelled differently.
+    let Some(disk) = sink.disk() else {
+        return false;
+    };
+    let on_disk = |path: &Path| disk.path(path).ok();
+    let later = lock(&sink.written).superseding(link.seq, &link.at, link.spelled.name, on_disk);
+    let Some((index, path)) = later else {
+        return false;
+    };
+    let names: Vec<_> = path.iter().map(|name| name.to_string_lossy()).collect();
+    sink.merged(index, &names.join("/"), Some(&link.at));
+    true
+}
+
+/// What the sink remembers of a link that was made.
+fn note(link: &Link, renamed: Option<PathBuf>, object: Object) -> Note<'_> {
+    Note {
+        index: link.index,
+        seq: link.seq,
+        key: link.spelled.key,
+        path: &link.at,
+        renamed,
+        kept: Standing {
+            object,
+            resumed: false,
+        },
+        name: link.spelled.name,
+    }
 }
 
 /// Whether an earlier run with this journal made the link and it is still there.
 /// A failure to find out is left for making the link to run into.
-fn finished_earlier(sink: &Sink, link: &Link) -> bool {
-    sink.finished_earlier(link.index, &link.name, &link.at)
+fn finished_earlier(sink: &Sink, link: &Link, object: Object) -> bool {
+    sink.finished_earlier(link.index, &link.name, &link.at, link.spelled, |_| object)
         .is_ok_and(|found| found.is_some())
 }
 
@@ -127,6 +172,7 @@ fn hard_link(sink: &Sink, link: &Link, target: &Path) {
         Error::io(IoOp::Create, &link.at, why)
     };
     let skip = matches!(sink.options.overwrite, Overwrite::Skip);
+    let mut replacing = None;
     let result = (|| {
         // Under Skip, keeping what is there needs no target.
         if let Some(disk) = sink.disk()
@@ -143,6 +189,7 @@ fn hard_link(sink: &Sink, link: &Link, target: &Path) {
             return Ok(Made::Done(Linked {
                 at: link.at.clone(),
                 owned: true,
+                replaced: false,
             }));
         };
         if !disk.is_plain_file(&target) {
@@ -150,6 +197,7 @@ fn hard_link(sink: &Sink, link: &Link, target: &Path) {
         }
         let target = disk.path(&target)?;
         let decide = sink.decider(&link.name, None, None);
+        replacing = sink.replacing(&link.at, link.spelled);
         let made = disk.place_link(&link.at, skip, &decide, |at| fs::hard_link(&target, at))?;
         if let Made::Done(linked) = &made
             && let Some(journal) = disk.journal()
@@ -160,12 +208,15 @@ fn hard_link(sink: &Sink, link: &Link, target: &Path) {
         Ok(made)
     })();
     match result {
-        Ok(Made::Done(Linked { at, .. })) => {
+        Ok(Made::Done(Linked { at, replaced, .. })) => {
             let renamed = (at != link.at).then(|| at.clone());
             sink.count(|report| report.hardlinks += 1);
             sink.made(link.index, &link.name, &at, renamed.is_some());
+            if replaced && let Some(replacing) = replacing {
+                sink.replaced(link.index, &link.name, replacing);
+            }
             // A later hard link may name this one.
-            sink.record_written(&link.at, link.seq, renamed);
+            sink.record_written(note(link, renamed, Object::Hardlink));
         }
         Ok(Made::Skipped) => sink.skip(link.index, &link.name),
         Err(error) => sink.record_failure(link.index, &link.name, error),

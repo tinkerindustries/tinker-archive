@@ -122,6 +122,19 @@ pub struct EntryEvent<'a> {
     pub status: EntryStatus<'a>,
 }
 
+/// An entry that has taken the place of one the archive spells differently,
+/// because the disk takes the two names for one: only one is left of them.
+#[derive(Debug)]
+pub struct Merged<'a> {
+    /// [`Entry::index`](crate::Entry::index) of the later entry, which is what
+    /// is left.
+    pub index: u64,
+    /// Its path as the archive gives it.
+    pub path: &'a str,
+    /// The earlier one, relative to the destination, as far as it is known.
+    pub earlier: Option<&'a Path>,
+}
+
 /// Told about entries as they finish, from whichever thread finishes them.
 pub trait Observer: Send + Sync {
     /// Failures, skips and renames always arrive; successes only if
@@ -136,6 +149,11 @@ pub trait Observer: Send + Sync {
     /// Extraction is starting again from the beginning, after a folder could not
     /// be moved: counts start again, and entries may be reported a second time.
     fn restarted(&self) {}
+
+    /// Two entries that the archive tells apart have become one on disk, the
+    /// later having replaced the earlier. An exact repeat of a path, as an
+    /// updated tar has, is not reported.
+    fn merged(&self, _merged: &Merged<'_>) {}
 }
 
 /// Bounds on one archive, measured on actual output.
@@ -324,6 +342,11 @@ pub struct Report {
     pub resumed: u64,
     /// Files and links left out as macOS metadata.
     pub metadata_skipped: u64,
+    /// Entries that replaced one the archive spells differently, as `name` does
+    /// `Name` where the disk ignores case. See [`Observer::merged`]. What was
+    /// replaced is not counted in `files`, `symlinks`, `hardlinks` or `bytes`,
+    /// nor is what an exact repeat of a path replaced.
+    pub merged: u64,
     /// When testing: entries that extraction would refuse as unsafe.
     pub unsafe_entries: u64,
     /// The folder that entry paths are relative to.

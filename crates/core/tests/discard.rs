@@ -269,19 +269,6 @@ fn two_spellings_of_one_name_are_each_accounted_for() {
     assert!(fixture.names().is_empty());
 }
 
-/// Makes `folder` tell upper from lower case, where one folder can be made to.
-/// Elsewhere it stays as its disk is.
-fn tell_case_apart(folder: &Path) -> bool {
-    fs::create_dir_all(folder).unwrap();
-    cfg!(windows)
-        && std::process::Command::new("fsutil.exe")
-            .args(["file", "setCaseSensitiveInfo"])
-            .arg(folder)
-            .arg("enable")
-            .output()
-            .is_ok_and(|output| output.status.success())
-}
-
 /// Two entries whose names differ in case only, the second a new file, a hard
 /// link to the first, or each a symbolic link. On a disk that tells case apart
 /// there are two names, and elsewhere one. Continuing the job writes nothing,

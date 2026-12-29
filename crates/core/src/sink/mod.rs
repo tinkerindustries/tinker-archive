@@ -16,6 +16,7 @@ mod pipeline;
 mod plan;
 mod platform;
 mod writer;
+mod written;
 
 use std::collections::{HashMap, HashSet};
 use std::ffi::{OsStr, OsString};
@@ -40,14 +41,15 @@ use links::Link;
 use options::MAX_FAILURES;
 use order::{Names, Order, Turn};
 use plan::Action;
+use written::{Name, Note, Object, Replaced, Standing, Written};
 
 #[cfg(test)]
 pub(crate) use disk::FAIL_MOVES;
 pub use journal::{Discarded, Journal, Kept, KeptReason};
 pub(crate) use journal::{LateFolder, Placed, Source};
 pub use options::{
-    Conflict, ConflictResolver, EntryEvent, EntryStatus, Failure, Limits, Observer, Overwrite,
-    Report, Resolution, SinkOptions, TopLevel,
+    Conflict, ConflictResolver, EntryEvent, EntryStatus, Failure, Limits, Merged, Observer,
+    Overwrite, Report, Resolution, SinkOptions, TopLevel,
 };
 pub use pipeline::Pipeline;
 pub(crate) use plan::{Plan, plan_entry, refusal, same_name_key};
@@ -71,6 +73,7 @@ struct Item {
     modified: Option<SystemTime>,
     mode: Option<u32>,
     attributes: Option<u32>,
+    spelled: Spelled,
 }
 
 #[derive(Default)]
@@ -87,13 +90,12 @@ struct DirectoryEntry {
     attributes: Option<u32>,
 }
 
-/// Which paths this job has produced, for hard links and superseded links.
-/// Hashes only, so that memory does not grow with path lengths.
-#[derive(Default)]
-struct Written {
-    hasher: RandomState,
-    by_path: HashMap<u64, u64>,
-    renamed: HashMap<PathBuf, PathBuf>,
+/// An entry's path as the sink remembers paths.
+#[derive(Clone, Copy)]
+struct Spelled {
+    /// The hash of the path as it is spelled.
+    key: u64,
+    name: Name,
 }
 
 /// Where the data goes.
@@ -115,6 +117,8 @@ pub struct Sink {
     progress: Arc<Progress>,
     order: Arc<Order>,
     names: Mutex<Names>,
+    /// For the hashes that stand for paths.
+    hasher: RandomState,
     stopped: AtomicBool,
     stop_reason: Mutex<Option<Error>>,
     entries: AtomicU64,
@@ -179,6 +183,7 @@ impl Sink {
             progress: job.progress().clone(),
             order: Arc::default(),
             names: Mutex::default(),
+            hasher: RandomState::new(),
             stopped: AtomicBool::new(false),
             stop_reason: Mutex::default(),
             entries: AtomicU64::new(0),
@@ -362,20 +367,42 @@ impl Sink {
                 }
             }
         };
-        if let Action::File(path) = &action
-            && let Some(size) = self.finished_earlier(entry.index, entry.path.as_str(), path)?
-        {
-            self.count_file(size);
-            self.progress.output_done.fetch_add(size, Ordering::Relaxed);
-            self.entry_done();
-            return Ok(None);
+        let exact = match &action {
+            Action::File(path)
+            | Action::Directory(path)
+            | Action::Symlink { at: path, .. }
+            | Action::Hardlink { at: path, .. } => self.hasher.hash_one(path),
+        };
+        // Only an entry the journal knows of can turn out to have been finished.
+        let finished_before = match (&action, self.options.journal.as_deref()) {
+            (Action::File(path), Some(journal)) if journal.knows(entry.index) => Some(path),
+            _ => None,
+        };
+        let mut claimed = None;
+        if let Some(path) = finished_before {
+            // Later entries of the name are to know of this one either way.
+            let claim = lock(&self.names).claim(&keys, is_directory, exact);
+            let spelled = Spelled {
+                name: claim.name,
+                key: exact,
+            };
+            let name = entry.path.as_str();
+            if let Some(size) =
+                self.finished_earlier(entry.index, name, path, spelled, Object::File)?
+            {
+                self.count_file(size);
+                self.progress.output_done.fetch_add(size, Ordering::Relaxed);
+                self.entry_done();
+                return Ok(None);
+            }
+            claimed = Some(claim);
         }
         self.check_declared(entry)?;
         // Both under one lock, so that the two orders agree.
         let mut names = lock(&self.names);
+        let claim = claimed.unwrap_or_else(|| names.claim(&keys, is_directory, exact));
         // A stream has one destination, so everything is written in turn.
-        let must_wait =
-            names.claim(&keys, is_directory) || matches!(self.output, Output::Stream(_));
+        let must_wait = claim.must_wait || matches!(self.output, Output::Stream(_));
         let turn = self.order.issue();
         drop(names);
         Ok(Some(Ticket {
@@ -387,6 +414,10 @@ impl Sink {
                 modified: entry.modified,
                 mode: entry.unix_mode,
                 attributes: entry.dos_attributes,
+                spelled: Spelled {
+                    name: claim.name,
+                    key: exact,
+                },
             },
             turn,
             must_wait,
@@ -511,7 +542,14 @@ impl Sink {
     /// Whether an earlier run with this journal made what the entry asks for at
     /// `path` and it is still as it was. If so, returns its size, and counts it
     /// as made, all but its kind.
-    fn finished_earlier(&self, index: u64, name: &str, path: &Path) -> Result<Option<u64>> {
+    fn finished_earlier(
+        &self,
+        index: u64,
+        name: &str,
+        path: &Path,
+        spelled: Spelled,
+        object: impl FnOnce(u64) -> Object,
+    ) -> Result<Option<u64>> {
         let (Some(disk), Some(journal)) = (self.disk(), self.options.journal.as_deref()) else {
             return Ok(None);
         };
@@ -525,8 +563,19 @@ impl Sink {
         let renamed = (actual != planned)
             .then(|| actual.file_name().map(|name| path.with_file_name(name)))
             .flatten();
-        let seq = self.order.issue().seq();
-        self.note_written(path, seq, renamed.clone());
+        let standing = Standing {
+            object: object(size),
+            resumed: true,
+        };
+        self.note_written(Note {
+            index,
+            seq: self.order.issue().seq(),
+            key: spelled.key,
+            path,
+            renamed: renamed.clone(),
+            kept: standing,
+            name: spelled.name,
+        });
         self.count(|report| report.resumed += 1);
         self.made(index, name, renamed.as_deref().unwrap_or(path), false);
         Ok(Some(size))
@@ -662,39 +711,69 @@ impl Sink {
         self.progress.entries_done.fetch_add(1, Ordering::Relaxed);
     }
 
-    fn record_written(&self, path: &Path, seq: u64, renamed: Option<PathBuf>) {
-        if renamed.is_some() {
+    fn record_written(&self, note: Note<'_>) {
+        if note.renamed.is_some() {
             self.count(|report| report.renamed += 1);
         }
-        self.note_written(path, seq, renamed);
+        self.note_written(note);
     }
 
-    fn note_written(&self, path: &Path, seq: u64, renamed: Option<PathBuf>) {
-        if let Some(renamed) = &renamed {
+    fn note_written(&self, note: Note<'_>) {
+        if let Some(renamed) = &note.renamed {
             // A renamed item that is alone at the top is what the user opens.
             let mut tops = lock(&self.tops);
-            if !tops.several() && path.components().count() == 1 {
+            if !tops.several() && note.path.components().count() == 1 {
                 tops.rename_first(renamed.as_os_str().to_owned());
             }
         }
-        let mut written = lock(&self.written);
-        let hash = written.hasher.hash_one(path);
-        written.by_path.insert(hash, seq);
-        match renamed {
-            Some(renamed) => written.renamed.insert(path.to_owned(), renamed),
-            None => written.renamed.remove(path),
-        };
+        lock(&self.written).note(note);
     }
 
     /// Where the job put `path`, if it produced it, and by which turn.
     fn written(&self, path: &Path) -> Option<(u64, PathBuf)> {
-        let written = lock(&self.written);
-        let seq = *written.by_path.get(&written.hasher.hash_one(path))?;
-        let at = written
-            .renamed
-            .get(path)
-            .map_or_else(|| path.to_owned(), Clone::clone);
-        Some((seq, at))
+        lock(&self.written).get(self.hasher.hash_one(path), path)
+    }
+
+    /// What the job made that an entry about to be written to `path` will
+    /// replace. Call it while that is still there.
+    fn replacing(&self, path: &Path, spelled: Spelled) -> Option<Replaced> {
+        let disk = self.disk()?;
+        let on_disk = |path: &Path| disk.path(path).ok();
+        lock(&self.written).replacing(spelled.key, path, spelled.name, on_disk)
+    }
+
+    /// Takes back the count of what the entry has replaced, and says so if the
+    /// two were spelled differently: they were two files to the archive.
+    fn replaced(&self, index: u64, path: &str, replaced: Replaced) {
+        let Replaced { kept, merged } = replaced;
+        self.count(|report| {
+            match kept.object {
+                Object::File(size) => {
+                    report.files = report.files.saturating_sub(1);
+                    report.bytes = report.bytes.saturating_sub(size);
+                }
+                Object::Hardlink => report.hardlinks = report.hardlinks.saturating_sub(1),
+                Object::Symlink => report.symlinks = report.symlinks.saturating_sub(1),
+            }
+            if kept.resumed {
+                report.resumed = report.resumed.saturating_sub(1);
+            }
+        });
+        if let Some(earlier) = merged {
+            self.merged(index, path, earlier.as_deref());
+        }
+    }
+
+    /// Two names of the archive that differ have one place on this disk.
+    fn merged(&self, index: u64, path: &str, earlier: Option<&Path>) {
+        self.count(|report| report.merged += 1);
+        if let Some(observer) = &self.options.observer {
+            observer.merged(&Merged {
+                index,
+                path,
+                earlier,
+            });
+        }
     }
 
     /// Makes the links, applies directory metadata and returns what happened,

@@ -116,6 +116,30 @@ pub fn pipe_into(command: &mut Command, input: &[u8]) {
     assert!(child.wait().unwrap().success(), "{command:?}");
 }
 
+/// Makes `folder` tell upper from lower case, where one folder can be made to.
+/// Elsewhere it stays as its disk is.
+pub fn tell_case_apart(folder: &Path) -> bool {
+    fs::create_dir_all(folder).unwrap();
+    cfg!(windows)
+        && Command::new("fsutil.exe")
+            .args(["file", "setCaseSensitiveInfo"])
+            .arg(folder)
+            .arg("enable")
+            .output()
+            .is_ok_and(|output| output.status.success())
+}
+
+/// Whether the disk takes two cases of a name in `folder` for one, going by
+/// what it does rather than by the platform. The folder is left as it was.
+pub fn ignores_case(folder: &Path) -> bool {
+    fs::create_dir_all(folder).unwrap();
+    let probe = folder.join("case-probe");
+    fs::write(&probe, "").unwrap();
+    let ignores = folder.join("CASE-PROBE").exists();
+    fs::remove_file(probe).unwrap();
+    ignores
+}
+
 pub fn file(data: &str) -> Node {
     Node::File(data.as_bytes().to_vec())
 }

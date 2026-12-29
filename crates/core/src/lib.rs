@@ -68,7 +68,7 @@ pub use pool::{JobPool, Place};
 pub use preflight::{Clashes, DestinationInfo, check_destination, clashes};
 pub use sink::{
     Conflict, ConflictResolver, Discarded, EntryEvent, EntryStatus, EntryWriter, Failure, Journal,
-    Kept, KeptReason, Limits, Observer, Overwrite, Pipeline, Report, Resolution, Sink, SinkOptions,
-    Ticket, TopLevel,
+    Kept, KeptReason, Limits, Merged, Observer, Overwrite, Pipeline, Report, Resolution, Sink,
+    SinkOptions, Ticket, TopLevel,
 };
 pub use staging::Staging;
