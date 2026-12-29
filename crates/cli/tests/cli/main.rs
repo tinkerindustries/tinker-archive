@@ -7,6 +7,7 @@ mod grammar;
 mod harness;
 mod interrupt;
 mod output;
+mod sevenz;
 #[cfg(unix)]
 mod tty;
 mod zip;
