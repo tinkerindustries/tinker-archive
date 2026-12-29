@@ -17,6 +17,20 @@ zeroize.workspace = true
 # Phase 2 (ZIP): add ZIP dependencies directly below this line.
 
 # Phase 3 (7z): add 7z dependencies directly below this line.
+# sevenz-rust2 parses the headers only; the decoders are chosen and chained in formats/sevenz.
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256"] }
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization"] }
+ppmd-rust = "1.6"
+bzip2 = "0.6"
+deflate64 = "0.1"
+zstd = { version = "0.14", default-features = false }
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame", "safe-decode", "checked-decode"] }
+brotli-decompressor = "6"
+crc32fast = "1"
+# AES-256-CBC and the SHA-256 of 7z's key derivation. No primitive is written here.
+aes = { version = "0.9", features = ["zeroize"] }
+cbc = { version = "0.2", features = ["zeroize"] }
+sha2 = "0.11"
 
 # Phase 4 (RAR): add RAR dependencies directly below this line.
 

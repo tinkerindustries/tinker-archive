@@ -68,7 +68,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 |---|---|---|---|
 | 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | in review |
 | 2 | ZIP | 1 | todo |
-| 3 | 7z | 1 | todo |
+| 3 | 7z | 1 | in review |
 | 4 | RAR | 1 | todo |
 | 5a | Engine support for the app | 1 | todo |
 | 5 | Desktop app | 1 to 4, 5a | todo |
@@ -105,7 +105,8 @@ By default `tka x` leaves out the `__MACOSX/` folder that Finder adds, and says 
 **Done when:** output matches 7-Zip across methods, and extraction time falls as threads are added.
 
 ### 3. 7z
-`sevenz-rust2`, feeding the sink. Parallel across blocks; multithreaded LZMA2 when the archive allows it, without
+`sevenz-rust2` reads the headers; the decoders are chained here (`lzma-rust2` and each method's crate), so that memory,
+threads and errors are ours. Parallel across blocks; multithreaded LZMA2 when the archive allows it, without
 oversubscribing cores. LZMA, LZMA2, PPMd, BZip2, Deflate, Zstd, LZ4, Brotli, BCJ, BCJ2, ARM64 filters, AES with encrypted
 headers, `.001` volumes. Selecting one file decodes only its block.
 **Done when:** output matches 7-Zip across methods, with memory inside the budget.
