@@ -1,0 +1,586 @@
+// The contents sheet: find field, column headings, and one virtualised list.
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icon, IconButton, TickBox, TextField, FocusRing } from "controls.slint";
+import { Words } from "words.slint";
+
+export enum EntryKind { folder, file, text, image, code, audio, video, archive, link }
+export enum EntryFlag { none, locked, blocked, failed }
+export enum SortColumn { name, size, modified }
+
+export struct EntryRow {
+    id: int,
+    stem: string,          // display name without the extension, already cleaned
+    ext: string,           // ".jpg", or empty. Never elided
+    location: string,      // folder path, only in search results
+    detail: string,        // replaces the size and date: a reason, or a link target
+    depth: int,
+    kind: EntryKind,
+    open: bool,            // folder is expanded
+    tick: int,             // 0 none, 1 some inside, 2 selected
+    flag: EntryFlag,
+    size: string,
+    modified: string,
+    spoken: string,        // full sentence for screen readers
+}
+
+export struct ArchiveRow {
+    id: int,
+    stem: string,
+    ext: string,
+    detail: string,
+    goes-to: string,
+    state: int,            // 0 waiting, 1 running, 2 done, 3 needs you, 4 failed
+    progress: float,
+}
+
+component NameCell inherits HorizontalLayout {
+    in property <string> stem;
+    in property <string> ext;
+    in property <color> tint: Theme.ink;
+    in property <int> weight: 400;
+    out property <bool> cut: words.preferred-width > words.width + 1px;
+    alignment: start;
+    words := Text {
+        accessible-role: none;
+        text: root.stem;
+        color: root.tint;
+        font-size: Theme.body-size;
+        font-weight: root.weight;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.ext != "": Text {
+        accessible-role: none;
+        text: root.ext;
+        color: root.tint;
+        font-size: Theme.body-size;
+        font-weight: root.weight;
+        vertical-alignment: center;
+        horizontal-stretch: 0;
+    }
+}
+
+component HeaderCell inherits Rectangle {
+    in property <string> text;
+    in property <bool> active;
+    in property <bool> descending;
+    in property <bool> right;
+    in property <bool> enabled: true;
+    callback clicked();
+    property <bool> ring: false;
+    accessible-role: button;
+    accessible-label: root.active
+        ? root.text + (root.descending ? Words.sorted-descending : Words.sorted-ascending)
+        : Words.sort-by-prefix + root.text;
+    accessible-action-default => { root.clicked(); }
+    HorizontalLayout {
+        alignment: root.right ? end : start;
+        spacing: 4px;
+        Text {
+            accessible-role: none;
+            text: root.text;
+            font-size: Theme.small-size;
+            font-weight: root.active ? 600 : 400;
+            color: root.active || t.has-hover ? Theme.ink : Theme.ink-muted;
+            vertical-alignment: center;
+        }
+        if root.active: VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 11px;
+                source: root.descending ? @image-url("icons/caret-down.svg") : @image-url("icons/caret-up.svg");
+                colorize: Theme.ink;
+            }
+        }
+    }
+    FocusScope {
+        enabled: root.enabled;
+        focus-on-click: false;
+        focus-gained(reason) => { root.ring = reason != FocusReason.pointer-click; }
+        focus-lost(reason) => { root.ring = false; }
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+        t := TouchArea { clicked => { Theme.keyboard = false; root.clicked(); } }
+    }
+    FocusRing { shown: root.ring; }
+}
+
+component EntryLine inherits Rectangle {
+    in property <EntryRow> entry;
+    in property <bool> current;
+    in property <bool> ticks-on;
+    in property <bool> show-modified;
+    in property <bool> searching;
+    in property <bool> focused;
+    in property <int> index;
+    in property <length> size-width;
+    in property <length> date-width;
+    // A right click, where the pointer is in the window.
+    callback menu(length, length);
+    callback pressed(bool, bool);
+    callback toggled();
+    callback expanded();
+    callback activated();
+
+    property <bool> blocked: entry.flag == EntryFlag.blocked;
+    property <color> name-ink: root.blocked ? Theme.ink-muted : Theme.ink;
+
+    height: Theme.row-height;
+    background: entry.tick == 2 ? Theme.row-selected : t.has-hover ? Theme.row-hover : transparent;
+
+    accessible-role: list-item;
+    accessible-label: entry.spoken;
+    // Without it a screen reader has no position to give.
+    accessible-item-index: root.index;
+    accessible-item-selectable: !root.blocked;
+    accessible-item-selected: entry.tick == 2;
+    accessible-expandable: entry.kind == EntryKind.folder && !root.searching;
+    accessible-expanded: entry.open;
+    accessible-action-default => { root.toggled(); }
+    accessible-action-expand => { root.expanded(); }
+
+    t := TouchArea {
+        double-clicked => { root.activated(); }
+        pointer-event(e) => {
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
+                Theme.keyboard = false;
+                root.pressed(e.modifiers.control, e.modifiers.shift);
+            }
+            if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                Theme.keyboard = false;
+                root.menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y);
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: Theme.gutter;
+        // Tick gutter. The space is always reserved, so nothing moves when ticks appear.
+        Rectangle {
+            width: 26px;
+            if (root.ticks-on || t.has-hover || root.current) && !root.blocked: TickBox { x: 2px; state: entry.tick; }
+            TouchArea { enabled: !root.blocked; clicked => { root.toggled(); } }
+        }
+        Rectangle { width: root.searching ? 0px : 14px * min(entry.depth, 10); }
+        Rectangle {
+            width: root.searching ? 0px : 20px;
+            visible: entry.kind == EntryKind.folder && !root.searching;
+            Icon {
+                size: 11px;
+                source: entry.open ? @image-url("icons/caret-down-bold.svg") : @image-url("icons/caret-right-bold.svg");
+                colorize: Theme.ink-muted;
+            }
+            TouchArea { clicked => { root.expanded(); } }
+        }
+        Rectangle {
+            width: 25px;
+            Icon {
+                x: 0;
+                size: 17px;
+                source: root.blocked ? @image-url("icons/shield-warning.svg")
+                    : entry.flag == EntryFlag.failed ? @image-url("icons/warning.svg")
+                    : entry.kind == EntryKind.folder ? @image-url("icons/folder-fill.svg")
+                    : entry.kind == EntryKind.image ? @image-url("icons/file-image.svg")
+                    : entry.kind == EntryKind.text ? @image-url("icons/file-text.svg")
+                    : entry.kind == EntryKind.code ? @image-url("icons/file-code.svg")
+                    : entry.kind == EntryKind.audio ? @image-url("icons/file-audio.svg")
+                    : entry.kind == EntryKind.video ? @image-url("icons/file-video.svg")
+                    : entry.kind == EntryKind.archive ? @image-url("icons/file-archive.svg")
+                    : entry.kind == EntryKind.link ? @image-url("icons/link-simple.svg")
+                    : @image-url("icons/file.svg");
+                colorize: root.blocked ? Theme.warning-ink
+                    : entry.flag == EntryFlag.failed ? Theme.danger-ink
+                    : entry.kind == EntryKind.folder ? Theme.folder : Theme.ink-muted;
+            }
+        }
+        name := NameCell {
+            stem: entry.stem;
+            ext: entry.ext;
+            tint: root.name-ink;
+            horizontal-stretch: 0;
+        }
+        if entry.flag == EntryFlag.locked: VerticalLayout {
+            padding-left: 6px;
+            alignment: center;
+            Icon { size: 13px; source: @image-url("icons/lock-simple.svg"); colorize: Theme.ink-muted; }
+        }
+        if entry.detail == "" && entry.location == "": Rectangle { horizontal-stretch: 1; }
+        if entry.location != "": Text {
+            accessible-role: none;
+            // A long name gives way before the folder does.
+            min-width: min(self.preferred-width, 190px);
+            text: "   " + entry.location;
+            font-size: Theme.small-size;
+            color: Theme.ink-muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        if entry.detail != "": Text {
+            accessible-role: none;
+            min-width: min(self.preferred-width, 0.55 * root.width);
+            text: "   " + entry.detail;
+            font-size: Theme.small-size;
+            color: entry.flag == EntryFlag.failed ? Theme.danger-ink : root.blocked ? Theme.warning-ink : Theme.ink-muted;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+        Text {
+            accessible-role: none;
+            width: root.size-width;
+            text: entry.size;
+            font-size: Theme.cell-size;
+            color: Theme.ink-muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+        if root.show-modified: Text {
+            accessible-role: none;
+            width: root.date-width;
+            text: entry.modified;
+            font-size: Theme.cell-size;
+            color: Theme.ink-muted;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+    if root.current && root.focused: Rectangle {
+        border-width: 2px;
+        border-color: Theme.accent-ink;
+        border-radius: 3px;
+        x: 4px;
+        width: parent.width - 8px;
+    }
+    if name.cut: Tooltip { text: @markdown("\{entry.stem + entry.ext}"); }
+}
+
+// Set by the program when a window is made.
+export global Dates {
+    // Dates as wide as the system writes them, one a line.
+    in property <string> widest;
+}
+
+export component Contents inherits Rectangle {
+    in property <[EntryRow]> rows;
+    in property <int> current: -1;
+    in property <bool> ticks-on;
+    in-out property <string> query;
+    in property <string> found-text;
+    in property <string> empty-text;
+    // The archive has gone: what was read of it stays.
+    in property <bool> dimmed;
+    in property <string> extract-text;
+    in property <bool> can-extract;
+    in property <bool> problems;
+    // These count up when something is wanted: nothing outside can call into an element inside an `if`.
+    in property <int> list-request;
+    in property <int> find-request;
+    in property <int> reveal-request;
+    in property <int> reveal-row;
+    in property <int> menu-request;
+    in property <SortColumn> sort-by: SortColumn.name;
+    in property <bool> descending;
+    in property <string> list-label;
+    // True while a sheet is open, so Tab can't reach anything behind it.
+    in property <bool> inert;
+    property <bool> searching: root.query != "";
+    // Off in the problems list, where the reason needs the room.
+    in property <bool> dates: true;
+    // Whole rows on screen, for `PgUp` and `PgDn`.
+    out property <int> rows-shown: max(1, floor(list.height / Theme.row-height));
+    property <bool> show-modified: root.dates && self.width >= 560px && !root.searching;
+    property <length> size-width: 82px;
+    // Wide enough for any date in the system's format, with a gap before it.
+    property <length> date-width: max(132px, date-sample.preferred-width + 16px);
+    date-sample := Text {
+        visible: false;
+        width: 0;
+        height: 0;
+        accessible-role: none;
+        text: Dates.widest;
+        font-size: Theme.cell-size;
+    }
+
+    callback find(string);
+    callback sort(SortColumn);
+    callback row-pressed(int, bool, bool);
+    callback row-toggled(int);
+    callback row-expanded(int);
+    callback row-activated(int);
+    callback key(KeyEvent) -> EventResult;
+    // A row's menu is about to show.
+    callback row-menu(int);
+    // 0 extract, 1 select all, 2 open all inside, 3 close all folders, 4 copy details.
+    callback row-command(int);
+    // `↓` or `Enter` in Find.
+    callback find-down();
+    callback list-focused();
+    callback find-focused();
+
+    changed list-request => { fs.focus(); }
+    changed find-request => { find-field.take-focus(); }
+    changed reveal-request => { list.ensure-row-visible(root.reveal-row, ScrollBehavior.instant); }
+    changed menu-request => {
+        context.show({ x: 60px, y: 66px + (root.current + 1) * Theme.row-height + list.content-y });
+    }
+
+    context := ContextMenuArea {
+        x: 0;
+        y: 0;
+        width: 0px;
+        height: 0px;
+        Menu {
+            MenuItem { title: root.extract-text; enabled: root.can-extract && !root.problems; activated => { root.row-command(0); } }
+            MenuItem { title: Words.select-all; enabled: !root.problems; activated => { root.row-command(1); } }
+            MenuItem { title: Words.open-all-inside; enabled: !root.problems; activated => { root.row-command(2); } }
+            MenuItem { title: Words.close-all-folders; enabled: !root.problems; activated => { root.row-command(3); } }
+            MenuItem { title: Words.copy-details; enabled: root.problems; activated => { root.row-command(4); } }
+        }
+    }
+
+    background: Theme.surface;
+    clip: true;
+
+    VerticalLayout {
+        Rectangle {
+            height: 40px;
+            background: Theme.surface;
+            HorizontalLayout {
+                padding-left: 17px;
+                padding-right: 14px;
+                spacing: 9px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon { source: @image-url("icons/magnifying-glass.svg"); colorize: Theme.ink-muted; }
+                }
+                find-field := TextField {
+                    framed: false;
+                    enabled: !root.inert;
+                    height: 40px;
+                    label: Words.find-in-archive;
+                    placeholder: Words.find-in-archive;
+                    text <=> root.query;
+                    edited(t) => { root.find(t); }
+                    down => { root.find-down(); }
+                    accepted => { root.find-down(); }
+                    focused => { root.find-focused(); }
+                }
+                // Spoken once typing stops, by the window's own live region.
+                if root.searching: Text {
+                    text: root.found-text;
+                    font-size: Theme.small-size;
+                    color: Theme.ink-muted;
+                    vertical-alignment: center;
+                }
+                if root.searching: VerticalLayout {
+                    alignment: center;
+                    IconButton {
+                        enabled: !root.inert;
+                        label: Words.clear-search;
+                        icon: @image-url("icons/x.svg");
+                        clicked => { root.query = ""; root.find(""); }
+                    }
+                }
+            }
+            if find-field.has-focus && Theme.keyboard: Rectangle {
+                y: parent.height - 2px;
+                height: 2px;
+                background: Theme.accent-ink;
+            }
+        }
+        Rectangle {
+            height: 26px;
+            background: Theme.surface-sunk;
+            HorizontalLayout {
+                // Setting x and width keeps this row out of the window's minimum size.
+                // Without it, show-modified depends on its own result (a binding loop).
+                x: 0;
+                width: parent.width;
+                padding-left: 40px;
+                padding-right: Theme.gutter;
+                HeaderCell {
+                    horizontal-stretch: 1;
+                    text: Words.name;
+                    enabled: !root.inert;
+                    active: root.sort-by == SortColumn.name;
+                    descending: root.descending;
+                    clicked => { root.sort(SortColumn.name); }
+                }
+                HeaderCell {
+                    width: root.size-width;
+                    right: true;
+                    text: Words.size;
+                    enabled: !root.inert;
+                    active: root.sort-by == SortColumn.size;
+                    descending: root.descending;
+                    clicked => { root.sort(SortColumn.size); }
+                }
+                if root.show-modified: HeaderCell {
+                    width: root.date-width;
+                    right: true;
+                    text: Words.modified;
+                    enabled: !root.inert;
+                    active: root.sort-by == SortColumn.modified;
+                    descending: root.descending;
+                    clicked => { root.sort(SortColumn.modified); }
+                }
+            }
+        }
+        fs := FocusScope {
+            enabled: !root.inert;
+            vertical-stretch: 1;
+            accessible-role: AccessibleRole.list;
+            accessible-label: root.list-label;
+            accessible-item-count: root.rows.length;
+            focus-changed-event(reason) => { if self.has-focus { root.list-focused(); } }
+            key-pressed(e) => { root.key(e) }
+            list := ListView {
+                opacity: root.dimmed ? 0.5 : 1;
+                for row[i] in root.rows: EntryLine {
+                    entry: row;
+                    current: i == root.current;
+                    ticks-on: root.ticks-on;
+                    show-modified: root.show-modified;
+                    searching: root.searching;
+                    focused: fs.has-focus;
+                    index: i;
+                    menu(x, y) => {
+                        fs.focus();
+                        root.row-menu(i);
+                        context.show({ x: x - root.absolute-position.x, y: y - root.absolute-position.y });
+                    }
+                    size-width: root.size-width;
+                    date-width: root.date-width;
+                    pressed(c, s) => { fs.focus(); root.row-pressed(i, c, s); }
+                    toggled => { root.row-toggled(i); }
+                    expanded => { root.row-expanded(i); }
+                    activated => { root.row-activated(i); }
+                }
+            }
+            if root.empty-text != "": Text {
+                text: root.empty-text;
+                y: 34px;
+                width: min(parent.width - 48px, 420px);
+                horizontal-alignment: center;
+                wrap: word-wrap;
+                font-size: Theme.body-size;
+                color: Theme.ink-muted;
+            }
+        }
+    }
+}
+
+export component ArchiveList inherits Rectangle {
+    in property <[ArchiveRow]> rows;
+    in property <bool> inert;
+    in property <int> list-request;
+    property <int> current: 0;
+    callback opened(int);
+    callback removed(int);
+    callback list-focused();
+    background: Theme.surface;
+    clip: true;
+
+    changed list-request => { fs.focus(); }
+
+    function move(to: int) {
+        root.current = max(0, min(to, root.rows.length - 1));
+        list.ensure-row-visible(root.current, ScrollBehavior.instant);
+    }
+
+    fs := FocusScope {
+        enabled: !root.inert;
+        focus-on-click: false;
+        accessible-role: AccessibleRole.list;
+        accessible-item-count: root.rows.length;
+        focus-changed-event(reason) => { if self.has-focus { root.list-focused(); } }
+        key-pressed(e) => {
+            if e.text == Key.UpArrow { root.move(root.current - 1); return accept; }
+            if e.text == Key.DownArrow { root.move(root.current + 1); return accept; }
+            if e.text == Key.Home { root.move(0); return accept; }
+            if e.text == Key.End { root.move(root.rows.length - 1); return accept; }
+            if root.current < root.rows.length && e.text == Key.Return {
+                root.opened(root.rows[root.current].id);
+                return accept;
+            }
+            if root.current < root.rows.length && (e.text == Key.Delete || e.text == Key.Backspace) {
+                root.removed(root.rows[root.current].id);
+                root.current = max(0, min(root.current, root.rows.length - 1));
+                return accept;
+            }
+            return reject;
+        }
+    list := ListView {
+        for row[i] in root.rows: Rectangle {
+            height: 54px;
+            background: t.has-hover ? Theme.row-hover : transparent;
+            accessible-role: list-item;
+            accessible-label: row.stem + row.ext + ", " + row.detail + ", " + row.goes-to;
+            accessible-item-index: i;
+            accessible-action-default => { root.opened(row.id); }
+            t := TouchArea {
+                clicked => { Theme.keyboard = false; fs.focus(); root.current = i; }
+                double-clicked => { root.opened(row.id); }
+            }
+            if i == root.current && fs.has-focus && Theme.keyboard: Rectangle {
+                border-width: 2px;
+                border-color: Theme.accent-ink;
+                border-radius: 3px;
+                x: 4px;
+                width: parent.width - 8px;
+            }
+            HorizontalLayout {
+                padding-left: Theme.gutter;
+                padding-right: Theme.gutter;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Icon {
+                        size: 20px;
+                        source: row.state == 2 ? @image-url("icons/check-circle-fill.svg")
+                            : row.state == 3 ? @image-url("icons/lock-simple.svg")
+                            : row.state == 4 ? @image-url("icons/warning.svg") : @image-url("icons/file-archive.svg");
+                        colorize: row.state == 2 ? Theme.accent-ink : row.state == 4 ? Theme.danger-ink
+                            : row.state == 3 ? Theme.warning-ink : Theme.ink-muted;
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 1px;
+                    NameCell { stem: row.stem; ext: row.ext; weight: 600; }
+                    Text {
+                        accessible-role: none;
+                        text: row.detail;
+                        font-size: Theme.small-size;
+                        color: row.state == 4 ? Theme.danger-ink : row.state == 3 ? Theme.warning-ink : Theme.ink-muted;
+                        overflow: elide;
+                    }
+                }
+                Text {
+                    accessible-role: none;
+                    text: row.goes-to;
+                    max-width: root.width * 0.45;
+                    font-size: Theme.small-size;
+                    color: Theme.ink-muted;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+            }
+            Rectangle { y: parent.height - 1px; height: 1px; x: Theme.gutter; width: parent.width - 2 * Theme.gutter; background: Theme.line; }
+            if row.state == 1: Rectangle {
+                y: parent.height - 3px;
+                height: 3px;
+                x: Theme.gutter;
+                width: (parent.width - 2 * Theme.gutter) * row.progress;
+                background: Theme.accent-ink;
+            }
+        }
+    }
+    }
+}

@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# A plain `cargo build` leaves out the benchmark harness, and with it the
-# encoders of the testkit. `--workspace` includes it.
+# A plain `cargo build` or `cargo test` leaves out two crates. The benchmark harness brings in the encoders of the
+# testkit, and the app needs a newer Rust than the rest. `--workspace` includes both.
 default-members = ["crates/cli", "crates/core", "crates/testkit", "crates/unrar"]
 
 [workspace.package]

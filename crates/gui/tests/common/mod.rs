@@ -1,0 +1,231 @@
+//! What the app's tests share: real windows on Slint's testing backend, a real engine, and answers in place of the
+//! system's dialogs.
+
+use std::cell::RefCell;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use slint::ComponentHandle;
+use slint::platform::{Key, WindowEvent};
+use tinker_archive_gui::app::{App, Config, Pickers};
+use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
+use tinker_archive_gui::text::Places;
+use tinker_archive_gui::{Opener, ui};
+
+/// Longer than anything here takes, on a slow machine too.
+const PATIENCE: Duration = Duration::from_secs(30);
+
+/// What the dialogs answer, and what was asked of the file manager.
+#[derive(Default)]
+pub struct Answers {
+    pub archives: RefCell<Vec<PathBuf>>,
+    pub folder: RefCell<Option<PathBuf>>,
+    pub revealed: RefCell<Vec<PathBuf>>,
+}
+
+struct Picks(Rc<Answers>);
+
+impl Pickers for Picks {
+    fn archives(&self, _: &ui::AppWindow, done: Box<dyn FnOnce(Vec<PathBuf>)>) {
+        done(self.0.archives.borrow().clone());
+    }
+
+    fn folder(
+        &self,
+        _: &ui::AppWindow,
+        _: &str,
+        _: Option<PathBuf>,
+        done: Box<dyn FnOnce(Option<PathBuf>)>,
+    ) {
+        done(self.0.folder.borrow().clone());
+    }
+}
+
+pub struct Harness {
+    /// Archives are made here, and by default extracted here.
+    pub folder: tempfile::TempDir,
+    config: tempfile::TempDir,
+    pub answers: Rc<Answers>,
+    pub app: App,
+}
+
+pub fn real_opener() -> Opener {
+    Arc::new(tinker_archive_core::open)
+}
+
+impl Harness {
+    /// Call once in each test: every test thread has a backend of its own.
+    pub fn new() -> Self {
+        Self::with_opener(real_opener())
+    }
+
+    pub fn with_opener(opener: Opener) -> Self {
+        Self::with(opener, None)
+    }
+
+    /// `downloads` is where an archive in a temporary folder goes. Every archive here is in one, so it is off unless a
+    /// test is about that.
+    pub fn with(opener: Opener, downloads: Option<PathBuf>) -> Self {
+        i_slint_backend_testing::init_no_event_loop();
+        let folder = tempfile::tempdir().expect("a temporary folder");
+        let config = tempfile::tempdir().expect("a temporary folder");
+        let answers = Rc::new(Answers::default());
+        let app = app(&answers, config.path(), opener, downloads);
+        Self {
+            folder,
+            config,
+            answers,
+            app,
+        }
+    }
+
+    pub fn settings_folder(&self) -> &Path {
+        self.config.path()
+    }
+
+    pub fn file(&self, name: &str, content: impl AsRef<[u8]>) -> PathBuf {
+        let path = self.folder.path().join(name);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("folders made");
+        }
+        fs::write(&path, content).expect("written");
+        path
+    }
+
+    pub fn read(&self, name: &str) -> String {
+        let path = self.folder.path().join(name);
+        fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()))
+    }
+
+    pub fn exists(&self, name: &str) -> bool {
+        self.folder.path().join(name).exists()
+    }
+
+    /// Opens a window on these.
+    pub fn open(&self, paths: &[&Path]) -> ui::AppWindow {
+        self.app
+            .open(paths.iter().map(|p| p.to_path_buf()).collect());
+        self.window(0)
+    }
+
+    pub fn window(&self, index: usize) -> ui::AppWindow {
+        self.app
+            .windows()
+            .get(index)
+            .expect("a window")
+            .clone_strong()
+    }
+
+    /// Lets time pass until window `index` shows what `done` wants.
+    pub fn wait_at(&self, index: usize, what: &str, done: impl Fn(&WindowState) -> bool) {
+        let start = Instant::now();
+        loop {
+            self.turn();
+            let state = self.app.state(index);
+            if state.as_ref().is_some_and(&done) {
+                // Lets the handlers that watch properties run.
+                self.turn();
+                return;
+            }
+            assert!(
+                start.elapsed() < PATIENCE,
+                "waited for {what}; the window shows {state:?}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    pub fn wait(&self, what: &str, done: impl Fn(&WindowState) -> bool) {
+        self.wait_at(0, what, done);
+    }
+
+    pub fn wait_stage(&self, what: &str, done: impl Fn(&Stage) -> bool) {
+        self.wait(
+            what,
+            |state| matches!(state, WindowState::Archive { stage, .. } if done(stage)),
+        );
+    }
+
+    pub fn wait_batch(&self, what: &str, done: impl Fn(&BatchStage) -> bool) {
+        self.wait(
+            what,
+            |state| matches!(state, WindowState::Batch { stage, .. } if done(stage)),
+        );
+    }
+
+    /// Waits for a complete list.
+    pub fn listed(&self) {
+        self.wait_stage("the list", |stage| matches!(stage, Stage::Browsing { .. }));
+    }
+
+    pub fn finished(&self) {
+        self.wait_stage("the job to finish", |stage| {
+            matches!(stage, Stage::Finished(_))
+        });
+    }
+
+    /// One turn of what an event loop would do.
+    pub fn turn(&self) {
+        self.app.pump();
+        // Longer than the button ignores presses for after changing, in a few turns.
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(100));
+    }
+
+    /// Past the moment in which a button that has just changed ignores presses.
+    pub fn settle(&self) {
+        for _ in 0..6 {
+            self.turn();
+        }
+    }
+}
+
+fn app(answers: &Rc<Answers>, settings: &Path, opener: Opener, downloads: Option<PathBuf>) -> App {
+    let revealed = answers.clone();
+    App::new(Config {
+        opener,
+        pickers: Rc::new(Picks(answers.clone())),
+        reveal: Box::new(move |path| revealed.revealed.borrow_mut().push(path.to_owned())),
+        places: Places::default(),
+        downloads,
+        settings_dir: Some(settings.to_owned()),
+    })
+}
+
+pub fn press(window: &ui::AppWindow, key: impl Into<slint::SharedString>) {
+    let text = key.into();
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyPressed { text: text.clone() });
+    window
+        .window()
+        .dispatch_event(WindowEvent::KeyReleased { text });
+}
+
+pub fn type_text(window: &ui::AppWindow, text: &str) {
+    for character in text.chars() {
+        press(window, character.to_string().as_str());
+    }
+}
+
+/// `keys` with `Control` held, and `Shift` if `shift`.
+pub fn shortcut(window: &ui::AppWindow, shift: bool, key: &str) {
+    let held: &[Key] = if shift {
+        &[Key::Control, Key::Shift]
+    } else {
+        &[Key::Control]
+    };
+    for &modifier in held {
+        window.window().dispatch_event(WindowEvent::KeyPressed {
+            text: modifier.into(),
+        });
+    }
+    press(window, key);
+    for &modifier in held.iter().rev() {
+        window.window().dispatch_event(WindowEvent::KeyReleased {
+            text: modifier.into(),
+        });
+    }
+}

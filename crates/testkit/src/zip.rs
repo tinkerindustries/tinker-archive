@@ -441,6 +441,14 @@ impl Zip {
         self
     }
 
+    /// Gives every member added so far this DOS date and time.
+    pub fn dated(mut self, date: u16, time: u16) -> Self {
+        for member in &mut self.members {
+            (member.date, member.time) = (date, time);
+        }
+        self
+    }
+
     /// A file, stored without compression.
     pub fn file(self, name: impl AsRef<[u8]>, data: impl AsRef<[u8]>) -> Self {
         self.member(Member::new(name).data(data))

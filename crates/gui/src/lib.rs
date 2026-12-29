@@ -1,0 +1,36 @@
+//! Tinker Archive, the desktop app. The design is docs/design/gui.md.
+//!
+//! A library with a thin binary over it, so that tests can drive real windows. The interface is Slint and holds no
+//! logic: [`label`] turns a [`state::WindowState`] into what the mat says, [`model::RowsModel`] is the list, and
+//! [`app::App`] owns the windows and passes work to the engine on other threads.
+
+/// What Slint generates from `ui/app-window.slint`. Its code is not ours to lint.
+#[allow(
+    unsafe_code,
+    clippy::all,
+    clippy::undocumented_unsafe_blocks,
+    missing_debug_implementations
+)]
+pub mod ui {
+    slint::include_modules!();
+}
+
+pub mod app;
+pub mod backend;
+pub mod label;
+pub mod licences;
+pub mod model;
+pub mod platform;
+pub mod settings;
+pub mod state;
+pub mod strings;
+pub mod text;
+pub mod tree;
+
+mod drop;
+mod errors;
+mod estimate;
+mod window;
+mod work;
+
+pub use work::Opener;
