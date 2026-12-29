@@ -4,8 +4,11 @@
 //! A block is decoded once, from its start to the last file wanted of it, by
 //! one thread. Different blocks are decoded side by side. Threads that are left
 //! over go into the blocks' LZMA2 streams.
+//!
+//! What is decoded only to get past it counts towards the sink's limits like
+//! what is written: [`Sink::discard`] is told before it is decoded.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::{self, Cursor, Read};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -28,6 +31,10 @@ const PEEK: u64 = 256 * 1024;
 /// Entries with no data that one thread takes at a time.
 const RUN: usize = 256;
 const MIB: u64 = 1024 * 1024;
+const GIB: u64 = 1024 * MIB;
+/// Listing decodes no further into a block, for the sake of a link's target,
+/// than this many times the archive's size, or [`GIB`] if that is more.
+const LIST_RATIO: u64 = 1000;
 
 /// What reading the contents of an archive takes.
 pub(super) struct Reading<'a> {
@@ -49,6 +56,35 @@ struct Opened {
     /// Where the walk through the block's files has got to.
     at: usize,
     offset: u64,
+    /// The sink has been told of everything skipped before here.
+    counted: u64,
+}
+
+impl Opened {
+    fn new(stream: Stream, unproven: Option<Password>) -> Self {
+        Self {
+            stream,
+            unproven,
+            position: 0,
+            at: 0,
+            offset: 0,
+            counted: 0,
+        }
+    }
+}
+
+/// The extraction that reading link targets is part of.
+pub(super) struct Counting<'a> {
+    pub(super) sink: &'a Sink,
+    /// The entries chosen.
+    pub(super) selected: &'a HashSet<usize>,
+}
+
+/// The targets read, and how far into each block the sink was told of.
+#[derive(Default)]
+pub(super) struct Links {
+    pub(super) targets: HashMap<usize, Vec<u8>>,
+    pub(super) counted: HashMap<usize, u64>,
 }
 
 /// How copying one file went.
@@ -101,16 +137,9 @@ impl Reading<'_> {
     /// entry the question is about.
     fn open(&self, index: usize, first: usize, parallel: Option<Parallel>) -> Result<Opened> {
         let block = &self.model.blocks[index];
-        let opened = |stream, unproven| Opened {
-            stream,
-            unproven,
-            position: 0,
-            at: 0,
-            offset: 0,
-        };
         // No password helps with a method there is no decoder for.
         if !block.encrypted || block.unsupported.is_some() {
-            return Ok(opened(self.decode(block, None, parallel)?, None));
+            return Ok(Opened::new(self.decode(block, None, parallel)?, None));
         }
         let name = &self.model.files[first].name;
         let (stream, unproven) = self
@@ -122,7 +151,7 @@ impl Reading<'_> {
                     Err(error) => Err(error),
                 }
             })?;
-        Ok(opened(stream, unproven))
+        Ok(Opened::new(stream, unproven))
     }
 
     /// Decodes the start of an encrypted block, and checks the checksums of the
@@ -212,7 +241,13 @@ impl Reading<'_> {
     }
 
     /// Reads past the files before `file`, and returns its size.
-    fn advance(&self, opened: &mut Opened, block: &Block, file: usize) -> Result<u64> {
+    fn advance(
+        &self,
+        opened: &mut Opened,
+        block: &Block,
+        file: usize,
+        sink: Option<&Sink>,
+    ) -> Result<u64> {
         while let Some(&next) = block.files.get(opened.at)
             && next != file
         {
@@ -220,6 +255,14 @@ impl Reading<'_> {
             opened.at += 1;
         }
         let mut left = opened.offset - opened.position;
+        let uncounted = opened
+            .offset
+            .saturating_sub(opened.position.max(opened.counted));
+        if let Some(sink) = sink
+            && uncounted > 0
+        {
+            sink.discard(uncounted)?;
+        }
         let mut buffer = vec![0; 64 * 1024];
         while left > 0 {
             self.job.check_cancelled()?;
@@ -255,6 +298,7 @@ impl Reading<'_> {
         block: &Block,
         file: usize,
         output: &mut EntryWriter<'_>,
+        sink: &Sink,
     ) -> Result<Copied> {
         let bad_block = |opened: &Opened, error: Error| {
             if ends_job(&error) {
@@ -263,7 +307,7 @@ impl Reading<'_> {
                 Ok(Copied::BadBlock(Self::blame(opened, error)))
             }
         };
-        let size = match self.advance(opened, block, file) {
+        let size = match self.advance(opened, block, file, Some(sink)) {
             Ok(size) => size,
             Err(error) => return bad_block(opened, error),
         };
@@ -296,10 +340,11 @@ impl Reading<'_> {
     }
 
     /// The targets of symbolic links, which are stored as the links' data. A
-    /// link that cannot be read is left out. With `ask`, a password is asked
-    /// for if one is needed.
-    pub(super) fn links(&self, links: &[usize], ask: bool) -> Result<HashMap<usize, Vec<u8>>> {
-        let mut targets = HashMap::new();
+    /// link that cannot be read is left out. Part of an extraction, what is
+    /// decoded counts towards its limits and a password is asked for if one is
+    /// needed. Listing does neither, so it only goes so far.
+    pub(super) fn links(&self, links: &[usize], counting: Option<Counting<'_>>) -> Result<Links> {
+        let mut found = Links::default();
         let mut rest = links;
         while let Some((&first, _)) = rest.split_first() {
             let Some(index) = self.model.block_of[first] else {
@@ -321,19 +366,40 @@ impl Reading<'_> {
             if memory > self.job.memory().total() {
                 continue;
             }
+
+            // How far the block is read, and what of that is not written.
+            let last = these.last().copied().unwrap_or(first);
+            let mut end = 0_u64;
+            let mut unwritten = 0_u64;
+            for &file in &block.files {
+                let size = self.model.files[file].size;
+                end = end.saturating_add(size);
+                let written = counting.as_ref().is_some_and(|counting| {
+                    counting.selected.contains(&file) && links.binary_search(&file).is_err()
+                });
+                if !written {
+                    unwritten = unwritten.saturating_add(size);
+                }
+                if file == last {
+                    break;
+                }
+            }
+            match &counting {
+                Some(counting) => {
+                    counting.sink.discard(unwritten)?;
+                    found.counted.insert(index, end);
+                }
+                None if end > self.source.total().saturating_mul(LIST_RATIO).max(GIB) => continue,
+                None => {}
+            }
+
             let _memory = self.job.memory().reserve(memory, self.job.cancel_token())?;
-            let opened = if block.encrypted && !ask {
+            let opened = if block.encrypted && counting.is_none() {
                 let proven = lock(self.proven).clone();
                 proven
                     .iter()
                     .find_map(|password| self.try_password(block, password, None).ok())
-                    .map(|(stream, unproven)| Opened {
-                        stream,
-                        unproven,
-                        position: 0,
-                        at: 0,
-                        offset: 0,
-                    })
+                    .map(|(stream, unproven)| Opened::new(stream, unproven))
                     .ok_or(Error::PasswordRequired)
             } else {
                 self.open(index, first, None)
@@ -346,7 +412,7 @@ impl Reading<'_> {
             for &file in these {
                 match self.link(&mut opened, block, file) {
                     Ok(Some(target)) => {
-                        targets.insert(file, target);
+                        found.targets.insert(file, target);
                     }
                     Ok(None) => {}
                     Err(error) if ends_job(&error) => return Err(error),
@@ -354,11 +420,11 @@ impl Reading<'_> {
                 }
             }
         }
-        Ok(targets)
+        Ok(found)
     }
 
     fn link(&self, opened: &mut Opened, block: &Block, file: usize) -> Result<Option<Vec<u8>>> {
-        let size = self.advance(opened, block, file)?;
+        let size = self.advance(opened, block, file, None)?;
         let mut target = Vec::new();
         (&mut opened.stream)
             .take(size)
@@ -445,7 +511,12 @@ struct Plan {
 impl Reading<'_> {
     /// Extracts the entries of `selected`, which are those chosen, in archive
     /// order.
-    pub(super) fn extract(&self, selected: Vec<Entry>, sink: &Sink) -> Result<()> {
+    pub(super) fn extract(
+        &self,
+        selected: Vec<Entry>,
+        sink: &Sink,
+        counted: &HashMap<usize, u64>,
+    ) -> Result<()> {
         let progress = self.job.progress();
         progress.start(self.source.total());
         progress
@@ -500,12 +571,18 @@ impl Reading<'_> {
         if plan.pipelined {
             sink.pipelined(|pipeline| {
                 run_ordered(plan.workers, groups, |group| {
-                    self.group(group, Output::Pipeline(pipeline), sink, &plan.inside)
+                    self.group(
+                        group,
+                        Output::Pipeline(pipeline),
+                        sink,
+                        &plan.inside,
+                        counted,
+                    )
                 })
             })
         } else {
             run_ordered(plan.workers, groups, |group| {
-                self.group(group, Output::Sink(sink), sink, &plan.inside)
+                self.group(group, Output::Sink(sink), sink, &plan.inside, counted)
             })
         }
     }
@@ -644,6 +721,7 @@ impl Reading<'_> {
         output: Output<'_, '_>,
         sink: &Sink,
         inside: &HashMap<usize, Parallel>,
+        counted: &HashMap<usize, u64>,
     ) -> Result<()> {
         let block = group.block.map(|index| &self.model.blocks[index]);
         let mut opened = None;
@@ -655,6 +733,9 @@ impl Reading<'_> {
                 Err(error) if ends_job(&error) => return Err(error),
                 other => other,
             });
+            if let Some(Ok(opened)) = &mut opened {
+                opened.counted = counted.get(&index).copied().unwrap_or(0);
+            }
         }
 
         for Claimed { file, ticket, data } in group.entries {
@@ -680,7 +761,7 @@ impl Reading<'_> {
                 writer.finish()?;
                 continue;
             }
-            match self.copy(reading, block, file, &mut writer)? {
+            match self.copy(reading, block, file, &mut writer, sink)? {
                 Copied::Done => writer.finish()?,
                 Copied::BadFile(error) => writer.fail(error),
                 Copied::BadBlock(error) => {

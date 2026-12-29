@@ -9,12 +9,23 @@ use crate::error::{Error, Limit, Result};
 use crate::formats::gzip::GzipStream;
 use crate::input::InputReader;
 
-/// Largest long name, or set of pax records, accepted.
+/// Largest long name, set of pax records or label accepted.
 const MAX_METADATA: u64 = 1024 * 1024;
+/// Far more than the few headers that can describe one entry.
+const MAX_HEADERS_PER_ENTRY: u32 = 1000;
 
 /// How much is read past the end of a tar to check the compressed stream.
 /// Tars are padded to a block or record, far less than this.
 const MAX_AFTER_END: u64 = 1_000_000_000;
+
+/// What was found after the end of a tar.
+#[derive(Default)]
+pub(super) struct AfterEnd {
+    /// Bytes that had to be decoded to get there.
+    pub(super) decoded: u64,
+    /// Whether there was data that does not belong.
+    pub(super) trailing_data: bool,
+}
 
 /// Where the bytes of a tar come from.
 pub(super) enum Input {
@@ -34,14 +45,16 @@ impl Input {
     }
 
     /// Reads what follows the end of the tar, so that a compressed stream is
-    /// checked all the way to its end. Says whether there was data that does
-    /// not belong.
-    fn verify_end(&mut self) -> io::Result<bool> {
+    /// checked all the way to its end.
+    fn verify_end(&mut self) -> io::Result<AfterEnd> {
         let Self::Gzip(input) = self else {
-            return Ok(false);
+            return Ok(AfterEnd::default());
         };
-        let after = io::copy(&mut input.take(MAX_AFTER_END), &mut io::sink())?;
-        Ok(input.trailing_data() || after == MAX_AFTER_END)
+        let decoded = io::copy(&mut input.take(MAX_AFTER_END), &mut io::sink())?;
+        Ok(AfterEnd {
+            decoded,
+            trailing_data: input.trailing_data() || decoded == MAX_AFTER_END,
+        })
     }
 }
 
@@ -88,6 +101,8 @@ pub(super) struct TarReader {
     /// Padding after it.
     padding: u64,
     index: u64,
+    /// Bytes of extended headers and labels read, not yet taken.
+    overhead: u64,
     /// From global extended headers; applies to every later member.
     global: Pax,
     ended: bool,
@@ -101,6 +116,7 @@ impl TarReader {
             remaining: 0,
             padding: 0,
             index: 0,
+            overhead: 0,
             global: Pax::default(),
             ended: false,
         }
@@ -112,14 +128,23 @@ impl TarReader {
         Data(self)
     }
 
+    /// How much of the current entry's data has not been read.
+    pub(super) fn unread(&self) -> u64 {
+        self.remaining
+    }
+
+    /// The bytes read since the last call that were no entry's data.
+    pub(super) fn take_overhead(&mut self) -> u64 {
+        std::mem::take(&mut self.overhead)
+    }
+
     /// The error that reading [`data`](Self::data) ran into.
     pub(super) fn read_error(&self, error: io::Error) -> Error {
         Error::from_read(error, &self.name)
     }
 
-    /// Checks what follows the last entry. Says whether there was data that
-    /// does not belong.
-    pub(super) fn verify_end(&mut self) -> Result<bool> {
+    /// Checks what follows the last entry.
+    pub(super) fn verify_end(&mut self) -> Result<AfterEnd> {
         self.input.verify_end().map_err(|e| self.read_error(e))
     }
 
@@ -162,6 +187,7 @@ impl TarReader {
         if size > MAX_METADATA {
             return Err(Error::LimitExceeded(Limit::Metadata { max: MAX_METADATA }));
         }
+        self.overhead = self.overhead.saturating_add(size);
         self.set_data(size);
         let mut data = Vec::new();
         self.data()
@@ -181,7 +207,12 @@ impl TarReader {
         let mut long_name = None;
         let mut long_link = None;
         let mut described = false;
+        let mut headers = 0;
         let (block, size) = loop {
+            headers += 1;
+            if headers > MAX_HEADERS_PER_ENTRY {
+                return Err(Error::corrupt("too many extended headers in a row"));
+            }
             let Some(block) = self.block()? else {
                 if described {
                     return Err(truncated());
@@ -217,8 +248,7 @@ impl TarReader {
                 b'K' => long_link = Some(until_nul(self.metadata(size)?)),
                 // A volume label.
                 b'V' => {
-                    self.set_data(size);
-                    self.skip_data()?;
+                    self.metadata(size)?;
                     continue;
                 }
                 _ => break (block, size),
@@ -292,7 +322,8 @@ impl TarReader {
         let is_file = kind == EntryKind::File;
         let mut entry = Entry::new(self.index, EntryPath::from_bytes(name), kind);
         self.index += 1;
-        entry.size = is_file.then_some(size);
+        // Also for a kind that cannot be created, whose data is still read.
+        entry.size = (is_file || size > 0).then_some(size);
         entry.modified = local.modified.or_else(|| header.modified());
         entry.unix_mode = header.mode();
         Ok(Some(entry))

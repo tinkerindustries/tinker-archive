@@ -11,7 +11,7 @@ mod lzma2;
 mod model;
 mod source;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::ops::ControlFlow;
@@ -28,7 +28,7 @@ use crate::password::{Password, Rejection, Trial};
 use crate::sink::Sink;
 
 use aes::KeyCache;
-use extract::Reading;
+use extract::{Counting, Reading};
 use model::{HeaderError, Model};
 use source::{Source, split_name};
 
@@ -226,13 +226,14 @@ impl SevenZArchive {
         entry
     }
 
-    /// Reads the targets of those of `indices` that are symbolic links.
+    /// Reads the targets of those of `indices`, in archive order, that are
+    /// symbolic links. Returns how far into each block the sink was told of.
     fn read_targets(
         &mut self,
         job: &JobContext,
         indices: impl Iterator<Item = usize>,
-        ask: bool,
-    ) -> Result<()> {
+        counting: Option<Counting<'_>>,
+    ) -> Result<HashMap<usize, u64>> {
         let links: Vec<usize> = indices
             .filter(|&index| {
                 let file = &self.model.files[index];
@@ -243,11 +244,11 @@ impl SevenZArchive {
             })
             .collect();
         if links.is_empty() {
-            return Ok(());
+            return Ok(HashMap::new());
         }
-        let targets = self.reading(job).links(&links, ask)?;
-        self.targets.extend(targets);
-        Ok(())
+        let found = self.reading(job).links(&links, counting)?;
+        self.targets.extend(found.targets);
+        Ok(found.counted)
     }
 }
 
@@ -278,7 +279,7 @@ impl Archive for SevenZArchive {
         visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
     ) -> Result<()> {
         // Listing asks no password for the sake of a link's target.
-        self.read_targets(job, 0..self.model.files.len(), false)?;
+        self.read_targets(job, 0..self.model.files.len(), None)?;
         for index in 0..self.model.files.len() {
             job.check_cancelled()?;
             if visit(&self.entry(index)).is_break() {
@@ -295,17 +296,24 @@ impl Archive for SevenZArchive {
             let entry = self.entry(index);
             if selection.contains(&entry) {
                 selected.push(entry);
+            } else {
+                sink.pass_over()?;
             }
         }
         let indices: Vec<usize> = selected.iter().map(|entry| entry.index as usize).collect();
-        self.read_targets(job, indices.into_iter(), true)?;
+        let chosen: HashSet<usize> = indices.iter().copied().collect();
+        let counting = Counting {
+            sink,
+            selected: &chosen,
+        };
+        let counted = self.read_targets(job, indices.into_iter(), Some(counting))?;
         for entry in &mut selected {
             let index = entry.index as usize;
             if self.targets.contains_key(&index) {
                 *entry = self.entry(index);
             }
         }
-        self.reading(job).extract(selected, sink)
+        self.reading(job).extract(selected, sink, &counted)
     }
 }
 

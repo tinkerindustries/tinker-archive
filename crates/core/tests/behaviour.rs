@@ -209,6 +209,7 @@ fn a_link_where_the_folder_would_go_is_not_followed() {
 struct Answer {
     resolution: Resolution,
     asked: Mutex<Vec<(String, u64, Option<u64>)>>,
+    paths: Mutex<Vec<std::path::PathBuf>>,
 }
 
 impl ConflictResolver for Answer {
@@ -218,6 +219,7 @@ impl ConflictResolver for Answer {
             conflict.existing_size,
             conflict.entry_size,
         ));
+        self.paths.lock().unwrap().push(conflict.path.to_owned());
         self.resolution
     }
 }
@@ -242,12 +244,15 @@ fn a_resolver_is_asked_about_each_file_in_the_way() {
         let answer = Arc::new(Answer {
             resolution,
             asked: Mutex::default(),
+            paths: Mutex::default(),
         });
         let archive = fixture.archive("a.tar", &bytes);
         let outcome = fixture.overwriting(&archive, Overwrite::Ask(answer.clone()));
 
         // Folders are never asked about.
         assert_eq!(*answer.asked.lock().unwrap(), [("a".into(), 3, Some(3))]);
+        // The destination as it was given, not as the file system resolves it.
+        assert_eq!(*answer.paths.lock().unwrap(), [fixture.out().join("a")]);
         assert_eq!(fixture.read("a"), expected);
         assert_eq!(outcome.report.renamed, renamed);
         assert_eq!(outcome.report.skipped, skipped);
@@ -264,11 +269,14 @@ fn cancel_from_the_resolver_stops_the_job() {
     let answer = Arc::new(Answer {
         resolution: Resolution::Cancel,
         asked: Mutex::default(),
+        paths: Mutex::default(),
     });
     let bytes = Tar::new().file("a", "new").file("b", "new").finish();
     let outcome = fixture.overwriting(&fixture.archive("a.tar", &bytes), Overwrite::Ask(answer));
     assert_eq!(error_kind(&outcome), Some(ErrorKind::Cancelled));
     assert_eq!(fixture.read("a"), "old");
+    assert_eq!(failures(&outcome), []);
+    assert_eq!(outcome.report.failed, 0);
 }
 
 #[test]
@@ -674,7 +682,7 @@ struct Hold {
 }
 
 #[cfg(windows)]
-struct Holder(Arc<Hold>);
+struct Holder(Arc<Hold>, std::path::PathBuf);
 
 #[cfg(windows)]
 impl Observer for Holder {
@@ -694,7 +702,7 @@ impl Observer for Holder {
         let file = fs::OpenOptions::new()
             .read(true)
             .share_mode(3)
-            .open(output)
+            .open(self.1.join(output))
             .unwrap();
         *self.0.held.lock().unwrap() = Some(file);
         if let Some(after) = self.0.release {
@@ -713,7 +721,7 @@ impl Observer for Holder {
 
 #[cfg(windows)]
 #[test]
-fn a_move_waits_for_a_file_held_open_and_gives_up_in_time() {
+fn row73_a_move_waits_for_a_file_held_open_and_gives_up_in_time() {
     let mut tar = Tar::new().file("src/held", "h").file("src/other", "o");
     tar = tar.file("LICENSE", "l");
     let run = |release| {
@@ -723,7 +731,7 @@ fn a_move_waits_for_a_file_held_open_and_gives_up_in_time() {
             held: Mutex::default(),
         });
         let outcome = auto_with(&fixture, "many.tar", &tar.clone().finish(), |o| {
-            o.observer = Some(Arc::new(Holder(hold.clone())));
+            o.observer = Some(Arc::new(Holder(hold.clone(), fixture.out())));
         });
         (fixture, outcome, hold)
     };
@@ -774,4 +782,271 @@ fn a_rejected_entry_touches_nothing() {
     let outcome = sink.finish(Ok(()));
     assert_eq!(outcome.report.failed, 2);
     assert_eq!(fixture.read("locked"), "old");
+}
+
+/// A big entry of zeros, then a small one that is wanted.
+fn bomb() -> Tar {
+    Tar::new()
+        .file("zeros", vec![0; 8_000_000])
+        .file("x", "wanted")
+}
+
+fn strict() -> engine::Limits {
+    engine::Limits {
+        max_ratio: Some(100),
+        ratio_grace_bytes: 1_000_000,
+        ..engine::Limits::default()
+    }
+}
+
+fn only_x() -> Selection {
+    Selection::Filter(Arc::new(|entry: &Entry| entry.path.as_str() == "x"))
+}
+
+/// Extracts only `x` to `destination` within `limits`.
+fn extract_x(
+    mut archive: Box<dyn engine::Archive>,
+    destination: Destination,
+    limits: engine::Limits,
+) -> Outcome {
+    let mut options = SinkOptions::for_archive(archive.as_ref());
+    options.limits = limits;
+    let job = JobContext::new();
+    engine::extract(archive.as_mut(), &destination, &only_x(), options, &job)
+}
+
+#[test]
+fn data_a_selection_skips_counts_against_the_limits() {
+    let total = engine::Limits {
+        max_total_bytes: Some(1_000_000),
+        ..engine::Limits::default()
+    };
+    let job = JobContext::new();
+    for limits in [strict(), total] {
+        let fixture = Fixture::new();
+        let path = fixture.archive("bomb.tar.gz", &bomb().gz());
+        for destination in [
+            Destination::Folder(fixture.out()),
+            Destination::Auto {
+                base: fixture.out(),
+                folder: "bomb".into(),
+            },
+        ] {
+            let archive = engine::open(&path, &job).unwrap();
+            let outcome = extract_x(archive, destination, limits);
+            assert_eq!(error_kind(&outcome), Some(ErrorKind::LimitExceeded));
+            assert!(fixture.names().is_empty(), "{:?}", fixture.names());
+        }
+
+        // From a stream it can only be noticed once decoded.
+        let reader = Box::new(Cursor::new(bomb().gz()));
+        let archive = engine::open_stream(reader, &job).unwrap();
+        let outcome = extract_x(archive, Destination::Folder(fixture.out()), limits);
+        assert_eq!(error_kind(&outcome), Some(ErrorKind::LimitExceeded));
+    }
+
+    // A plain tar is sought past, not decoded.
+    let fixture = Fixture::new();
+    let path = fixture.archive("a.tar", &bomb().finish());
+    let archive = engine::open(&path, &job).unwrap();
+    let outcome = extract_x(archive, Destination::Folder(fixture.out()), total);
+    assert!(outcome.is_success(), "{outcome:?}");
+}
+
+#[test]
+fn listing_a_bomb_stops() {
+    let last = Tar::new().file("zeros", vec![0; 8_000_000]);
+    for tar in [bomb(), last] {
+        let fixture = Fixture::new();
+        let job = JobContext::new();
+        let list = |archive: &mut dyn engine::Archive| {
+            engine::list(archive, &job, &strict(), &mut |_| ControlFlow::Continue(()))
+                .map_err(|e| e.kind())
+        };
+        let path = fixture.archive("bomb.tar.gz", &tar.clone().gz());
+        let mut archive = engine::open(&path, &job).unwrap();
+        assert_eq!(list(archive.as_mut()), Err(ErrorKind::LimitExceeded));
+
+        let reader = Box::new(Cursor::new(tar.gz()));
+        let mut archive = engine::open_stream(reader, &job).unwrap();
+        assert_eq!(list(archive.as_mut()), Err(ErrorKind::LimitExceeded));
+    }
+}
+
+#[test]
+fn entries_a_selection_skips_count_against_the_entry_limit() {
+    let tar = Tar::new().file("a", "").file("b", "").file("x", "");
+    let limits = engine::Limits {
+        max_entries: Some(2),
+        ..engine::Limits::default()
+    };
+    for (name, bytes) in both(tar) {
+        let fixture = Fixture::new();
+        let path = fixture.archive(name, &bytes);
+        let archive = engine::open(&path, &JobContext::new()).unwrap();
+        let outcome = extract_x(archive, Destination::Folder(fixture.out()), limits);
+        assert_eq!(
+            error_kind(&outcome),
+            Some(ErrorKind::LimitExceeded),
+            "{name}"
+        );
+        assert!(fixture.names().is_empty());
+    }
+}
+
+/// Where the system says two names are one file.
+#[cfg(unix)]
+fn file_identity(path: &Path) -> (u64, u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+
+    let metadata = fs::metadata(path).unwrap();
+    (metadata.dev(), metadata.ino(), metadata.nlink())
+}
+
+#[cfg(windows)]
+fn file_identity(path: &Path) -> (u64, u64, u64) {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+
+    let file = fs::File::open(path).unwrap();
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open for the whole call and the pointer is to a live
+    // structure of the right type. The standard library's own accessors for
+    // these fields are not stable.
+    #[allow(unsafe_code)]
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    assert_ne!(ok, 0, "{}", io::Error::last_os_error());
+    let index = u64::from(info.nFileIndexHigh) << 32 | u64::from(info.nFileIndexLow);
+    (
+        info.dwVolumeSerialNumber.into(),
+        index,
+        info.nNumberOfLinks.into(),
+    )
+}
+
+#[test]
+fn a_hard_link_is_the_same_file() {
+    let tar = Tar::new()
+        .file("d/first", "data")
+        .hardlink("second", "d/first")
+        .hardlink("third", "second")
+        .file("apart", "data");
+    for (name, bytes) in both(tar) {
+        let fixture = Fixture::new();
+        let outcome = fixture.run(&fixture.archive(name, &bytes));
+        assert!(outcome.is_success(), "{outcome:?}");
+        let identity = |file: &str| file_identity(&fixture.out().join(file));
+        let first = identity("d/first");
+        assert_eq!(first.2, 3, "three names for it");
+        assert_eq!(identity("second"), first);
+        assert_eq!(identity("third"), first);
+        let apart = identity("apart");
+        assert_eq!(apart.2, 1);
+        assert_ne!(apart.1, first.1);
+    }
+}
+
+/// Names that are not UTF-8, which tar allows: bytes as they are.
+fn latin1() -> Tar {
+    Tar::new()
+        .file(b"caf\xe9.txt", "one")
+        .file(b"caf\xe8.txt", "two")
+        .file(b"d\xff/f", "three")
+        .file("plain", "four")
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn names_that_are_not_utf8_keep_their_bytes() {
+    use std::os::unix::ffi::OsStrExt;
+
+    let fixture = Fixture::new();
+    let outcome = fixture.run(&fixture.archive("a.tar", &latin1().finish()));
+    assert!(outcome.is_success(), "{outcome:?}");
+    let mut names: Vec<Vec<u8>> = fs::read_dir(fixture.out())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().as_bytes().to_vec())
+        .collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [&b"caf\xe8.txt"[..], b"caf\xe9.txt", b"d\xff", b"plain"]
+    );
+    let inside = std::ffi::OsStr::from_bytes(b"d\xff/f");
+    assert_eq!(
+        fs::read_to_string(fixture.out().join(inside)).unwrap(),
+        "three"
+    );
+}
+
+/// Windows names are UTF-16, so the bytes are shown as U+FFFD. Two names that
+/// end up the same are a clash like any other.
+#[cfg(windows)]
+#[test]
+fn names_that_are_not_utf8_are_replaced_on_windows() {
+    let fixture = Fixture::new();
+    let outcome = fixture.run(&fixture.archive("a.tar", &latin1().finish()));
+    assert_eq!(
+        fixture.names(),
+        ["caf\u{fffd}.txt", "d\u{fffd}", "d\u{fffd}/f", "plain"]
+    );
+    assert_eq!(fixture.read("caf\u{fffd}.txt"), "one");
+    assert_eq!(failures(&outcome).len(), 1, "{outcome:?}");
+    assert_eq!(failures(&outcome)[0].1, ErrorKind::Exists);
+}
+
+/// APFS refuses such names: each entry fails saying why, and the rest go on.
+#[cfg(target_os = "macos")]
+#[test]
+fn names_that_are_not_utf8_fail_one_by_one_where_refused() {
+    let fixture = Fixture::new();
+    let outcome = fixture.run(&fixture.archive("a.tar", &latin1().finish()));
+    assert!(outcome.error.is_none(), "{outcome:?}");
+    assert_eq!(fixture.read("plain"), "four");
+    // A file system that takes any bytes is also right.
+    if outcome.report.failed == 0 {
+        return skip("this file system takes names that are not UTF-8");
+    }
+    assert_eq!(outcome.report.failed, 3, "{outcome:?}");
+    for failure in &outcome.report.failures {
+        assert_eq!(failure.error.kind(), ErrorKind::Io, "{failure:?}");
+        assert!(failure.error.to_string().contains("UTF-8"), "{failure:?}");
+    }
+    assert_eq!(fixture.names(), ["plain"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn ordinary_modes_survive() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let mode_of = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let fixture = Fixture::new();
+    // What the umask leaves of everything.
+    let allowed = {
+        use std::os::unix::fs::OpenOptionsExt;
+        let probe = fixture.root().join("in/probe");
+        fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o777)
+            .open(&probe)
+            .unwrap();
+        mode_of(&probe)
+    };
+    let modes = [0o755, 0o600, 0o644, 0o400, 0o700, 0o444];
+    let mut tar = Tar::new().member(Member::new(tar::DIRECTORY, "private").mode(0o700));
+    for mode in modes {
+        tar = tar.member(Member::new(tar::FILE, format!("f{mode:o}")).mode(mode));
+    }
+    let outcome = fixture.run(&fixture.archive("a.tar", &tar.finish()));
+    assert!(outcome.is_success(), "{outcome:?}");
+    for mode in modes {
+        let found = mode_of(&fixture.out().join(format!("f{mode:o}")));
+        assert_eq!(found, mode & allowed, "{mode:o}");
+    }
+    let found = mode_of(&fixture.out().join("private"));
+    assert_eq!(found & 0o777, 0o700 & allowed);
 }

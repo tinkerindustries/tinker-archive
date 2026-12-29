@@ -67,6 +67,8 @@ pub(super) struct Disk {
     /// ever removes or replaces a directory.
     verified: RwLock<HashSet<PathBuf>>,
     created_directories: Mutex<Vec<PathBuf>>,
+    /// New files made since [`Disk::record_files`], for undoing a late move.
+    files: Mutex<Option<Vec<PathBuf>>>,
     temporaries: AtomicU64,
 }
 
@@ -109,6 +111,7 @@ impl Disk {
                 .collect(),
             verified: RwLock::default(),
             created_directories: Mutex::default(),
+            files: Mutex::default(),
             temporaries: AtomicU64::new(0),
         })
     }
@@ -161,6 +164,18 @@ impl Disk {
         std::mem::take(&mut lock(&self.created_directories))
     }
 
+    /// Starts noting the new files, which [`nest`](Self::nest) needs.
+    pub(super) fn record_files(&self) {
+        *lock(&self.files) = Some(Vec::new());
+    }
+
+    /// Notes a committed file that did not take the place of another.
+    pub(super) fn record_file(&self, relative: &Path) {
+        if let Some(files) = lock(&self.files).as_mut() {
+            files.push(relative.to_owned());
+        }
+    }
+
     /// Makes `relative` and its parents real directories. With `skip`, a file in
     /// the way is left and the answer is `Skipped`.
     pub(super) fn ensure_directory(&self, relative: &Path, skip: bool) -> Result<Made<()>> {
@@ -190,7 +205,7 @@ impl Disk {
             Ok(()) => lock(&self.created_directories).push(relative.to_owned()),
             Err(error) => {
                 let Ok(metadata) = fs::symlink_metadata(&path) else {
-                    return Err(Error::io(IoOp::Create, self.shown(relative), error));
+                    return Err(self.create_error(relative, error));
                 };
                 if platform::is_link(&metadata) {
                     return Err(Error::Unsafe(UnsafeReason::ThroughLink));
@@ -206,6 +221,22 @@ impl Disk {
         }
         write(&self.verified).insert(relative.to_owned());
         Ok(Made::Done(()))
+    }
+
+    /// Why `relative` could not be created.
+    fn create_error(&self, relative: &Path, error: io::Error) -> Error {
+        // macOS and some other file systems refuse names that are not UTF-8,
+        // saying only "illegal byte sequence".
+        #[cfg(unix)]
+        let error = if error.raw_os_error() == Some(libc::EILSEQ) && relative.to_str().is_none() {
+            io::Error::new(
+                error.kind(),
+                "the file system does not take names that are not valid UTF-8",
+            )
+        } else {
+            error
+        };
+        Error::io(IoOp::Create, self.shown(relative), error)
     }
 
     /// Whether replacing what is at `path` would replace a protected file.
@@ -229,7 +260,7 @@ impl Disk {
             return Ok(Made::Skipped);
         }
         let root = self.root()?;
-        let io_error = |e| Error::io(IoOp::Create, self.shown(relative), e);
+        let io_error = |e| self.create_error(relative, e);
         let path = root.join(relative);
         let error = match platform::create_new_file(&path, mode) {
             Ok(file) => return Ok(Made::Done(FileOut::new(file, path, relative, mode))),
@@ -246,7 +277,7 @@ impl Disk {
         } else {
             Existing::File
         });
-        match decide(&path, &metadata, protected || is_folder)? {
+        match decide(&self.shown(relative), &metadata, protected || is_folder)? {
             Decision::Fail => Err(in_the_way),
             Decision::Skip => Ok(Made::Skipped),
             Decision::Rename => {
@@ -289,7 +320,7 @@ impl Disk {
             if platform::is_privilege_error(&e) {
                 Error::LinkNotPermitted
             } else {
-                Error::io(IoOp::Create, self.shown(relative), e)
+                self.create_error(relative, e)
             }
         };
         let path = root.join(relative);
@@ -311,7 +342,7 @@ impl Disk {
         } else {
             Existing::File
         });
-        match decide(&path, &metadata, protected || is_folder)? {
+        match decide(&self.shown(relative), &metadata, protected || is_folder)? {
             Decision::Fail => Err(in_the_way),
             Decision::Skip => Ok(Made::Skipped),
             Decision::Rename => Ok(Made::Done(self.first_free(&root, relative, make)?.0)),
@@ -320,11 +351,13 @@ impl Disk {
                 // Made beside the old one first, so that it survives a failure.
                 let temporary = self.temporary_path(&root.join(parent));
                 make(&temporary).map_err(io_error)?;
-                let moved = if platform::is_link(&metadata) {
-                    platform::remove_link(&path).and_then(|()| fs::rename(&temporary, &path))
-                } else {
-                    platform::replace(&temporary, &path)
-                };
+                let moved = platform::replace(&temporary, &path).or_else(|error| {
+                    if !platform::is_link(&metadata) {
+                        return Err(error);
+                    }
+                    let aside = self.temporary_path(&root.join(parent));
+                    swap_link(&temporary, &path, &aside).map_err(|_| error)
+                });
                 // Still there if the move failed, or if both names were already
                 // the same file, which makes renaming do nothing.
                 let _ = platform::remove_existing(&temporary);
@@ -457,7 +490,7 @@ impl Disk {
             }
             // Cancelled: what is finished stays, as for any cancellation.
             Err(_) if cancel.is_cancelled() => Nest::Failed(Error::Cancelled),
-            Err(_) => match delete_tree(&from) {
+            Err(_) => match self.undo(&base) {
                 Ok(()) => Nest::Restart,
                 Err((path, e)) => {
                     let shown = path
@@ -466,6 +499,61 @@ impl Disk {
                     Nest::Failed(Error::io(IoOp::Remove, shown, e))
                 }
             },
+        }
+    }
+
+    /// Removes the files and folders this job made under `base`, and nothing
+    /// else, going on past failures and reporting the first. A folder that
+    /// something else has put a file in is one of those failures.
+    fn undo(&self, base: &Path) -> Result<(), (PathBuf, io::Error)> {
+        let files = lock(&self.files).take().unwrap_or_default();
+        let mut folders = lock(&self.created_directories).clone();
+        // The destination itself stays.
+        folders.retain(|folder| !folder.as_os_str().is_empty());
+        folders.sort_by_key(|folder| std::cmp::Reverse(folder.components().count()));
+
+        let mut first_failure = Ok(());
+        let files = files.iter().map(|file| (file, false));
+        for (relative, is_folder) in files.chain(folders.iter().map(|f| (f, true))) {
+            // Not through anything that has since become a link.
+            if !real_parents(base, relative) {
+                continue;
+            }
+            let path = base.join(relative);
+            let removed = if is_folder {
+                fs::remove_dir(&path)
+            } else {
+                platform::remove_existing(&path)
+            };
+            if let Err(e) = removed
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                first_failure = first_failure.and(Err((path, e)));
+            }
+        }
+        first_failure
+    }
+}
+
+/// Whether every directory between `base` and `relative` is a real one.
+fn real_parents(base: &Path, relative: &Path) -> bool {
+    let mut path = base.to_owned();
+    relative.parent().into_iter().flatten().all(|component| {
+        path.push(component);
+        fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir())
+    })
+}
+
+/// Puts `new` where the link `path` is, for when renaming over it is refused,
+/// as Windows does for a link to a folder. The old link is moved to `aside`
+/// first, and back again if the new one cannot take its place.
+fn swap_link(new: &Path, path: &Path, aside: &Path) -> io::Result<()> {
+    fs::rename(path, aside)?;
+    match fs::rename(new, path) {
+        Ok(()) => platform::remove_link(aside),
+        Err(error) => {
+            fs::rename(aside, path)?;
+            Err(error)
         }
     }
 }
@@ -530,27 +618,6 @@ fn rename(from: &Path, to: &Path) -> io::Result<()> {
     fs::rename(from, to)
 }
 
-/// Removes a tree without following links, going on past failures and
-/// reporting the first.
-fn delete_tree(path: &Path) -> Result<(), (PathBuf, io::Error)> {
-    let at = |e| (path.to_owned(), e);
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-        Err(e) => return Err(at(e)),
-    };
-    if !metadata.is_dir() || platform::is_link(&metadata) {
-        return platform::remove_existing(path).map_err(at);
-    }
-    let mut first_failure = Ok(());
-    for child in fs::read_dir(path).map_err(at)? {
-        let removed = delete_tree(&child.map_err(at)?.path());
-        first_failure = first_failure.and(removed);
-    }
-    first_failure?;
-    fs::remove_dir(path).map_err(at)
-}
-
 /// A file being written. Unless committed, it is removed when dropped.
 pub(super) struct FileOut {
     file: Option<BufWriter<File>>,
@@ -571,6 +638,8 @@ pub(super) struct Committed {
     pub(super) relative: PathBuf,
     /// The path it got instead, if renamed.
     pub(super) renamed: Option<PathBuf>,
+    /// Whether it took the place of a file or link.
+    pub(super) replaced: bool,
 }
 
 impl FileOut {
@@ -617,6 +686,7 @@ impl FileOut {
         }
         self.committed = true;
         Ok(Committed {
+            replaced: self.replaces.is_some(),
             relative: std::mem::take(&mut self.relative),
             renamed: std::mem::take(&mut self.renamed),
         })
@@ -650,6 +720,30 @@ impl Drop for FileOut {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_link_that_cannot_be_replaced_is_kept() {
+        let root = tempfile::tempdir().unwrap();
+        let elsewhere = root.path().join("elsewhere");
+        let out = root.path().join("out");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(&out).unwrap();
+        tinker_archive_testkit::link_dir(&elsewhere, &out.join("name")).unwrap();
+
+        let disk = Disk::new(&out, None, &[]).unwrap();
+        // Finds the old link in the way, then makes nothing, so that moving the
+        // new one into place fails.
+        let make = |at: &Path| match fs::symlink_metadata(at) {
+            Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+            Err(_) => Ok(()),
+        };
+        let replace = |_: &Path, _: &Metadata, _: bool| Ok(Decision::Replace);
+        let placed = disk.place_link(Path::new("name"), false, &replace, make);
+        assert!(placed.is_err());
+        let left = fs::symlink_metadata(out.join("name")).unwrap();
+        assert!(platform::is_link(&left));
+        assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
+    }
 
     #[test]
     fn renaming_numbers_the_stem() {
