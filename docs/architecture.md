@@ -46,6 +46,10 @@ Every entry goes through two steps.
    `std::io::Write`, then call `finish()`. Directories and links are done by `open` then `finish`, with no data. If
    `wants_data()` is false, skip the data if that is cheap.
 
+The limits have to see the whole archive, not only what is selected. For an entry the selection leaves out, call
+`sink.pass_over()`. Wherever data is decoded only to get past it, as in a solid block or a compressed stream, call
+`sink.discard(bytes)` first. That covers unselected entries, and claimed ones whose writer did not want the data.
+
 A writer dropped without `finish()` removes its file. `sink.reject(ticket, error)` fails an entry that cannot be decoded
 at all, without creating anything. Links are made later, by `finish` on the sink, which the caller of your backend does.
 
@@ -56,8 +60,12 @@ For a stream (tar, a solid 7z block, solid RAR), decode on one thread and let wr
 ```rust
 sink.pipelined(|pipeline| {
     while let Some(entry) = next_entry()? {
-        if !selection.contains(&entry) { continue }
-        let Some(ticket) = sink.claim(&entry)? else { continue };
+        if !selection.contains(&entry) {
+            sink.pass_over()?;
+            sink.discard(entry.size.unwrap_or(0))?;   // getting past it decodes it
+            continue;
+        }
+        let Some(ticket) = sink.claim(&entry)? else { continue };   // discard here too
         let mut output = pipeline.open(ticket)?;
         if output.wants_data() {
             if let Err(e) = output.copy_from(&mut data)? {

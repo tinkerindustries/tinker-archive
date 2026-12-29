@@ -139,17 +139,22 @@ pub fn list(
 ) -> Result<()> {
     let mut declared = Declared::new(limits, archive, !archive.lists_cheaply());
     let mut exceeded = None;
-    let input_done = job.progress().clone();
-    archive.list(job, &mut |entry| match declared
-        .add(entry, input_done.input_done.load(Ordering::Relaxed))
-    {
-        Ok(()) => visit(entry),
-        Err(error) => {
-            exceeded = Some(error);
-            ControlFlow::Break(())
-        }
-    })?;
-    exceeded.map_or(Ok(()), Err)
+    let progress = job.progress().clone();
+    let input_done = || progress.input_done.load(Ordering::Relaxed);
+    archive.list(
+        job,
+        &mut |entry| match declared.add(entry, input_done(), true) {
+            Ok(()) => visit(entry),
+            Err(error) => {
+                exceeded = Some(error);
+                ControlFlow::Break(())
+            }
+        },
+    )?;
+    match exceeded {
+        Some(error) => Err(error),
+        None => declared.finish(input_done()),
+    }
 }
 
 /// The limits applied to what an archive says about itself, to stop early.
@@ -172,14 +177,15 @@ impl<'a> Declared<'a> {
         }
     }
 
-    fn add(&mut self, entry: &Entry, input_done: u64) -> Result<()> {
+    /// Counts an entry, and its size if reading the archive means decoding it.
+    fn add(&mut self, entry: &Entry, input_done: u64, decoded: bool) -> Result<()> {
         self.entries += 1;
         if let Some(max) = self.limits.max_entries
             && self.entries > max
         {
             return Err(Error::LimitExceeded(Limit::Entries { max }));
         }
-        if !self.sizes {
+        if !self.sizes || !decoded {
             return Ok(());
         }
         let before = self.total;
@@ -189,6 +195,14 @@ impl<'a> Declared<'a> {
             // Of a stream only what has been decoded can be compared.
             None => check_size(self.limits, before, input_done, None),
         }
+    }
+
+    /// Checks the last entry of a stream, once it has been read past.
+    fn finish(&self, input_done: u64) -> Result<()> {
+        if self.sizes && self.input_size.is_none() {
+            check_size(self.limits, self.total, input_done, None)?;
+        }
+        Ok(())
     }
 }
 
@@ -277,13 +291,17 @@ fn top_names(
     let mut declared = Declared::new(&options.limits, archive, true);
     let mut exceeded = None;
     let progress = job.progress().clone();
+    let cheap = archive.lists_cheaply();
     let listed = archive.list(job, &mut |entry| {
-        if !selection.contains(entry) {
-            return ControlFlow::Continue(());
-        }
-        if let Err(error) = declared.add(entry, progress.input_done.load(Ordering::Relaxed)) {
+        let selected = selection.contains(entry);
+        let read = progress.input_done.load(Ordering::Relaxed);
+        // What a stream skips is decoded all the same.
+        if let Err(error) = declared.add(entry, read, selected || !cheap) {
             exceeded = Some(error);
             return ControlFlow::Break(());
+        }
+        if !selected {
+            return ControlFlow::Continue(());
         }
         if let Plan::Go(planned) = plan(entry, options.strip_components)
             && let Some(name) = planned.components.first()
@@ -428,5 +446,61 @@ mod tests {
             let found: Vec<_> = tinker_archive_testkit::tree(&out).into_keys().collect();
             assert_eq!(found, ["many", "many/LICENSE", "many/src", "many/src/a"]);
         }
+    }
+
+    /// Puts a file of someone else's into the folder being written.
+    struct Intruder(PathBuf);
+
+    impl Observer for Intruder {
+        fn entry(&self, _: &EntryEvent<'_>) {
+            let folder = self.0.join("src");
+            if folder.is_dir() {
+                fs::write(folder.join("theirs"), "theirs").unwrap();
+            }
+        }
+
+        fn wants_all(&self) -> bool {
+            true
+        }
+    }
+
+    #[test]
+    fn undoing_a_failed_move_leaves_what_something_else_put_there() {
+        use tinker_archive_testkit::tar::Tar;
+
+        let tar = Tar::new().file("src/a", "a").file("LICENSE", "l");
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("many.tar");
+        fs::write(&archive, tar.finish()).unwrap();
+        let out = root.path().join("out");
+
+        let job = JobContext::new();
+        let mut archive = crate::open(&archive, &job).unwrap();
+        let mut options = SinkOptions::for_archive(archive.as_ref());
+        options.observer = Some(Arc::new(Intruder(out.clone())));
+        let destination = Destination::Auto {
+            base: out.clone(),
+            folder: "many".into(),
+        };
+
+        FAIL_MOVES.set(true);
+        let outcome = extract(
+            archive.as_mut(),
+            &destination,
+            &Selection::All,
+            options,
+            &job,
+        );
+        FAIL_MOVES.set(false);
+
+        match &outcome.error {
+            Some(Error::Io { op, path, .. }) => {
+                assert_eq!(*op, crate::IoOp::Remove);
+                assert_eq!(*path, out.join("src"));
+            }
+            other => panic!("{other:?}"),
+        }
+        let found: Vec<_> = tinker_archive_testkit::tree(&out).into_keys().collect();
+        assert_eq!(found, ["src", "src/theirs"]);
     }
 }

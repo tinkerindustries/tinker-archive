@@ -205,7 +205,7 @@ impl Disk {
             Ok(()) => lock(&self.created_directories).push(relative.to_owned()),
             Err(error) => {
                 let Ok(metadata) = fs::symlink_metadata(&path) else {
-                    return Err(Error::io(IoOp::Create, self.shown(relative), error));
+                    return Err(self.create_error(relative, error));
                 };
                 if platform::is_link(&metadata) {
                     return Err(Error::Unsafe(UnsafeReason::ThroughLink));
@@ -221,6 +221,22 @@ impl Disk {
         }
         write(&self.verified).insert(relative.to_owned());
         Ok(Made::Done(()))
+    }
+
+    /// Why `relative` could not be created.
+    fn create_error(&self, relative: &Path, error: io::Error) -> Error {
+        // macOS and some other file systems refuse names that are not UTF-8,
+        // saying only "illegal byte sequence".
+        #[cfg(unix)]
+        let error = if error.raw_os_error() == Some(libc::EILSEQ) && relative.to_str().is_none() {
+            io::Error::new(
+                error.kind(),
+                "the file system does not take names that are not valid UTF-8",
+            )
+        } else {
+            error
+        };
+        Error::io(IoOp::Create, self.shown(relative), error)
     }
 
     /// Whether replacing what is at `path` would replace a protected file.
@@ -244,7 +260,7 @@ impl Disk {
             return Ok(Made::Skipped);
         }
         let root = self.root()?;
-        let io_error = |e| Error::io(IoOp::Create, self.shown(relative), e);
+        let io_error = |e| self.create_error(relative, e);
         let path = root.join(relative);
         let error = match platform::create_new_file(&path, mode) {
             Ok(file) => return Ok(Made::Done(FileOut::new(file, path, relative, mode))),
@@ -304,7 +320,7 @@ impl Disk {
             if platform::is_privilege_error(&e) {
                 Error::LinkNotPermitted
             } else {
-                Error::io(IoOp::Create, self.shown(relative), e)
+                self.create_error(relative, e)
             }
         };
         let path = root.join(relative);

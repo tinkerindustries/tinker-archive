@@ -644,6 +644,14 @@ fn rule7_quarantine_is_copied_to_what_is_extracted() {
         let found = xattr::get(fixture.out().join(name), NAME).unwrap();
         assert_eq!(found.as_deref(), Some(&mark[..]), "{name}");
     }
+    // Write permission is lent to set the mark, and taken back.
+    let mode = fs::metadata(fixture.out().join("readonly"))
+        .unwrap()
+        .permissions();
+    assert_eq!(
+        std::os::unix::fs::PermissionsExt::mode(&mode) & 0o777,
+        0o444
+    );
 }
 
 #[cfg(target_os = "macos")]
