@@ -1,8 +1,9 @@
 //! A named pipe that only this user can open.
 //!
 //! Its name carries the user's SID, the Windows session (a window must appear on the desktop the user is looking at)
-//! and whether the process is elevated (an elevated instance must not take orders from an ordinary program). The
-//! access list is what keeps others out; the name only keeps instances apart.
+//! and whether the process is elevated. The access list keeps other users out, and the name keeps instances apart.
+//! Neither keeps an ordinary program of the same user from an elevated instance, which would have it write files with
+//! rights the program lacks: that takes a mandatory label on the elevated instance's pipe.
 
 // The pipe and who may open it are the Windows API's to say.
 #![allow(unsafe_code)]
@@ -27,9 +28,9 @@ use windows_sys::Win32::Security::Authorization::{
     SE_KERNEL_OBJECT,
 };
 use windows_sys::Win32::Security::{
-    DACL_SECURITY_INFORMATION, GetTokenInformation, OWNER_SECURITY_INFORMATION,
-    PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER,
-    TokenElevation, TokenUser,
+    DACL_SECURITY_INFORMATION, GetTokenInformation, LABEL_SECURITY_INFORMATION,
+    OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
+    SECURITY_ATTRIBUTES, TOKEN_ELEVATION, TOKEN_QUERY, TOKEN_USER, TokenElevation, TokenUser,
 };
 use windows_sys::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows_sys::Win32::System::Pipes::{
@@ -137,11 +138,25 @@ fn pipe_name(name: &str, who: &Identity) -> String {
     format!(r"\\.\pipe\{name}-{}-{}{elevated}", who.sid, who.session)
 }
 
-/// Makes one instance of the pipe, owned by and open to this user only.
-fn create(pipe: &str, sid: &str, first: bool) -> io::Result<OwnedHandle> {
+/// The integrity level an elevated instance asks of those who open its pipe, as SDDL writes it.
+const HIGH: &str = "HI";
+
+/// Who owns the pipe and who may open it. With a `level`, nothing below that integrity level may write to it, read
+/// from it or add an instance of it, whoever it runs as.
+fn descriptor_text(sid: &str, level: Option<&str>) -> String {
+    let label = level.map(|level| format!("S:(ML;;NWNR;;;{level})"));
     // The owner is set explicitly because an elevated process would otherwise make the Administrators group the
     // owner, and newcomers check the owner.
-    let sddl = wide(&format!("O:{sid}D:P(A;;GA;;;{sid})"));
+    format!(
+        "O:{sid}D:P(A;;GA;;;{sid}){}",
+        label.as_deref().unwrap_or_default()
+    )
+}
+
+/// Makes one instance of the pipe, owned by and open to this user only. A process may give it a `level` up to its own
+/// without any privilege.
+fn create(pipe: &str, sid: &str, level: Option<&str>, first: bool) -> io::Result<OwnedHandle> {
+    let sddl = wide(&descriptor_text(sid, level));
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
     // SAFETY: `sddl` is terminated; the descriptor is freed below.
     checked(unsafe {
@@ -191,17 +206,20 @@ pub struct Listener {
     next: OwnedHandle,
     pipe: String,
     sid: String,
+    level: Option<&'static str>,
 }
 
 /// `Some` if this process now owns the pipe, `None` if another one does.
 pub fn listen(name: &str) -> io::Result<Option<Listener>> {
     let who = identity()?;
     let pipe = pipe_name(name, &who);
-    match create(&pipe, &who.sid, true) {
+    let level = who.elevated.then_some(HIGH);
+    match create(&pipe, &who.sid, level, true) {
         Ok(next) => Ok(Some(Listener {
             next,
             pipe,
             sid: who.sid,
+            level,
         })),
         Err(error) if error.raw_os_error() == code(ERROR_ACCESS_DENIED) => Ok(None),
         Err(error) => Err(error),
@@ -215,7 +233,7 @@ impl Listener {
             let connected = unsafe { ConnectNamedPipe(self.next.as_raw_handle(), null_mut()) } != 0
                 || io::Error::last_os_error().raw_os_error() == code(ERROR_PIPE_CONNECTED);
             // The next instance exists before this one is served, so the name never disappears.
-            let Ok(next) = create(&self.pipe, &self.sid, false) else {
+            let Ok(next) = create(&self.pipe, &self.sid, self.level, false) else {
                 return;
             };
             let this = std::mem::replace(&mut self.next, next);
@@ -226,16 +244,16 @@ impl Listener {
     }
 }
 
-fn owner_and_access(pipe: &File) -> io::Result<String> {
+/// The pipe's owner, and the parts `wanted` of its security descriptor as SDDL.
+fn security_of(pipe: &File, wanted: OBJECT_SECURITY_INFORMATION) -> io::Result<(String, String)> {
     let mut owner = null_mut();
     let mut descriptor: PSECURITY_DESCRIPTOR = null_mut();
-    let wanted = OWNER_SECURITY_INFORMATION | DACL_SECURITY_INFORMATION;
     // SAFETY: an open handle; the descriptor is freed below.
     let read = unsafe {
         GetSecurityInfo(
             pipe.as_raw_handle(),
             SE_KERNEL_OBJECT,
-            wanted,
+            wanted | OWNER_SECURITY_INFORMATION,
             &mut owner,
             null_mut(),
             null_mut(),
@@ -246,22 +264,29 @@ fn owner_and_access(pipe: &File) -> io::Result<String> {
     if read != 0 {
         return Err(io::Error::from_raw_os_error(read.cast_signed()));
     }
+    // The SID itself: in SDDL, the built-in administrator and a few others are two letters.
+    let mut sid = null_mut();
+    // SAFETY: `owner` points into the descriptor, which is not yet freed.
+    let named = checked(unsafe { ConvertSidToStringSidW(owner, &mut sid) });
     let mut text = null_mut();
     // SAFETY: the descriptor came from the call above.
     let converted = checked(unsafe {
         ConvertSecurityDescriptorToStringSecurityDescriptorW(
             descriptor,
             SDDL_REVISION_1,
-            wanted,
+            wanted | OWNER_SECURITY_INFORMATION,
             &mut text,
             null_mut(),
         )
     });
     // SAFETY: allocated by GetSecurityInfo.
     unsafe { LocalFree(descriptor) };
-    converted?;
+    // Each is freed if it was made, whether or not the other was.
     // SAFETY: the conversion succeeded and allocated it.
-    Ok(unsafe { take_string(text) })
+    let sid = named.map(|()| unsafe { take_string(sid) });
+    // SAFETY: the conversion succeeded and allocated it.
+    let text = converted.map(|()| unsafe { take_string(text) });
+    Ok((sid?, text?))
 }
 
 pub fn connect(name: &str, patience: Duration) -> io::Result<File> {
@@ -288,8 +313,15 @@ pub fn connect(name: &str, patience: Duration) -> io::Result<File> {
         }
     };
     // Another user could have made a pipe with this name first. It would not be owned by us.
-    if !owner_and_access(&stream)?.starts_with(&format!("O:{}D:", who.sid)) {
+    let (owner, label) = security_of(&stream, LABEL_SECURITY_INFORMATION)?;
+    if owner != who.sid {
         return Err(io::Error::other("the pipe belongs to someone else"));
+    }
+    // And an ordinary program of this user could have made the elevated instance's, which it cannot label as high.
+    if who.elevated && !label.contains(&format!(";;;{HIGH})")) {
+        return Err(io::Error::other(
+            "the pipe was not made by an elevated instance",
+        ));
     }
     let mut server = 0;
     // SAFETY: an open client handle of a pipe.
@@ -302,7 +334,8 @@ pub fn connect(name: &str, patience: Duration) -> io::Result<File> {
 }
 
 pub fn security(name: &str) -> io::Result<String> {
-    owner_and_access(&connect(name, Duration::from_millis(500))?)
+    let stream = connect(name, Duration::from_millis(500))?;
+    Ok(security_of(&stream, DACL_SECURITY_INFORMATION)?.1)
 }
 
 /// A named pipe is gone with the last handle to it.
@@ -321,4 +354,58 @@ pub fn path_from_bytes(bytes: &[u8]) -> Option<PathBuf> {
     // No path contains NUL, and one would cut it short further on.
     (rest.is_empty() && !wide.is_empty() && !wide.contains(&0))
         .then(|| PathBuf::from(OsString::from_wide(&wide)))
+}
+
+#[cfg(test)]
+mod tests {
+    use windows_sys::Win32::Foundation::ERROR_PRIVILEGE_NOT_HELD;
+
+    use super::*;
+
+    fn test_pipe(what: &str) -> String {
+        format!(r"\\.\pipe\tka-test-label-{what}-{}", std::process::id())
+    }
+
+    fn label_of(pipe: &str) -> (String, String) {
+        let stream = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(pipe)
+            .expect("opens");
+        security_of(&stream, LABEL_SECURITY_INFORMATION).expect("readable")
+    }
+
+    #[test]
+    fn only_the_elevated_pipe_is_labelled() {
+        let plain = descriptor_text("S-1-5-21-1", None);
+        assert_eq!(plain, "O:S-1-5-21-1D:P(A;;GA;;;S-1-5-21-1)");
+        let elevated = descriptor_text("S-1-5-21-1", Some(HIGH));
+        assert_eq!(elevated, format!("{plain}S:(ML;;NWNR;;;HI)"));
+    }
+
+    /// An ordinary process labels a pipe at its own level, which shows that the label takes no privilege and leaves
+    /// the owner as it was. An elevated one does the same at the level it uses.
+    #[test]
+    fn a_label_at_this_level_is_set_and_the_owner_stays() {
+        let who = identity().expect("who");
+        let level = if who.elevated { HIGH } else { "ME" };
+        let pipe = test_pipe("own");
+        let _server = create(&pipe, &who.sid, Some(level), true).expect("made");
+        let (owner, label) = label_of(&pipe);
+        assert_eq!(owner, who.sid);
+        // Windows may write flags of its own between the `S:` and the entry.
+        assert!(label.contains(&format!("(ML;;NWNR;;;{level})")), "{label}");
+    }
+
+    /// So an ordinary program cannot pass a pipe of its own off as the elevated instance's.
+    #[test]
+    fn an_ordinary_process_cannot_label_a_pipe_high() {
+        let who = identity().expect("who");
+        if who.elevated {
+            return;
+        }
+        let refused = create(&test_pipe("high"), &who.sid, Some(HIGH), true)
+            .expect_err("a privilege is needed");
+        assert_eq!(refused.raw_os_error(), code(ERROR_PRIVILEGE_NOT_HELD));
+    }
 }
