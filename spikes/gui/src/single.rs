@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
-pub use os::security_description;
+pub use os::{remove_leftovers, security_description};
 
 /// How long a newcomer waits before it carries on alone.
 pub const ANSWER: Duration = Duration::from_millis(500);

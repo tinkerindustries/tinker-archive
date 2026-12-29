@@ -276,6 +276,11 @@ pub fn security_description(name: &str) -> io::Result<String> {
     owner_and_dacl(&connect(name, Duration::from_millis(500))?)
 }
 
+/// A named pipe is gone with the last handle to it.
+pub fn remove_leftovers(_name: &str) -> io::Result<()> {
+    Ok(())
+}
+
 pub fn path_bytes(path: &Path) -> Vec<u8> {
     path.as_os_str()
         .encode_wide()

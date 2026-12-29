@@ -4,8 +4,8 @@ The desktop app for tinker-archive. This document is the specification: phase 5 
 sections 6 and 16 for the shell menus and installer. A phase that finds it wrong says so in its PR. Plain statements are
 requirements. "Why" lines are not.
 
-The spike that opens phase 5 has run on Windows. Its findings are part of this document, and
-[its report](gui-spike.md) has the evidence. The macOS and Linux code has not run yet.
+The spike that opens phase 5 has run on Windows and, in part, on Linux. Its findings are part of this document, and
+[its report](gui-spike.md) has the evidence. The macOS code has not run yet.
 
 The interface already exists as compiling Slint in [`gui/ui/`](gui/ui/), and every picture here is rendered from it.
 Phase 5 copies those files into `crates/gui/ui/` and connects them to the engine. Where this text and those files
@@ -248,7 +248,11 @@ process per selected file. Without this, five archives give five windows competi
 - On Windows the pipe's name carries the user, the Windows session and whether the process is elevated, so an elevated
   instance takes no orders from ordinary programs. The newcomer checks the pipe's owner before it sends anything, and
   passes on the right to come to the front. On macOS and Linux the socket is in a folder only this user can open, and a
-  lock file decides which process listens. The socket form has not run on either yet.
+  lock file decides which process listens. The socket form has run on Linux, not on macOS.
+- **The socket and lock files stay behind**, after a crash and after a normal exit, so every start copes with finding
+  them. The system drops a lock when its process ends, however it ends. Take the lock first, then remove any old socket
+  before binding. A process that finds the lock held connects, retrying for the 500ms if the socket is not there yet.
+  Never delete the lock file: two instances could then each lock a different one.
 - The exchange has two steps. The newcomer sends its request, the running instance answers `ACK`, and the newcomer sends
   `COMMIT` and exits. Only a committed request is acted on. *Why:* with one step, a newcomer that gave up waiting could
   still have its files opened a second time.
@@ -699,7 +703,7 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 | Settings | `Settings…` | `Settings…`, in the app menu | `Settings…` |
 | Last window closed | Exits | Exits | Exits |
 | Case of buttons and menus | Sentence case | Sentence case | Sentence case |
-| Drop in | Yes | Yes, not yet run | X11 only, not yet run |
+| Drop in | Yes | Yes, not yet run | X11 only |
 | Drag out | Yes | If the Mac run passes | No |
 | Shell commands | Explorer menu | Finder, see below | Nautilus, Dolphin, Nemo, Thunar |
 
@@ -918,13 +922,13 @@ archive-named folder, whose own name is also the next free one.
 
 Checked on 29 December 2026 in Slint's source and documentation at tag v1.19.1, the newest release, and in winit 0.30.13,
 which it uses. "Ran" means it ran on Windows 11, with the official `slint-viewer` 1.19.1 or in the
-[spike](gui-spike.md). The spike ran in a disconnected session, with no cursor and no real screen. The Mac run has not
-happened yet and may change any row that concerns macOS.
+[spike](gui-spike.md), unless it names Linux. The Windows runs were in a disconnected session, with no cursor and no real
+screen. The Mac run has not happened yet and may change any row that concerns macOS.
 
 | Need | Finding | Status |
 |---|---|---|
 | Files dropped in | Slint's `DropArea` does **not** receive system drops on the winit backend, only on Qt. But `winit` reports `HoveredFile` and `DroppedFile`, and Slint passes them on through `Window::on_winit_window_event`, behind the `unstable-winit-030` feature. One event per file, no position. A zero-length timer started at the first one runs after the last | Ran: 1 and 20 files. Not run on macOS |
-| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing | Confirmed in source. Not run |
+| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing | Ran on Linux under Xwayland: 1 and 20 files from a second X11 client. Not tried from a file manager |
 | Files dragged out | Slint: Qt backend only. The winit backend needs winit 0.31, which is in beta | Confirmed in source and in Slint issue 1967 |
 | `drag` crate 2.2.0 | MIT or Apache-2.0. Windows and macOS from a winit window. Linux needs a GTK window, so it cannot be used. **The files must exist before the drag starts.** On Windows it must be started outside winit's handler, and only a cancelled result means nothing was taken ([section 8](#8-dragging-out)) | Ran without a button held. Not run on macOS |
 | Virtual list | `ListView` creates only visible rows | Ran: the last of 100,000 and of 1,000,000 rows of 30px were placed correctly at 1.5x, in 0.19s including start. Scrolling 100,000 was measured in the [spike](gui-spike.md#5-scrolling-100000-rows). One inserted range above the view can move it ([section 7](#7-browsing-and-picking)) |
@@ -953,8 +957,12 @@ platform.
 - **Windows: software.** A warm start to the first frame took 60ms against FemtoVG's 315ms, and scrolling in a
   1600 x 1000 window missed 2 frames of 9520 against 2577. These were measured in a disconnected session, not on a real
   screen ([machine, commands and spread](gui-spike.md#5-scrolling-100000-rows)).
-- **macOS and Linux: not decided.** Start-up and 1600 x 1000 frame times with each renderer decide it, on each. The Mac
-  has a Retina screen, so the same window is four times the pixels.
+- **Linux: software**, for its start-up time: 76ms warm against FemtoVG's 175ms. Scrolling in a 1600 x 1000 window was
+  about equal, with 6 frames over 25ms against 10. Measured through Xwayland, not native Wayland, on one screen at scale 1
+  ([results](gui-spike.md#linux)). High-DPI is not measured, so the one place that chooses must be able to take the
+  number of physical pixels into account.
+- **macOS: not decided.** Start-up and 1600 x 1000 frame times with each renderer decide it. The Mac has a Retina screen,
+  so the same window is four times the pixels.
 
 `unstable-winit-030` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
 winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. Keep each behind a small trait
@@ -965,8 +973,8 @@ winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. K
 Do this before the rest of phase 5, in a throwaway branch. It needs no engine, so it may run beside phases 2 to 4. Test 8
 can use a stand-in window, and test 4 a delay in place of staging. Record each result in the phase's PR.
 
-It has run on Windows. [The report](gui-spike.md) has each result and the hand tests still to do. The macOS and Linux
-runs are still to come.
+It has run on Windows, and tests 1, 5, 6 and 8 on Linux. [The report](gui-spike.md) has each result and the hand tests
+still to do. The macOS run is still to come.
 
 | # | Test | If it fails |
 |---|---|---|

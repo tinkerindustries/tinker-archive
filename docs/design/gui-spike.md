@@ -5,18 +5,19 @@ and its [README](../../spikes/gui/README.md) says how to run each test.
 
 [`gui.md`](gui.md) now includes these findings and is what phase 5 builds from. This report is their evidence.
 
-**Nothing found on Windows stops phase 5.** Five things need work before or during it:
+**Nothing found on Windows or Linux stops phase 5.** Five things need work before or during it:
 
 - The mockup components do not keep focus or shortcuts inside a sheet (test 9).
 - Dragging out freezes the window unless it is started in one particular way (test 2).
 - Rows do not tell a screen reader their position, and the facts cannot be the live region (test 7).
 - macOS is untested, and the design's plan for "open file" there cannot work as written (test 3).
-- On Windows the renderer should be the software one, which does not draw the open-folder arrow as the mockup makes it
-  (test 6). macOS and Linux are not decided.
+- On Windows and Linux the renderer should be the software one, which does not draw the open-folder arrow as the mockup
+  makes it (test 6). macOS is not decided.
 
 Run on 29 December 2026 on Windows 11 build 26300, AMD Ryzen 7 5800X, 64 GB, RTX 4080 SUPER, with Slint 1.19.1 and
-winit 0.30.13, built by Rust 1.99.1 and checked with 1.98.0. The macOS and Linux code compiles and passes Clippy for
-those targets from Windows. **It has not been run.**
+winit 0.30.13, built by Rust 1.99.1 and checked with 1.98.0. Another session then ran commit 252d213 on
+[Linux](#linux): tests 1 and 8, and the timings of tests 5 and 6, with 0 failed. The macOS code compiles and passes
+Clippy for that target from Windows. **It has not been run.**
 
 **Read every Windows result with this in mind:** the Windows session was disconnected the whole time. There was no mouse
 cursor and no real screen, and a test window could not take the keyboard. The tests drove the spike's own windows with
@@ -26,14 +27,14 @@ messages, OLE calls and Slint's testing backend. No setting on the PC was change
 
 | # | Test | Result | Evidence | Consequence |
 |---|---|---|---|---|
-| 1 | Files dropped in | **Windows: works.** macOS, X11: not run | A second process dragged 1 and then 20 files onto the window with OLE: one group each, names and order intact | Keep the design. One turn of the event loop completes a group |
+| 1 | Files dropped in | **Windows, X11: works.** macOS: not run | A second process dragged 1 and then 20 files onto the window, with OLE and with XDND: one group each, names and order intact | Keep the design. One turn of the event loop completes a group |
 | 2 | Dragging out | **Windows: works, started outside winit's handler.** macOS: not run | From a Slint callback or timer: no timer ticks and no frames during the drag. From a window message, with a thread waking the loop: both carry on | Copy `dragout.rs`. Section 8's cleanup rule changes |
 | 3 | macOS opens a file | **Not run.** The planned way cannot work | winit 0.30 installs its own application delegate and panics if it is replaced | `macos_open.rs` adds the method to winit's delegate. Wait for the Mac run |
 | 4 | Drag after 2 s of staging | **Windows: likely, needs hands** | The row is still pressed after 2 s. A real button held into a real drag was not possible | Keep the design and its "Drag again" path |
-| 5 | Scrolling 100,000 rows | **Software renderer: smooth. FemtoVG: drops frames in a large window** | At 1600 x 1000, frames over 25 ms: FemtoVG 2577 of 9520, software 2 | The list design holds. Sorting goes on a worker |
-| 6 | Start to first frame | **Software passes 200 ms warm. FemtoVG does not** | Warm, median (lowest): software 60 (57) ms, FemtoVG 315 (289) ms | Software on Windows. macOS and Linux to be measured |
+| 5 | Scrolling 100,000 rows | **Software renderer: smooth. FemtoVG: drops frames in a large window on Windows, not on Linux** | At 1600 x 1000 on Windows, frames over 25 ms: FemtoVG 2577 of 9520, software 2 | The list design holds. Sorting goes on a worker |
+| 6 | Start to first frame | **Software passes 200 ms warm. FemtoVG only on Linux** | Warm, median: Windows 60 and 315 ms, Linux 76 and 175 ms | Software on Windows and Linux. macOS to be measured |
 | 7 | Screen readers | **Windows: mostly works.** macOS: not run. No screen reader was run | Read through UI Automation: rows, list, selection, progress, password and messages are right. Rows have no position | Add `accessible-item-index`. Separate live text |
-| 8 | Second launch | **Windows: works** | Five launches at once hand over and arrive as one group. Only this user can open the pipe | Copy `single*.rs` |
+| 8 | Second launch | **Windows, Linux: works** | Five launches at once hand over and arrive as one group. Only this user can open the pipe or socket | Copy `single*.rs` |
 | 9 | Tab order and `inert` | **Fails with the mockup components.** Fixes work | Focus stays behind every sheet, keys and shortcuts act through it, column headings cannot be reached | Fix the components as listed below |
 | 10 | Text size and screen scale | **Scale: works. Text size: Slint ignores it, a zoom works** | Redrawn correctly at 100, 150 and 200%. At a 1.5 zoom, clicks and the minimum size are right | Copy `textscale.rs` |
 
@@ -46,8 +47,10 @@ both including the start of the second process. Names with `ü` and Hebrew lette
 **Grouping:** winit sends one `DroppedFile` per file, all from one native call. A zero-length timer started at the first
 one fires after the last one. The same holds for `HoveredFile`.
 
-**Not proven:** Explorer's own drag loop and hit testing (hand test 1), and anything on macOS or X11. For those two the
-scripts call winit's drop methods with a private pasteboard, and speak XDND from a second X11 client.
+On [Linux](#linux) a second X11 client speaking XDND did the same.
+
+**Not proven:** the file managers' own drag loops and hit testing (hand tests 1 and 8), and anything on macOS, where the
+script calls winit's drop methods with a private pasteboard.
 
 A window has **one** winit event hook. `dropin.rs` and `textscale.rs` each take it, so phase 5 needs one hook that
 serves both.
@@ -171,9 +174,11 @@ with the CPU at 100% gave warm medians of 151 ms (software) and 704 ms (FemtoVG)
 **Recommendation for Windows: software.** It starts five times as fast, and it scrolled better at all three sizes
 (test 5). FemtoVG's time is spent inside the process, after `main`.
 
-**macOS and Linux are not decided.** These numbers are from one Windows PC with its session disconnected. Start-up and
-1600 x 1000 frame times with each renderer decide it on each of the other two. The Mac has a Retina screen, so the same
-window is four times the pixels. Keep both renderers compiled in, and choose in one place.
+**Linux: software too**, for its start-up time. Scrolling was about equal ([Linux](#linux)). That was one screen at scale
+1, so keep the choice in one place, where it can depend on the number of physical pixels.
+
+**macOS is not decided.** Start-up and 1600 x 1000 frame times with each renderer decide it. The Mac has a Retina screen,
+so the same window is four times the pixels. Keep both renderers compiled in.
 
 The software renderer draws the mockups almost the same (`snap` at 720 x 540), with one difference that matters:
 **the arrow of an open folder stays closed.** It is turned with `transform-rotation`, which the software renderer
@@ -224,8 +229,16 @@ session. Focus itself is test 9. macOS is checked by the script, and VoiceOver b
 The protocol needs two steps: the newcomer sends, the running instance answers `ACK`, the newcomer sends `COMMIT` and
 exits. With one step, a newcomer that gave up after 500 ms could still have its files opened a second time.
 
-**Not proven:** an attempt by another user (only the DACL was read back), Explorer starting five processes through a
-file verb (that needs registered verbs, phase 7), and coming to the front (hand test 3).
+On [Linux](#linux) all 15 checks of the Unix socket form passed.
+
+**Not proven:** an attempt by another user (only the DACL and the folder's mode were read back), Explorer starting five
+processes through a file verb (that needs registered verbs, phase 7), coming to the front (hand test 3), and anything on
+macOS.
+
+**Found by the Linux run:** the test left its `.lock` and `.sock` files in `/run/user/1000/tinker-archive-1000`, the
+folder the app will use. The spike now has a folder of its own, `tinker-archive-spike-<uid>`, and removes what it made.
+That change has not run on Linux or macOS. The app's files stay behind in the same way, so phase 5 has to cope with them
+at start: see [gui.md section 6](gui.md#6-shell-menu-commands).
 
 ## 9. Tab order and `inert`
 
@@ -282,7 +295,7 @@ All paths are under `spikes/gui/`.
 | Renderer snapshots | `src/t6_snap.rs` | To check the renderers against each other |
 | Focus in sheets | `ProbeWindow` and `ProbeButton` in `ui/spike.slint` | Recipes, to apply to the mockup components |
 | A tab order test | `src/t9_focus.rs` | For acceptance check 29 |
-| Backend choice | `select_backend` in `src/lib.rs` | The one place that chooses. `software` on Windows |
+| Backend choice | `select_backend` in `src/lib.rs` | The one place that chooses. `software` on Windows and Linux |
 
 ## Changes made to gui.md
 
@@ -296,7 +309,8 @@ All paths are under `spikes/gui/`.
 | 19, Components | Phase 5 also adds a focus stop on headings, `changed` properties for focus and reveal, `bool` from `list-key`, and binds `Theme.dark` to the system scheme |
 | 21, What Slint can do | macOS "open file": winit's delegate cannot be replaced. Text size is not read. A long insert above a `ListView`'s view moves it |
 | 17, Visual system | Nothing depends on rotation or a shadow. The open folder has its own arrow, `caret-down-bold.svg` |
-| 21, Choices | Both renderers, chosen in one place: software on Windows, macOS and Linux to be measured |
+| 6, Second launch | From the Linux run: the socket and lock files stay behind, and every start copes with them |
+| 21, Choices | Both renderers, chosen in one place: software on Windows and Linux, macOS to be measured |
 | 7, Browsing | Rows added above the view are reported one at a time (test 9) |
 | 7, Targets | "No frame over 16ms" cannot be met frame to frame at 60 Hz, where a frame is 16.7ms. Say "no dropped frames" |
 | 22, test 3 | "With `application:openURLs:` added to winit's delegate", not "with our own application delegate". The same in [`PLAN.md`](../PLAN.md) phase 5 |
@@ -329,7 +343,42 @@ No hands needed, but worth running unlocked: `dragout --auto` (checks what `drag
 
 8. `env -u WAYLAND_DISPLAY gui-spike drop`: drag one file, then several, from the file manager.
 
-## macOS and Linux
+## Linux
+
+Commit 252d213, run by another session, which reported these results. Ubuntu 26.04.1, i7-13700H (20 threads), Intel Iris
+Xe (Mesa), one 1920 x 1200 screen at scale 1.0 and 60 Hz, unlocked. A GNOME Wayland session with the app on Xwayland.
+Rust 1.99.1. Another process used about one core. The program is 35.7 MB.
+
+**Test 1, X11: pass.** 1 file arrived as one group after 132 ms, 20 files as one group after 119 ms, with order and
+non-ASCII names intact. The source was a second X11 client speaking XDND 5.
+
+**Test 8, Unix socket: all 15 checks pass.** Among them: five launches with nothing running, joining and separating by
+time, different commands apart, malformed messages, a sender gone before `COMMIT`, folder mode 700, a launch during
+exit, taking over from a killed instance, and going alone after 501 ms with a frozen one.
+
+**Start to first frame**, `startup`, 15 runs, milliseconds, median (lowest to highest):
+
+| Renderer | Warm | New copy |
+|---|---|---|
+| Software | 76 (61 to 113) | 92 (67 to 105) |
+| FemtoVG | 175 (139 to 213) | 170 (141 to 225) |
+
+**Scrolling 100,000 rows**, `frames`, 5 runs, 1600 x 1000. Work per frame in milliseconds, median and 99th percentile:
+
+| Scenario | Software, median | FemtoVG, median | Software, 99th | FemtoVG, 99th |
+|---|---|---|---|---|
+| Wheel | 7.16 | 5.36 | 10.11 | 8.70 |
+| Fling | 7.71 | 7.68 | 13.04 | 17.50 |
+| Held `Down` | 6.94 | 5.13 | 9.64 | 7.69 |
+| Held `PageDown` | 7.79 | 7.73 | 10.59 | 11.19 |
+
+Frames over 25 ms in all runs: software 6, FemtoVG 10. Sorting by name took 74 ms with software and 76 ms with FemtoVG.
+
+**Not proven:** anything at a scale above 1, or on native Wayland. The software renderer's median from frame to frame,
+16.0 to 16.1 ms, is shorter than the 16.68 ms refresh, so it may not be locked to it, and nobody looked for tearing.
+FemtoVG's 0.15 ms for opening a folder looks like an artefact of the measurement.
+
+## Running on macOS and Linux
 
 On the branch of this spike:
 

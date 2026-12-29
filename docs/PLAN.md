@@ -71,7 +71,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 3 | 7z | 1 | todo |
 | 4 | RAR | 1 | todo |
 | 5a | Engine support for the app | 1 | todo |
-| 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) run on Windows |
+| 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) run on Windows and, in part, Linux |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | todo |
 | 7 | Packaging and shell integration | 5, 6 | todo |
 

@@ -288,7 +288,15 @@ fn selftest() {
     );
     next.stop();
 
-    hung(&format!("{name}-hung"));
+    let hung_name = format!("{name}-hung");
+    hung(&hung_name);
+
+    // Every process that used these names has ended.
+    for used in [&name, &cold, &hung_name] {
+        if let Err(e) = single::remove_leftovers(used) {
+            report::fail("removing what the test left behind", e);
+        }
+    }
 }
 
 impl Instance {
@@ -427,4 +435,7 @@ fn window(own: Vec<PathBuf>) {
         primary.push(request);
     }
     let _ = ui.run();
+    if primary.is_some() {
+        let _ = single::remove_leftovers(APP);
+    }
 }
