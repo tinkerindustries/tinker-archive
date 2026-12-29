@@ -249,6 +249,104 @@ cases spread widely (11 to 44%), so only `.tar.gz` and 7z would show a few perce
 | 7z, one block | 251 ms | 257 ms |
 | 7z, many blocks | 258 ms | 253 ms |
 
+## Tuning
+
+What was changed after the baselines, led by what they showed. All of it was timed with the harness on the Windows PC,
+**which was busy**, the build before and the build after in turn (`--no-others --tka before=… --tka after=…`), so only
+the ratio within one run means anything. **Linux and macOS have not confirmed these figures.** No limit or safety rule
+was changed.
+
+### All of it, against `main` before
+
+The full mode, `main` at `3f468db` against the tuned engine. **No case came out slower beyond the noise.** These moved;
+every row is in [benchmarks/windows-2026-12-29-tuned.md](benchmarks/windows-2026-12-29-tuned.md):
+
+| Case | `main` | Tuned | Peak memory |
+|---|---|---|---|
+| 7z of 256 MB of random bytes | 316 ms | 259 ms (0.82×) | 362 → 342 MB |
+| 7z LZMA2, 256 MB dictionary: test | 3.13 s | 2.81 s (0.90×) | 1035 → 707 MB |
+| the same: extract | 3.59 s | 3.47 s (0.97×) | 1036 → 707 MB |
+| 7z LZMA2, one block, 400 MB: extract | 894 ms | 908 ms (1.02×) | 640 → 563 MB |
+| ZIP of a mixed tree, 252 MB | 795 ms | 682 ms (0.86×, noisy) | 377 → 35 MB |
+| 7z of a mixed tree, many blocks | 1.09 s | 1.02 s (0.93×) | 261 → 206 MB |
+| many small files, 7z | 1.90 s | 1.89 s (0.99×) | 100 → 66 MB |
+| many small files, tar | 1.78 s | 1.76 s (0.99×) | 73 → 41 MB |
+| mixed tree, tar | 733 ms | 736 ms (1.00×) | 73 → 41 MB |
+
+The changes one by one follow, each against the build just before it.
+
+### 7z under a smaller memory budget
+
+How much an LZMA2 part holds while it waits was estimated from the dictionary alone. It now comes from the sizes the
+header gives, so more parts fit side by side under the same budget. `large/7z-lzma2`, test:
+
+| `--max-memory` | Before | After | Peak |
+|---|---|---|---|
+| 400M | 4.19 s | 2.32 s | 25 → 223 MB |
+| 600M | 2.25 s | 1.68 s | 292 → 333 MB |
+
+### 7z parts larger than planned for
+
+The Mac's case: 8 parts of 50 MiB behind a 1 MiB dictionary, which the testkit writes, were read on one thread because
+the allowance was sized from the dictionary. It now grows when the parts turn out larger, only as far as the budget
+allows and leaving a quarter of it free. Made with the testkit on the PC (`--7z` naming nothing):
+
+| Case | Before | After | Peak |
+|---|---|---|---|
+| extract | 1.81 s | 790 ms | 242 → 495 MB |
+| test | 1.76 s | 713 ms | 226 → 494 MB |
+| extract, `--max-memory 400M` | 1.79 s | 1.32 s | 242 → 292 MB |
+| test, `--max-memory 400M` | 1.88 s | 1.29 s | 226 → 276 MB |
+
+### Less memory for 7z
+
+The thread that reads the archive now decodes the first part itself, as it goes, instead of holding it whole, and packed
+data is kept in pieces of 1 MiB that are freed as they are used.
+
+| Case | Time | Peak |
+|---|---|---|
+| one block, 400 MB, one file: extract | 992 → 965 ms | 639 → 565 MB |
+| one block, 400 MB, 40 files: extract | 939 → 936 ms | 642 → 566 MB |
+| 256 MB dictionary: extract | 3.51 → 3.51 s | 1037 → 707 MB |
+| 256 MB dictionary: test | 3.29 → 3.25 s | 1035 → 707 MB |
+| mixed tree: extract | 1.41 → 1.40 s | 461 → 422 MB |
+| 256 MB of random bytes: extract | 268 → 222 ms | 362 → 341 MB |
+
+7-Zip still needs about 520 MB where `tka` needs 707, with the 256 MB dictionary. What remains is that 7-Zip decodes
+into the dictionary itself, which `lzma-rust2` does not offer.
+
+### Writer buffers and whole ZIP entries
+
+The sink had up to 256 buffers of 256 KiB, and now has 128. A ZIP entry was decoded whole in memory up to 256 MB, and
+now up to 4 MB; larger ones are streamed.
+
+| Case | Time | Peak |
+|---|---|---|
+| many small files, tar | 1.85 → 1.87 s | 73 → 41 MB |
+| many small files, 7z | 1.97 → 2.02 s | 98 → 66 MB |
+| mixed tree, tar | 727 → 714 ms | 73 → 41 MB |
+| mixed tree, ZIP | 821 → 704 ms (noisy) | 375 → 36 MB |
+| one large ZIP entry: extract | 1.05 → 1.04 s | 8.6 MB both |
+
+64 buffers would save another 16 to 32 MB and was tried first. Many small files from 7z then took longer: 1.07 times in
+one run of 30 rounds and 1.02 times in another, slower than with 256 in 23 rounds of the 30. 128 could not be told from
+256. One thing is slower with the ZIP change: testing a lone 48 MB entry took 127 ms where it took 105 (a paired script,
+not the harness), for 8 MB of memory in place of 77.
+
+### Writer threads started when there is work
+
+A writer thread starts when those running are all busy, not 16 at once. It saves about 1 ms on an archive of a few
+files: a RAR sample of one file extracted in 18.7 and 17.9 ms against 19.4 and 18.8 (two sessions of a script, 100 and
+200 runs each). The harness's 15 rounds cannot tell that apart (20 against 19 ms); many files and large ones take the
+same time.
+
+### Tried and left alone
+
+- **Fewer writer threads.** With 2, 4, 8 and 16 threads, many small files and a mixed tar took the same time within the
+  noise, with about a quarter less processor time at 2 and 4. A mixed ZIP was 17% slower at 2. Left at up to 16; the Mac,
+  where small files cost the most processor time, has not been asked.
+- **`-fno-strict-aliasing` for UnRAR** was added: it costs nothing ([`rar.md`](rar.md)).
+
 ## What could still be done
 
 ### A faster LZMA2 decoder
