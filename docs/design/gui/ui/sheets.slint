@@ -1,0 +1,268 @@
+// Sheets slide out from under the label and cover the contents. Never a second OS window.
+import { AboutSlint, ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { PushButton, ButtonKind, CheckRow, RadioRow, TextField, Icon, FocusRing } from "controls.slint";
+
+component SheetHeading inherits Text {
+    font-size: Theme.heading-size;
+    font-weight: 600;
+    color: Theme.ink;
+    wrap: word-wrap;
+}
+
+component SheetBody inherits Text {
+    font-size: Theme.body-size;
+    color: Theme.ink-muted;
+    wrap: word-wrap;
+}
+
+// Puts the confirming button first on Windows, last elsewhere.
+export component ButtonRow inherits HorizontalLayout {
+    in property <string> confirm;
+    in property <string> other;
+    in property <string> cancel;
+    in property <bool> focus-confirm;
+    in property <bool> confirm-last: Platform.os != OperatingSystemType.windows;
+    callback confirmed();
+    callback other-clicked();
+    callback cancelled();
+    alignment: end;
+    spacing: 8px;
+    padding-top: 6px;
+    if root.confirm-last && root.cancel != "": PushButton { text: root.cancel; clicked => { root.cancelled(); } }
+    if root.confirm-last && root.other != "": PushButton { text: root.other; clicked => { root.other-clicked(); } }
+    if root.confirm != "": PushButton {
+        kind: ButtonKind.signal;
+        text: root.confirm;
+        force-focus: root.focus-confirm;
+        clicked => { root.confirmed(); }
+    }
+    if !root.confirm-last && root.other != "": PushButton { text: root.other; clicked => { root.other-clicked(); } }
+    if !root.confirm-last && root.cancel != "": PushButton { text: root.cancel; clicked => { root.cancelled(); } }
+}
+
+export component Sheet inherits Rectangle {
+    in property <length> sheet-width: 470px;
+    in property <string> label;
+    callback dismissed();
+
+    background: Theme.scrim;
+    clip: true;
+    TouchArea {}
+    FocusScope {
+        accessible-role: region;
+        accessible-label: root.label;
+        key-pressed(e) => {
+            if e.text == Key.Escape { root.dismissed(); return accept; }
+            return reject;
+        }
+        panel := Rectangle {
+            width: min(root.sheet-width, root.width - 32px);
+            height: min(inner.preferred-height, root.height - 12px);
+            y: 0;
+            background: Theme.surface;
+            border-bottom-left-radius: 8px;
+            border-bottom-right-radius: 8px;
+            drop-shadow-blur: 22px;
+            drop-shadow-offset-y: 6px;
+            drop-shadow-color: Theme.shadow;
+            clip: true;
+            // Scrolls only when the window is too short for the sheet.
+            ScrollView {
+                content-width: self.visible-width;
+                content-height: inner.preferred-height;
+                mouse-drag-pan-enabled: false;
+                inner := VerticalLayout {
+                    padding: 20px;
+                    padding-top: 18px;
+                    spacing: 12px;
+                    alignment: start;
+                    @children
+                }
+            }
+        }
+    }
+}
+
+export component PasswordSheet inherits Sheet {
+    in property <string> heading;
+    in property <string> body;
+    in property <bool> wrong;
+    in property <bool> several;
+    in property <bool> force-focus;
+    out property <string> password <=> field.text;
+    in-out property <bool> use-for-all: true;
+    callback unlocked();
+    callback skipped();
+    label: root.heading;
+    SheetHeading { text: root.heading; }
+    if root.body != "": SheetBody { text: root.body; }
+    field := TextField {
+        secret: true;
+        label: @tr("Password");
+        placeholder: @tr("Password");
+        invalid: root.wrong;
+        force-focus: root.force-focus;
+        accepted => { root.unlocked(); }
+    }
+    if root.wrong: HorizontalLayout {
+        spacing: 6px;
+        VerticalLayout { alignment: start; padding-top: 1px; Icon { source: @image-url("icons/warning.svg"); colorize: Theme.danger-ink; } }
+        Text {
+            accessible-live-region: assertive;
+            text: @tr("That password didn’t work. Check capitals and try again.");
+            font-size: Theme.body-size;
+            color: Theme.danger-ink;
+            wrap: word-wrap;
+        }
+    }
+    if root.several: CheckRow { text: @tr("Try this password on the other archives"); checked <=> root.use-for-all; }
+    ButtonRow {
+        confirm: @tr("Unlock");
+        other: root.several ? @tr("Skip this archive") : "";
+        cancel: @tr("Cancel");
+        confirmed => { root.unlocked(); }
+        other-clicked => { root.skipped(); }
+        cancelled => { root.dismissed(); }
+    }
+}
+
+component Choice inherits Rectangle {
+    in property <string> title;
+    in property <string> body;
+    in property <bool> force-focus;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-description: root.body;
+    accessible-action-default => { root.clicked(); }
+    border-radius: Theme.radius + 1px;
+    border-width: 1px;
+    border-color: Theme.control-border;
+    background: t.has-hover ? Theme.row-hover : Theme.surface;
+    VerticalLayout {
+        padding: 10px;
+        padding-left: 14px;
+        padding-right: 14px;
+        spacing: 1px;
+        Text { accessible-role: none; text: root.title; font-size: Theme.body-size; font-weight: 600; color: Theme.ink; }
+        Text { accessible-role: none; text: root.body; font-size: Theme.small-size; color: Theme.ink-muted; wrap: word-wrap; }
+    }
+    fs := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == Key.Space { root.clicked(); return accept; }
+            return reject;
+        }
+        t := TouchArea { clicked => { root.clicked(); } }
+    }
+    FocusRing { shown: fs.has-focus || root.force-focus; }
+}
+
+export component ConflictSheet inherits Sheet {
+    in property <string> heading;
+    in property <string> body;
+    in property <string> example;
+    in property <string> cancel;      // empty while a job runs: Cancel is on the mat then
+    in property <bool> force-focus;
+    callback keep-both();
+    callback replace();
+    callback skip();
+    label: root.heading;
+    SheetHeading { text: root.heading; }
+    SheetBody { text: root.body; }
+    VerticalLayout {
+        spacing: 8px;
+        Choice {
+            title: @tr("Keep both");
+            body: @tr("New files get a number, like {}", root.example);
+            force-focus: root.force-focus;
+            clicked => { root.keep-both(); }
+        }
+        Choice { title: @tr("Skip"); body: @tr("Extract only the files that aren’t there yet"); clicked => { root.skip(); } }
+        Choice { title: @tr("Replace"); body: @tr("Overwrite the existing files. This can’t be undone"); clicked => { root.replace(); } }
+    }
+    if root.cancel != "": ButtonRow { cancel: root.cancel; cancelled => { root.dismissed(); } }
+}
+
+// Low disk space, a limit reached, and any other single question.
+export component NoticeSheet inherits Sheet {
+    in property <string> heading;
+    in property <string> body;
+    in property <string> confirm;
+    in property <string> other;
+    in property <string> cancel;
+    in property <bool> force-focus;
+    callback confirmed();
+    callback other-clicked();
+    label: root.heading;
+    SheetHeading { text: root.heading; }
+    SheetBody { text: root.body; }
+    ButtonRow {
+        confirm: root.confirm;
+        other: root.other;
+        cancel: root.cancel;
+        focus-confirm: root.force-focus;
+        confirmed => { root.confirmed(); }
+        other-clicked => { root.other-clicked(); }
+        cancelled => { root.dismissed(); }
+    }
+}
+
+component Section inherits Text {
+    font-size: Theme.body-size;
+    font-weight: 600;
+    color: Theme.ink;
+}
+
+export component SettingsSheet inherits Sheet {
+    in-out property <int> where: 0;      // 0 next to the archive, 1 ask, 2 a fixed folder
+    in-out property <int> after: 0;      // 0 stay open, 1 open the folder and close
+    in property <string> fixed-folder;
+    in property <string> finder: "Explorer";
+    callback choose-folder();
+    label: @tr("Settings");
+    SheetHeading { text: @tr("Settings"); }
+    VerticalLayout {
+        spacing: 9px;
+        Section { text: @tr("Extract to"); }
+        RadioRow { text: @tr("The folder the archive is in"); checked: root.where == 0; chosen => { root.where = 0; } }
+        RadioRow { text: @tr("Ask me each time"); checked: root.where == 1; chosen => { root.where = 1; } }
+        HorizontalLayout {
+            spacing: 10px;
+            RadioRow { text: @tr("Always {}", root.fixed-folder); checked: root.where == 2; chosen => { root.where = 2; } }
+            PushButton { height: 28px; text: @tr("Choose…"); clicked => { root.choose-folder(); } }
+        }
+    }
+    VerticalLayout {
+        spacing: 9px;
+        padding-top: 6px;
+        Section { text: @tr("When extraction finishes"); }
+        RadioRow { text: @tr("Keep the window open"); checked: root.after == 0; chosen => { root.after = 0; } }
+        RadioRow { text: @tr("Show the files in {} and close", root.finder); checked: root.after == 1; chosen => { root.after = 1; } }
+    }
+    ButtonRow { cancel: @tr("Close"); cancelled => { root.dismissed(); } }
+}
+
+export component AboutSheet inherits Sheet {
+    in property <string> version;
+    callback show-licences();
+    sheet-width: 420px;
+    label: @tr("About Tinker Archive");
+    HorizontalLayout {
+        spacing: 14px;
+        Image { width: 56px; height: 56px; source: @image-url("../app-icon.svg"); accessible-label: ""; }
+        VerticalLayout {
+            alignment: center;
+            SheetHeading { text: "Tinker Archive"; }
+            SheetBody { text: @tr("Version {}. Free and open source, MIT licence.", root.version); }
+        }
+    }
+    // Required by Slint's royalty-free licence, section 2(a). Do not remove, restyle or hide.
+    AboutSlint { height: 130px; }
+    ButtonRow {
+        other: @tr("Licences");
+        cancel: @tr("Close");
+        other-clicked => { root.show-licences(); }
+        cancelled => { root.dismissed(); }
+    }
+}
