@@ -167,7 +167,7 @@ impl ParallelLzma2 {
         parallel: Parallel,
         cancel: CancelToken,
     ) -> Self {
-        Self {
+        let mut reader = Self {
             input: Some(input),
             dictionary,
             parallel,
@@ -187,7 +187,11 @@ impl ParallelLzma2 {
             current: Cursor::default(),
             error: None,
             failed: false,
-        }
+        };
+        // Units are handed out straight away, so that decoding overlaps with
+        // whatever the caller does before its first read.
+        reader.error = reader.fill().err();
+        reader
     }
 
     /// Reads chunks up to the next place the stream can be cut. Reading in

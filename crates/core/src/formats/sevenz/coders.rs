@@ -4,11 +4,9 @@
 //! what each may produce. The memory they take is reserved by the caller, from
 //! [`Block::memory`].
 
-use std::cell::RefCell;
 use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use lzma_rust2::filter::bcj::BcjReader;
 use lzma_rust2::filter::bcj2::Bcj2Reader;
@@ -25,9 +23,10 @@ use super::source::Source;
 use crate::error::{Error, Result};
 use crate::job::JobContext;
 use crate::password::Password;
+use crate::util::lock;
 
 /// Bytes being decoded.
-pub(super) type Stream = Box<dyn Read>;
+pub(super) type Stream = Box<dyn Read + Send>;
 
 const PACK_BUFFER: usize = 64 * 1024;
 /// What zstdmt puts before each frame of a stream it wrote in parallel: a
@@ -176,11 +175,11 @@ impl Decode<'_> {
 
 /// An input that the decoders of successive frames take turns reading.
 #[derive(Clone)]
-struct Shared(Rc<RefCell<Stream>>);
+struct Shared(Arc<Mutex<Stream>>);
 
 impl Read for Shared {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        self.0.borrow_mut().read(buf)
+        lock(&self.0).read(buf)
     }
 }
 
@@ -194,7 +193,7 @@ fn framed(mut input: Stream, header: u32, decoder: fn(Frame) -> Stream) -> Resul
     let got = read_full(&mut input, &mut magic).map_err(decode_error)?;
     let parallel = got == 4 && magic == SKIPPABLE;
     let input: Stream = Box::new(Cursor::new(magic).take(got as u64).chain(input));
-    let input = Shared(Rc::new(RefCell::new(input)));
+    let input = Shared(Arc::new(Mutex::new(input)));
     Ok(if parallel {
         Box::new(Frames {
             input,

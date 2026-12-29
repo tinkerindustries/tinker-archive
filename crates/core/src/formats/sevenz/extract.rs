@@ -462,6 +462,9 @@ struct Claimed {
     data: bool,
 }
 
+/// A block opened before its turn, and its number.
+type Early = (usize, Result<Opened>);
+
 /// What one thread takes at a time: the entries of one block, in order.
 struct Group {
     block: Option<usize>,
@@ -538,6 +541,10 @@ impl Reading<'_> {
             .memory()
             .reserve(plan.memory, self.job.cancel_token())?;
 
+        // A large block starts decoding now: claiming the entries of one with
+        // many files takes a good part of the time it takes to decode it.
+        let early = Mutex::new(self.open_early(&selected, &plan.inside));
+
         // All entries are claimed first. The sink only waits during a claim
         // when it moves its output into a folder half way, which it does not do
         // for an archive that lists cheaply.
@@ -576,15 +583,34 @@ impl Reading<'_> {
                         Output::Pipeline(pipeline),
                         sink,
                         &plan.inside,
+                        &early,
                         counted,
                     )
                 })
             })
         } else {
             run_ordered(plan.workers, groups, |group| {
-                self.group(group, Output::Sink(sink), sink, &plan.inside, counted)
+                let output = Output::Sink(sink);
+                self.group(group, output, sink, &plan.inside, &early, counted)
             })
         }
+    }
+
+    /// Opens the first block wanted that several threads decode, if there is
+    /// one. An encrypted one waits its turn, so that no password is asked for
+    /// before it is known that something will be written.
+    fn open_early(&self, selected: &[Entry], inside: &HashMap<usize, Parallel>) -> Option<Early> {
+        let (index, file) = selected
+            .iter()
+            .filter(|entry| entry.kind == EntryKind::File)
+            .find_map(|entry| {
+                let file = entry.index as usize;
+                let index = self.model.block_of[file]?;
+                (inside.contains_key(&index) && !self.model.blocks[index].encrypted)
+                    .then_some((index, file))
+            })?;
+        let opened = self.open(index, file, inside.get(&index).copied());
+        Some((index, opened))
     }
 
     /// The blocks that hold the data of `selected`, which is in archive order.
@@ -721,6 +747,7 @@ impl Reading<'_> {
         output: Output<'_, '_>,
         sink: &Sink,
         inside: &HashMap<usize, Parallel>,
+        early: &Mutex<Option<Early>>,
         counted: &HashMap<usize, u64>,
     ) -> Result<()> {
         let block = group.block.map(|index| &self.model.blocks[index]);
@@ -728,8 +755,12 @@ impl Reading<'_> {
         if let Some(index) = group.block
             && let Some(first) = group.entries.iter().find(|entry| entry.data)
         {
-            let parallel = inside.get(&index).copied();
-            opened = Some(match self.open(index, first.file, parallel) {
+            let ready = lock(early).take_if(|(ready, _)| *ready == index);
+            let result = match ready {
+                Some((_, result)) => result,
+                None => self.open(index, first.file, inside.get(&index).copied()),
+            };
+            opened = Some(match result {
                 Err(error) if ends_job(&error) => return Err(error),
                 other => other,
             });
