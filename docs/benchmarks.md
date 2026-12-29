@@ -342,6 +342,24 @@ The comparison and its 27 cases are in [experiments/parallel-gzip](experiments/p
 `gzippy` 1.1.2 does not compile on Windows and takes the whole compressed file as one slice. The C++ `rapidgzip` would
 put C++ outside `crates/unrar`.
 
+### Non-solid RAR in worker processes
+
+UnRAR decodes one entry at a time in a process. [`rar.md`, section 5](rar.md#5-a-separate-process), estimated what
+several processes would gain on the Windows PC, by running several `tka t` at once: 2.9 to 6.8 times with 8, so perhaps
+3 to 5 times for a non-solid archive of many entries of similar size, at best. What the estimate left out was the pipe
+the data would come back through, and that is not the limit: reading 419 MB from `tka x -O` through a pipe took 6 ms
+longer than throwing it away (0.084 against 0.078 s, medians of 7).
+
+Nothing would be gained for solid archives, for archives with one large entry, where entries are stored and the disk
+decides, or for many small files on Windows, where creating 5,000 files takes 2 s whatever decodes them. How much of
+a real RAR extraction is decoding cannot be measured here: the samples are too small.
+
+**Recommendation: not for speed alone.** WinRAR makes non-solid archives unless told otherwise, so many real ones
+would gain. The price is a second mode of the program, a protocol for data, passwords, volumes and cancelling, and
+three systems to get it right on. What the workers are worth most for is containment: a fault in UnRAR would end one
+job and not the application, and a sandbox would have somewhere to go. Decide it as that; parallel decoding then comes
+almost with it. Not built.
+
 ## What this cannot show
 
 - **RAR.** Nothing here may create a RAR archive, so only samples that other projects made and that are in this repository

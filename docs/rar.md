@@ -223,6 +223,8 @@ pipe, and the disk may be the limit. Solid archives and archives with one domina
 **Recommendation.** Worth doing, as one design for both containment and speed, in phase 6: workers first, then the
 sandbox. Not in this phase. Until then, keeping UnRAR current matters most.
 
+Phase 6 looked again and did not build it: see [benchmarks.md](benchmarks.md#non-solid-rar-in-worker-processes).
+
 ## 6. Corpus and coverage
 
 The samples are in `crates/core/tests/data/rar`, with sources and licences in its README. All were made by other
