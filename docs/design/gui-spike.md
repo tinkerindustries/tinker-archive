@@ -18,8 +18,9 @@ and its [README](../../spikes/gui/README.md) says how to run each test.
 
 Run on 29 December 2026 on Windows 11 build 26300, AMD Ryzen 7 5800X, 64 GB, RTX 4080 SUPER, with Slint 1.19.1 and
 winit 0.30.13, built by Rust 1.99.1 and checked with 1.98.0. Another session then ran commit 252d213 on
-[Linux](#linux): tests 1 and 8, and the timings of tests 5 and 6, with 0 failed. A third ran 4a9578d's script on
-[macOS](#macos). **The macOS timings are still to come, and nothing changed since that run has run on a Mac.**
+[Linux](#linux): tests 1 and 8, and the timings of tests 5 and 6, with 0 failed. A third ran 4a9578d on
+[macOS](#macos): the script and the start-up timings. **There are no macOS frame times yet, and nothing changed since
+that commit has run on a Mac.**
 
 **Read every Windows result with this in mind:** the Windows session was disconnected the whole time. There was no mouse
 cursor and no real screen, and a test window could not take the keyboard. The tests drove the spike's own windows with
@@ -33,8 +34,8 @@ messages, OLE calls and Slint's testing backend. No setting on the PC was change
 | 2 | Dragging out | **Windows: works, started outside winit's handler. macOS: starts and keeps running**, no real drag | From a Slint callback or timer: no timer ticks and no frames during the drag. From a window message, with a thread waking the loop: both carry on | Copy `dragout.rs`. Section 8's cleanup rule changes |
 | 3 | macOS opens a file | **Works**, though not the planned way. Opening by file type is untested | winit 0.30 installs its own application delegate and panics if it is replaced. With the method added to it, files arrived at start, while running and two at once | Copy `macos_open.rs` |
 | 4 | Drag after 2 s of staging | **Windows: likely, needs hands** | The row is still pressed after 2 s. A real button held into a real drag was not possible | Keep the design and its "Drag again" path |
-| 5 | Scrolling 100,000 rows | **Software renderer: smooth. FemtoVG: drops frames in a large window on Windows, not on Linux** | At 1600 x 1000 on Windows, frames over 25 ms: FemtoVG 2577 of 9520, software 2 | The list design holds. Sorting goes on a worker |
-| 6 | Start to first frame | **Software passes 200 ms warm. FemtoVG only on Linux** | Warm, median: Windows 60 and 315 ms, Linux 76 and 175 ms | Software on Windows and Linux. macOS to be measured |
+| 5 | Scrolling 100,000 rows | **Software renderer: smooth. FemtoVG: drops frames in a large window on Windows, not on Linux** | At 1600 x 1000 on Windows, frames over 25 ms: FemtoVG 2577 of 9520, software 2. No macOS numbers yet | The list design holds. Sorting goes on a worker |
+| 6 | Start to first frame | **Software passes 200 ms warm. FemtoVG only on Linux** | Warm, median, software and FemtoVG: Windows 60 and 315 ms, Linux 76 and 175 ms, macOS 139 and 266 ms | Software on Windows and Linux. macOS waits for frame times |
 | 7 | Screen readers | **Windows, macOS: mostly works.** No screen reader was run | Read through UI Automation and NSAccessibility: rows, list, progress and password are right. On Windows rows have no position | Add `accessible-item-index`. Separate live text |
 | 8 | Second launch | **Windows, Linux: works. macOS: failed, fixed since, not rerun** | Five launches at once hand over and arrive as one group. Only this user can open the pipe or socket | Copy `single*.rs` |
 | 9 | Tab order and `inert` | **Fails with the mockup components.** Fixes work | Focus stays behind every sheet, keys and shortcuts act through it, column headings cannot be reached | Fix the components as listed below |
@@ -167,6 +168,32 @@ everything once and then filters that order, so a typed letter does no sorting.
 real monitor is different, so FemtoVG may do better there. Run `frames` again unlocked. Input came through
 `dispatch_event`, not the system's queue.
 
+**macOS gave no frame times** (4a9578d): every run timed out, at both sizes, by hand too. The test waited for winit to
+report a redraw request. On macOS 14 and later Slint 1.19.1 draws from a `CADisplayLink`
+(`frame_throttle/apple_display_link.rs`), which calls Slint's own drawing and asks winit for nothing. The one request
+AppKit makes when a window is first shown is why `startup` still got its frame. Neither the size nor being behind other
+windows was the cause, and the drag-out test's hang is a different thing: it counts frames from the renderer and counted
+171.
+
+The test now notices a frame as the renderer draws it (`--probe` does the same elsewhere, and was run on Windows with
+both renderers), makes itself the active app, counts frames later than 1.5 refreshes of the screen, and on a time-out
+says what it had seen. **Not run on a Mac.**
+
+### Is the window redrawn when it is not in front?
+
+This matters for progress during an extraction. **From the code, yes.** A changed property makes Slint unpause the
+window's display link, which draws at the next tick. Nothing on that path asks whether the app is active or the window
+has the focus, so the failure above cannot happen to the app, which does not wait to be told to draw.
+
+What does stop drawing is the window not being visible at all. AppKit then stops the link (its own behaviour, not in any
+source read here), the redraw stays pending, and Slint draws at once when winit reports the window visible again. Timers
+and results from workers arrive through winit's run loop, so the state stays current meanwhile.
+
+The `behind` test measures this, and `scripts/run-macos.sh` now runs it: a window that changes 10 times a second, on its
+own, half covered by another program's window, fully covered, and uncovered. Both windows are kept above other
+programs', so that nothing else hides them by accident. **Not run on a Mac.** macOS may also slow a
+process whose windows are all hidden (App Nap), which was not looked at.
+
 ## 6. Start to first frame
 
 `startup --runs 25`, from before the process is spawned until the parent reads that the first frame was presented. The
@@ -190,8 +217,8 @@ with the CPU at 100% gave warm medians of 151 ms (software) and 704 ms (FemtoVG)
 **Linux: software too**, for its start-up time. Scrolling was about equal ([Linux](#linux)). That was one screen at scale
 1, so keep the choice in one place, where it can depend on the number of physical pixels.
 
-**macOS is not decided.** Start-up and 1600 x 1000 frame times with each renderer decide it. The Mac has a Retina screen,
-so the same window is four times the pixels. Keep both renderers compiled in.
+**macOS is not decided**, until there are frame times there as well as the start-up times below. The Mac has a Retina
+screen, so the same window is four times the pixels. Keep both renderers compiled in.
 
 The software renderer draws the mockups almost the same (`snap` at 720 x 540), with one difference that matters:
 **the arrow of an open folder stays closed.** It is turned with `transform-rotation`, which the software renderer
@@ -200,7 +227,20 @@ ignores. Use a second icon, `caret-down-bold.svg`. Small text is also spaced sli
 It does draw the sheet's drop shadow. An earlier version of this report said it did not. That came from comparing the
 pictures by eye, and was wrong: in both snapshots the pixels below the sheet darken and fade alike.
 
-Tests 1, 2, 7 and 10 ran with FemtoVG only, and nothing was measured on a high-DPI screen or a real monitor.
+Tests 1, 2, 7 and 10 ran with FemtoVG only, and nothing on Windows was measured on a high-DPI screen or a real monitor.
+
+**macOS**, 4a9578d, `startup --runs 25`, on the Mac [below](#macos): 1512 x 982 points at scale 2 (3024 x 1964), 120 Hz,
+on AC power, unlocked, nobody touching it. Every launch drew a frame. Milliseconds:
+
+| Renderer | Launch | Median | Lowest | Highest | From `main`, median |
+|---|---|---|---|---|---|
+| Software | Warm | 139 | 108 | 151 | 135 |
+| Software | New copy | 674 | 624 | 1208 | 153 |
+| FemtoVG | Warm | 266 | 232 | 297 | 263 |
+| FemtoVG | New copy | 806 | 773 | 915 | 282 |
+
+Start-up favours software there too, and FemtoVG is over 200 ms warm. **The renderer for macOS is still open** until
+there are frame times in a window that fills that screen.
 
 ## 7. Screen readers
 
@@ -335,7 +375,8 @@ All paths are under `spikes/gui/`.
 | 6, Second launch | From the Linux run: the socket and lock files stay behind, and every start copes with them |
 | 6, Second launch | From the Mac run: a short socket path, from `confstr`, and the files are kept if it cannot be made |
 | 8, 15, 16, 21 | From the Mac run: what has now run there |
-| 21, Choices | Both renderers, chosen in one place: software on Windows and Linux, macOS to be measured |
+| 21 | From the Mac timings: start-up there, and how Slint draws, which is not through winit's redraw request |
+| 21, Choices | Both renderers, chosen in one place: software on Windows and Linux, macOS not decided |
 | 7, Browsing | Rows added above the view are reported one at a time (test 9) |
 | 7, Targets | "No frame over 16ms" cannot be met frame to frame at 60 Hz, where a frame is 16.7ms. Say "no dropped frames" |
 | 22, test 3 | "With `application:openURLs:` added to winit's delegate", not "with our own application delegate". The same in [`PLAN.md`](../PLAN.md) phase 5 |
@@ -418,6 +459,9 @@ Rust 1.98.0. Screen unlocked and lid open, but idle for 30 minutes.
 
 The script exited 0 in spite of 14 failed lines. It now exits 1 if anything failed, as the Linux one does.
 
+Timings, same commit: [start-up](#6-start-to-first-frame) as above, and [no frame times](#5-scrolling-100000-rows).
+Building the 100,000 entries took about 13 ms, and sorting and opening them 32 to 38 ms.
+
 ## Running on macOS and Linux
 
 On the branch of this spike:
@@ -425,11 +469,15 @@ On the branch of this spike:
     spikes/gui/scripts/run-macos.sh
     spikes/gui/scripts/run-linux.sh
 
-The macOS script covers tests 1, 2, 3, 7 and 8. The Linux script covers tests 1 and 8, and needs `pkg-config` and
+The macOS script covers tests 1, 2, 3, 7 and 8, and `behind` ([above](#is-the-window-redrawn-when-it-is-not-in-front)).
+The Linux script covers tests 1 and 8, and needs `pkg-config` and
 `libfontconfig-dev`. Each check prints `PASS`, `FAIL` or `NEEDS HANDS`.
 
+Build somewhere under the home folder: from a temporary folder, opening by file type is not expected to work.
 Neither script measures the renderers. For that, after a script has built the program, run in `spikes/gui`, on an
 unlocked screen that is awake (on macOS, `caffeinate -du` in front of each command sees to that):
 
     ./target/release/gui-spike startup --runs 25
     ./target/release/gui-spike frames --runs 20 --size 1600x1000
+
+On the Mac above, that size gives a window of 3024 x 1832 pixels, the most one can have there.

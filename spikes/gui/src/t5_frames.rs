@@ -120,14 +120,20 @@ fn parent(runs: usize, sizes: &[String], renderers: &[String], probe: bool) {
                     name, s.median, s.min, s.max
                 );
             }
-            let over: f64 = results
-                .iter()
-                .filter(|(n, _)| n.ends_with("frames over 25 ms"))
-                .flat_map(|(_, v)| v)
-                .sum();
+            let total = |metric: &str| -> f64 {
+                results
+                    .iter()
+                    .filter(|(n, _)| n.ends_with(metric) || n.contains(&format!("{metric} ")))
+                    .flat_map(|(_, v)| v)
+                    .sum()
+            };
             report::info(
                 &format!("{renderer} {size}"),
-                format!("{over} frames over 25 ms in {runs} runs"),
+                format!(
+                    "{} frames over 25 ms and {} over 1.5 refreshes in {runs} runs",
+                    total("frames over 25 ms"),
+                    total("late frames")
+                ),
             );
         }
     }
@@ -153,6 +159,8 @@ struct Run {
     /// The list operation whose frame is awaited.
     op: Cell<Option<usize>>,
     seen: Rc<Seen>,
+    /// One refresh of the screen the window is on, in milliseconds.
+    refresh: Cell<f64>,
 }
 
 /// What has happened to the window, to say what a run that stops was waiting for.
@@ -162,6 +170,8 @@ struct Seen {
     redraws: Cell<u32>,
     /// Frames noticed by the probe.
     probed: Cell<u32>,
+    /// The renderer has drawn the window at least once.
+    first: Cell<bool>,
     occluded: Cell<bool>,
 }
 
@@ -258,6 +268,7 @@ fn child(renderer: &str, size: (f32, f32), probe: bool) {
         frame: Cell::new(0),
         op: Cell::new(None),
         seen: seen.clone(),
+        refresh: Cell::new(1000.0 / 60.0),
     });
     RUN.with(|r| *r.borrow_mut() = Some(run));
 
@@ -281,6 +292,7 @@ fn child(renderer: &str, size: (f32, f32), probe: bool) {
     let requested = redraw.clone();
     let drawing = seen.clone();
     ui.on_probe(move |request| {
+        drawing.first.set(true);
         // 0 is the value before the first input.
         if by_probe && request > 0 {
             drawing.probed.set(drawing.probed.get() + 1);
@@ -289,22 +301,34 @@ fn child(renderer: &str, size: (f32, f32), probe: bool) {
         }
         slint::Color::default()
     });
-    // A window that another one covers completely is not drawn on macOS.
-    #[cfg(target_os = "macos")]
-    ui.window().with_winit_window(|w| {
-        w.set_window_level(slint::winit_030::winit::window::WindowLevel::AlwaysOnTop)
-    });
 
     later(800, || {
         with_run(|run| {
             if let Some(ui) = run.ui.upgrade() {
+                // A window that another one covers completely is not drawn on macOS, so the app
+                // is made the active one and the window kept above the others.
+                #[cfg(target_os = "macos")]
+                ui.window().with_winit_window(|w| {
+                    use slint::winit_030::winit::window::WindowLevel;
+                    w.set_window_level(WindowLevel::AlwaysOnTop);
+                    w.focus_window();
+                });
                 ui.invoke_focus_list();
                 let size = ui.window().size();
+                let rate = ui
+                    .window()
+                    .with_winit_window(|w| w.current_monitor()?.refresh_rate_millihertz())
+                    .flatten()
+                    .filter(|&millihertz| millihertz > 0);
+                if let Some(millihertz) = rate {
+                    run.refresh.set(1_000_000.0 / f64::from(millihertz));
+                }
                 println!(
-                    "WINDOW {}x{} physical at scale {}",
+                    "WINDOW {}x{} physical at scale {}, refresh {:.1} ms",
                     size.width,
                     size.height,
-                    ui.window().scale_factor()
+                    ui.window().scale_factor(),
+                    run.refresh.get()
                 );
             }
             step(run);
@@ -339,8 +363,9 @@ fn waiting_for() -> String {
                 .with_winit_window(|w| (w.has_focus(), w.is_visible()))
         });
         text = format!(
-            " waiting for {what} ({input}); winit redraw requests {}, probed frames {}, occluded {}, \
-             (focused, visible) {state:?}",
+            " waiting for {what} ({input}); first frame drawn {}, winit redraw requests {}, \
+             probed frames {}, occluded {}, (focused, visible) {state:?}",
+            run.seen.first.get(),
             run.seen.redraws.get(),
             run.seen.probed.get(),
             run.seen.occluded.get(),
@@ -452,7 +477,11 @@ fn frame_done() {
             step(run);
             return;
         }
-        summarise(SCENARIOS[run.scenario.get()], &run.samples.borrow());
+        summarise(
+            SCENARIOS[run.scenario.get()],
+            &run.samples.borrow(),
+            run.refresh.get(),
+        );
         run.samples.borrow_mut().clear();
         run.frame.set(0);
         run.last.set(None);
@@ -465,7 +494,7 @@ fn frame_done() {
     });
 }
 
-fn summarise(name: &str, samples: &[Sample]) {
+fn summarise(name: &str, samples: &[Sample], refresh: f64) {
     let finite = |pick: fn(&Sample) -> f64| -> Vec<f64> {
         samples.iter().map(pick).filter(|v| v.is_finite()).collect()
     };
@@ -490,6 +519,11 @@ fn summarise(name: &str, samples: &[Sample]) {
     println!(
         "VALUE {name}: frames over 25 ms {}",
         gaps.iter().filter(|&&v| v > 25.0).count()
+    );
+    // 25ms is one dropped frame at 60Hz but two at 120Hz, so count against the screen as well.
+    println!(
+        "VALUE {name}: late frames {}",
+        gaps.iter().filter(|&&v| v > refresh * 1.5).count()
     );
 }
 

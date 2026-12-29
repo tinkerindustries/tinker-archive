@@ -11,6 +11,7 @@ mod t1_drop;
 mod t2_dragout;
 #[cfg(target_os = "macos")]
 mod t3_openfile;
+mod t5_behind;
 mod t5_frames;
 mod t6_snap;
 mod t6_startup;
@@ -39,6 +40,7 @@ fn main() {
         #[cfg(any(windows, target_os = "macos"))]
         "dragout" => t2_dragout::main(&args),
         "frames" => t5_frames::main(&args),
+        "behind" => t5_behind::main(&args),
         "startup" => t6_startup::main(&args),
         "snap" => t6_snap::main(&args),
         "focus" => t9_focus::main(&args),

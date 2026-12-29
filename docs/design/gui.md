@@ -954,6 +954,7 @@ screen. On macOS the spike's script has run; its timings have not.
 | Windows text size | Neither Slint nor winit reads it. Zooming the window works ([section 16](#16-platforms)) | Ran at 1.5 |
 | Display scale | The window redraws at 100, 150 and 200% when told the scale changed | Ran. A move between two real screens was not tried |
 | Software renderer | Ignores `transform-rotation`. Draws the sheet's shadow | Ran: snapshots compared with FemtoVG's |
+| Drawing on macOS | Slint draws from a `CADisplayLink`, not from winit's redraw request, so nothing can hook frames through that. Drawing does not depend on the app being active or the window focused. A window that cannot be seen at all is not drawn, and catches up when it can ([report](gui-spike.md#is-the-window-redrawn-when-it-is-not-in-front)) | Confirmed in source. Not yet measured |
 | Taskbar or Dock progress | Not in Slint | Left out of the first version |
 
 **Choices:** winit backend, not Qt (Qt would add a large dependency with its own licence duties, only for dragging).
@@ -970,8 +971,8 @@ platform.
   about equal, with 6 frames over 25ms against 10. Measured through Xwayland, not native Wayland, on one screen at scale 1
   ([results](gui-spike.md#linux)). High-DPI is not measured, so the one place that chooses must be able to take the
   number of physical pixels into account.
-- **macOS: not decided.** Start-up and 1600 x 1000 frame times with each renderer decide it. The Mac has a Retina screen,
-  so the same window is four times the pixels.
+- **macOS: not decided.** Start-up favours software, 139ms warm against FemtoVG's 266ms on an M5
+  ([results](gui-spike.md#6-start-to-first-frame)). Frame times in a window that fills a Retina screen decide it.
 
 `unstable-winit-030` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
 winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. Keep each behind a small trait
@@ -983,7 +984,7 @@ Do this before the rest of phase 5, in a throwaway branch. It needs no engine, s
 can use a stand-in window, and test 4 a delay in place of staging. Record each result in the phase's PR.
 
 It has run on Windows, tests 1, 5, 6 and 8 on Linux, and tests 1, 2, 3, 7 and 8 on macOS. [The report](gui-spike.md)
-has each result and the hand tests still to do. The macOS timings are still to come.
+has each result and the hand tests still to do. macOS start-up has been timed, and its frame times are still to come.
 
 | # | Test | If it fails |
 |---|---|---|

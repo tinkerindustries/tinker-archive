@@ -1,5 +1,6 @@
 #!/bin/bash
-# Tests 1, 2, 3 and 7 of docs/design/gui.md section 22 on macOS, plus the single-instance self-test.
+# Tests 1, 2, 3 and 7 of docs/design/gui.md section 22 on macOS, the single-instance self-test, and
+# whether a window that is not in front is still redrawn.
 #
 #     spikes/gui/scripts/run-macos.sh
 #
@@ -115,6 +116,7 @@ PLIST
     run "Tests 2 and 4: dragging out" dragout --auto
     test3
     run "Test 7: what VoiceOver is given" a11y
+    run "Drawing while not in front" behind
     run "Test 8 (extra): a second launch hands over" second --selftest
     echo
     echo "NEEDS HANDS see the hand-test list in docs/design/gui-spike.md for what only a person can do"

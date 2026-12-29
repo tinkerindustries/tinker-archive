@@ -17,6 +17,7 @@ the parts listed in the report.
 | `dragout` | 2, 4 | A window to drag rows out of by hand |
 | `openfile` | 3 | macOS only, run as a bundle by `scripts/run-macos.sh` |
 | `frames [--renderer femtovg] [--size 720x540] [--probe]` | 5 | Frame times with 100,000 rows |
+| `behind [--renderer femtovg]` | | Whether a window that is covered or not active is still redrawn |
 | `startup` | 6 | Start to first frame, both renderers |
 | `snap <renderer> <folder>` | 6 | Saves the window's pixels, to compare the renderers |
 | `a11y` | 7 | Reads the UI Automation (Windows) or NSAccessibility (macOS) tree |
