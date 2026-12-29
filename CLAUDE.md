@@ -18,5 +18,7 @@ Read `docs/PLAN.md` before changing anything: it holds the architecture, the saf
     cargo clippy --workspace --all-targets --locked -- -D warnings
     cargo test --workspace --locked
 
+There is no CI, by choice. Do not add GitHub Actions. See "Validation" in `docs/PLAN.md`.
+
 ## Workflow
 One branch and one PR into `main` per phase, squash merged. Update the phase's status in `docs/PLAN.md` in the same PR.
