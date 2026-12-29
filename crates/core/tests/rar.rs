@@ -79,20 +79,47 @@ fn first_error(
     }
 }
 
+/// A line of the record as this system can find it: Windows keeps times to
+/// 100 ns, and drops what is finer.
+fn as_kept_here(line: &str) -> String {
+    if cfg!(windows)
+        && let Some(at) = line.find(" time=").map(|at| at + 1)
+    {
+        let end = line[at..]
+            .find(' ')
+            .map_or(line.len(), |length| at + length);
+        let time = &line[at..end];
+        if time.ends_with('Z') && time.contains('.') {
+            return format!("{}00Z{}", &line[..end - 3], &line[end..]);
+        }
+    }
+    line.to_owned()
+}
+
 #[test]
 fn every_sample_gives_what_is_recorded() {
     let record = data().join("expected.txt");
     let found: String = archives().iter().map(|name| describe(name)).collect();
+    let expected = fs::read_to_string(&record).unwrap();
     if std::env::var_os("TKA_BLESS").is_some() {
-        fs::write(&record, &found).unwrap();
+        // A line that only lacks what this system drops is left as it was.
+        // Times in new samples are best recorded on Linux or macOS.
+        let finer: BTreeMap<String, &str> = expected
+            .lines()
+            .map(|line| (as_kept_here(line), line))
+            .collect();
+        let blessed: String = found
+            .lines()
+            .map(|line| format!("{}\n", finer.get(line).unwrap_or(&line)))
+            .collect();
+        fs::write(&record, blessed).unwrap();
         return;
     }
-    let expected = fs::read_to_string(&record).unwrap();
     // Sample by sample, so that a failure says which.
     let split = |text: &str| -> Vec<String> {
         text.split("== ")
             .skip(1)
-            .map(|part| part.replace('\r', ""))
+            .map(|part| part.lines().map(|line| as_kept_here(line) + "\n").collect())
             .collect()
     };
     let (expected, found) = (split(&expected), split(&found));

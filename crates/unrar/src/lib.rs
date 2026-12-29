@@ -289,34 +289,35 @@ fn path_from_units(units: &[u32]) -> PathBuf {
     decode(units).text.into()
 }
 
-/// UnRAR's wide strings are UTF-16 on Windows and code points elsewhere.
+/// Reads one of UnRAR's wide strings. Its units are UTF-16 on Windows and code
+/// points elsewhere, except that a RAR 4 name stored as Unicode is decoded into
+/// UTF-16 everywhere. So surrogate pairs are joined on every system.
 fn decode(units: &[u32]) -> Name {
     let mut exact = true;
-    let mut replace = || {
-        exact = false;
-        char::REPLACEMENT_CHARACTER
-    };
-    let text = if cfg!(windows) {
-        char::decode_utf16(units.iter().map(|&u| u as u16))
-            .map(|c| c.unwrap_or_else(|_| replace()))
-            .collect()
-    } else {
-        units
-            .iter()
-            .map(|&u| char::from_u32(u).unwrap_or_else(&mut replace))
-            .collect()
-    };
+    let mut text = String::with_capacity(units.len());
+    let mut units = units.iter().copied().peekable();
+    while let Some(unit) = units.next() {
+        let low =
+            units.next_if(|low| (0xD800..0xDC00).contains(&unit) && (0xDC00..0xE000).contains(low));
+        let point = match low {
+            Some(low) => 0x10000 + ((unit - 0xD800) << 10) + (low - 0xDC00),
+            None => unit,
+        };
+        text.push(char::from_u32(point).unwrap_or_else(|| {
+            exact = false;
+            char::REPLACEMENT_CHARACTER
+        }));
+    }
     Name { text, exact }
 }
 
+/// A password goes to UnRAR as UTF-16 on every system. It makes the keys of
+/// RAR 3 and 4 from the low 16 bits of each unit, and joins surrogate pairs
+/// again where it wants UTF-8, for RAR 5.
 fn password_units(password: &str) -> Zeroizing<Vec<u32>> {
     // Sized once, so that no copy is left behind by growing.
     let mut units = Zeroizing::new(Vec::with_capacity(password.len()));
-    if cfg!(windows) {
-        units.extend(password.encode_utf16().map(u32::from));
-    } else {
-        units.extend(password.chars().map(u32::from));
-    }
+    units.extend(password.encode_utf16().map(u32::from));
     units.truncate(MAX_PASSWORD);
     units
 }
@@ -728,4 +729,33 @@ pub struct OpenError {
     pub error: Error,
     /// The headers are encrypted: UnRAR asked for a password.
     pub asked_password: bool,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surrogate_pairs_are_joined_and_code_points_kept() {
+        let name = |units: &[u32]| decode(units);
+        let exact = |text: &str| Name {
+            text: text.to_owned(),
+            exact: true,
+        };
+        // "a𝐀é" as UTF-16 and as code points.
+        assert_eq!(name(&[0x61, 0xD835, 0xDC00, 0xE9]), exact("a𝐀é"));
+        assert_eq!(name(&[0x61, 0x1D400, 0xE9]), exact("a𝐀é"));
+        // Half a pair is not a character, wherever it stands.
+        for units in [&[0xD835, 0x61][..], &[0x61, 0xD835], &[0xDC00, 0x61]] {
+            let found = name(units);
+            assert!(!found.exact, "{units:x?}");
+            assert_eq!(found.text.chars().count(), 2, "{units:x?}");
+            assert!(found.text.contains('\u{fffd}') && found.text.contains('a'));
+        }
+    }
+
+    #[test]
+    fn a_password_is_utf16_on_every_system() {
+        assert_eq!(password_units("a𝐀é")[..], [0x61, 0xD835, 0xDC00, 0xE9]);
+    }
 }
