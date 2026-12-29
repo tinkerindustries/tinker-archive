@@ -10,9 +10,13 @@ use std::sync::atomic::Ordering;
 use crate::archive::{Archive, Outcome, Selection, run};
 use crate::entry::Entry;
 use crate::error::{Error, Limit, Result, UnsafeReason};
-use crate::job::JobContext;
-use crate::safety;
-use crate::sink::{Limits, Plan, Report, Sink, SinkOptions, check_size, plan, same_name_key};
+use crate::job::{JobContext, Warning};
+use crate::names;
+use crate::placement::TopItems;
+use crate::sink::{
+    LateFolder, Limits, Placed, Plan, Report, Sink, SinkOptions, Source, check_size, free_space,
+    plan_entry,
+};
 
 /// Where an archive is extracted.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,69 +39,53 @@ pub enum Destination {
         /// The folder to use for several items, usually [`folder_name`].
         folder: OsString,
     },
+    /// Into `base` without merging with anything there: what appears in it is
+    /// new, under the next free name if the one wanted is taken (`name (1)`).
+    ///
+    /// A single top-level item goes straight into `base`; several go into
+    /// `folder`. [`TopItems`](crate::TopItems) says beforehand which it will be.
+    /// A forward-only archive is still read only once: a second top-level name
+    /// moves the first item into the folder.
+    Unused {
+        /// The folder the user chose.
+        base: PathBuf,
+        /// The folder to use for several items, usually [`archive_name`].
+        ///
+        /// [`archive_name`]: crate::archive_name
+        folder: OsString,
+        /// Put everything in `folder`, even a single item. A folder of that very
+        /// name is not put inside another.
+        always_folder: bool,
+    },
 }
 
-/// Suffixes that belong to the format and not to the name.
-const SUFFIXES: [&str; 11] = [
-    ".tar.gz", ".tgz", ".tar", ".gz", ".zip", ".7z", ".rar", ".zip.001", ".7z.001", ".r00", ".z01",
-];
-
-/// The folder to use for `archive` in `base`: its file name without the archive
-/// suffix. `-extracted` is added if Windows reserves that name or a file
-/// already has it.
+/// The folder to use for `archive` in `base`: its [`archive_name`], with
+/// `-extracted` added if a file already has that name.
+///
+/// [`archive_name`]: crate::archive_name
 pub fn folder_name(archive: &Path, base: &Path) -> OsString {
-    let name = archive.file_name().unwrap_or_default().as_encoded_bytes();
-    let mut stem = &name[..name.len() - suffix_length(name)];
-    while let [rest @ .., b'.' | b' '] = stem {
-        stem = rest;
+    let mut folder = names::archive_name(archive);
+    let taken = fs::symlink_metadata(base.join(&folder)).is_ok_and(|m| !m.is_dir());
+    // A reserved name has it already.
+    let added = folder.as_encoded_bytes().ends_with(b"-extracted");
+    if taken && !added {
+        folder.push("-extracted");
     }
-    let mut folder = if stem.is_empty() {
-        b"archive".to_vec()
-    } else {
-        stem.to_vec()
-    };
-    let reserved = safety::is_reserved_device_name(&String::from_utf8_lossy(&folder));
-    let taken =
-        fs::symlink_metadata(base.join(safety::os_name(&folder))).is_ok_and(|m| !m.is_dir());
-    if reserved || taken {
-        folder.extend_from_slice(b"-extracted");
-    }
-    safety::os_name(&folder)
-}
-
-fn suffix_length(name: &[u8]) -> usize {
-    let ends_with = |suffix: &[u8]| {
-        name.len() >= suffix.len() && name[name.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
-    };
-    if ends_with(b".rar")
-        && let Some(part) = volume_number(&name[..name.len() - 4])
-    {
-        return part + 4;
-    }
-    let known = SUFFIXES
-        .iter()
-        .filter(|suffix| ends_with(suffix.as_bytes()))
-        .map(|suffix| suffix.len())
-        .max();
-    // Otherwise the last extension. A leading dot does not start one.
-    known.unwrap_or_else(|| match name.iter().rposition(|&b| b == b'.') {
-        Some(dot) if dot > 0 => name.len() - dot,
-        _ => 0,
-    })
-}
-
-/// The length of a trailing `.partN`.
-fn volume_number(name: &[u8]) -> Option<usize> {
-    let digits = name.iter().rev().take_while(|b| b.is_ascii_digit()).count();
-    let before = name.len().checked_sub(digits + 5)?;
-    let marked = digits > 0 && name[before..before + 5].eq_ignore_ascii_case(b".part");
-    marked.then_some(digits + 5)
+    folder
 }
 
 /// Extracts the selected entries of `archive` to `destination`.
 ///
 /// Links are made and folder metadata applied at the end. Everything that
 /// happened is in the [`Outcome`].
+///
+/// With a [`Journal`](crate::Journal) that has been used for this archive
+/// before, `destination` is ignored: the job carries on where that one left off.
+///
+/// An archive that [lists cheaply](Archive::lists_cheaply) is listed first, and
+/// once: if what it declares is over a limit nothing is written, if it declares
+/// more than the free space there is a [`Warning::LowSpace`], and the same
+/// listing says where things go.
 pub fn extract(
     archive: &mut dyn Archive,
     destination: &Destination,
@@ -105,14 +93,83 @@ pub fn extract(
     options: SinkOptions,
     job: &JobContext,
 ) -> Outcome {
+    let earlier = options
+        .journal
+        .as_ref()
+        .and_then(|journal| journal.placed(&Source::of(&*archive)));
+    let survey = if archive.lists_cheaply() && archive.path().is_some() {
+        // Only choosing a folder needs the names, which depend on where links
+        // point.
+        let read = match destination {
+            Destination::Auto { .. } | Destination::Unused { .. } if earlier.is_none() => {
+                Read::Whole
+            }
+            _ => Read::Sizes,
+        };
+        match top_names(archive, selection, &options, job, read) {
+            Ok(survey) => {
+                // A job being continued has written part of that already.
+                if earlier.is_none() {
+                    warn_low_space(destination, survey.bytes, job);
+                }
+                Some(survey)
+            }
+            Err(error) => return failed(error),
+        }
+    } else {
+        None
+    };
+    if let Some(placed) = earlier {
+        return resume(archive, &placed, selection, options, job);
+    }
     match destination {
         Destination::Folder(folder) => into(archive, folder, selection, options, job),
         Destination::Named { base, folder } => {
             into_named(archive, base, folder, selection, options, job)
         }
-        Destination::Auto { base, folder } => {
-            automatic(archive, base, folder, selection, options, job)
+        Destination::Auto { base, folder } => match survey {
+            Some(survey) if survey.items.several() => {
+                into_named(archive, base, folder, selection, options, job)
+            }
+            Some(_) => into(archive, base, selection, options, job),
+            None => automatic(archive, base, folder, selection, options, job),
+        },
+        Destination::Unused {
+            base,
+            folder,
+            always_folder,
+        } => {
+            let wanted = (base.as_path(), folder.as_os_str(), *always_folder);
+            let listed = survey.map(|survey| survey.items);
+            unused(archive, wanted, listed, selection, options, job)
         }
+    }
+}
+
+/// Compares what the archive says it needs with what is free where it goes.
+fn warn_low_space(destination: &Destination, needed: u64, job: &JobContext) {
+    let path = match destination {
+        Destination::Folder(folder) => folder.clone(),
+        Destination::Named { base, folder } => base.join(folder),
+        // A folder made in the base is on the same file system.
+        Destination::Auto { base, .. } | Destination::Unused { base, .. } => base.clone(),
+    };
+    // What does not exist yet will be made on its parent's file system.
+    let free = path
+        .ancestors()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                Path::new(".")
+            } else {
+                p
+            }
+        })
+        .find(|p| p.is_dir())
+        .and_then(free_space);
+    if let Some(free) = free
+        && needed > free
+    {
+        job.warn(Warning::LowSpace { needed, free });
     }
 }
 
@@ -213,6 +270,18 @@ fn failed(error: Error) -> Outcome {
     }
 }
 
+/// A sink that writes under `folder`, what `archive` gives it.
+fn sink_for(
+    archive: &dyn Archive,
+    folder: &Path,
+    options: SinkOptions,
+    job: &JobContext,
+) -> Result<Sink> {
+    let mut sink = Sink::extract(folder, options, job)?;
+    sink.reading(archive);
+    Ok(sink)
+}
+
 fn into(
     archive: &mut dyn Archive,
     folder: &Path,
@@ -220,7 +289,7 @@ fn into(
     options: SinkOptions,
     job: &JobContext,
 ) -> Outcome {
-    match Sink::extract(folder, options, job) {
+    match sink_for(archive, folder, options, job) {
         Ok(sink) => run(archive, job, selection, sink),
         Err(error) => failed(error),
     }
@@ -244,6 +313,25 @@ fn into_named(
     into(archive, &path, selection, options, job)
 }
 
+/// Extracts into a new folder in `base`, under the next free name from
+/// `folder`.
+fn into_new(
+    archive: &mut dyn Archive,
+    base: &Path,
+    folder: &OsStr,
+    selection: &Selection,
+    options: SinkOptions,
+    job: &JobContext,
+) -> Outcome {
+    match sink_for(archive, base, options, job) {
+        Ok(sink) => {
+            sink.use_new_folder(folder);
+            run(archive, job, selection, sink)
+        }
+        Err(error) => failed(error),
+    }
+}
+
 fn automatic(
     archive: &mut dyn Archive,
     base: &Path,
@@ -257,8 +345,8 @@ fn automatic(
         return into_named(archive, base, folder, selection, options, job);
     }
     if !archive.lists_cheaply() {
-        let top = match top_names(archive, selection, &options, job, 1) {
-            Ok(names) => names.into_iter().next(),
+        let top = match top_names(archive, selection, &options, job, Read::First) {
+            Ok(survey) => survey.items.first().map(|top| top.name.clone()),
             Err(error) => return failed(error),
         };
         let Some(top) = top else {
@@ -266,17 +354,80 @@ fn automatic(
         };
         let exists = |name: &OsStr| fs::symlink_metadata(base.join(name)).is_ok();
         if !exists(&top) && !exists(folder) {
-            return placing_late(archive, base, folder, selection, options, job);
+            let late = LateFolder {
+                folder: folder.to_owned(),
+                new: None,
+            };
+            return placing_late(archive, base, late, selection, options, job);
         }
     }
-    match top_names(archive, selection, &options, job, 2) {
-        Ok(names) if names.len() > 1 => into_named(archive, base, folder, selection, options, job),
+    match top_names(archive, selection, &options, job, Read::Second) {
+        Ok(survey) if survey.items.several() => {
+            into_named(archive, base, folder, selection, options, job)
+        }
         Ok(_) => into(archive, base, selection, options, job),
         Err(error) => failed(error),
     }
 }
 
-/// The first `wanted` distinct top-level names that extraction would write.
+fn unused(
+    archive: &mut dyn Archive,
+    (base, folder, always_folder): (&Path, &OsStr, bool),
+    listed: Option<TopItems>,
+    selection: &Selection,
+    options: SinkOptions,
+    job: &JobContext,
+) -> Outcome {
+    // A stream cannot be extracted again if a move fails.
+    if archive.path().is_none() {
+        return into_new(archive, base, folder, selection, options, job);
+    }
+    // Not listed beforehand: it can only be read forwards.
+    let Some(items) = listed else {
+        let late = LateFolder {
+            folder: folder.to_owned(),
+            new: Some(always_folder),
+        };
+        return placing_late(archive, base, late, selection, options, job);
+    };
+    let Some(first) = items.first() else {
+        // Nothing to write, and so nothing to make.
+        return into(archive, base, selection, options, job);
+    };
+    if items.several() || !items.lands_directly(folder, always_folder) {
+        return into_new(archive, base, folder, selection, options, job);
+    }
+    match sink_for(archive, base, options, job) {
+        Ok(sink) => {
+            sink.pend_top(&first.name);
+            run(archive, job, selection, sink)
+        }
+        Err(error) => failed(error),
+    }
+}
+
+/// How far to read a listing.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read {
+    /// Until the first top-level name.
+    First,
+    /// Until a second name shows there are several.
+    Second,
+    /// All of it, for the names and the sizes.
+    Whole,
+    /// All of it for the sizes alone, with [`Archive::list_sizes`].
+    Sizes,
+}
+
+/// What a listing says extraction would write.
+struct Survey {
+    /// The names at the top, as far as they were read.
+    items: TopItems,
+    /// The declared sizes of the entries read, together.
+    bytes: u64,
+}
+
+/// Reads what extraction would write from the listing.
 ///
 /// A listing that fails still gives what it saw: extraction will run into the
 /// same trouble and report it.
@@ -285,61 +436,86 @@ fn top_names(
     selection: &Selection,
     options: &SinkOptions,
     job: &JobContext,
-    wanted: usize,
-) -> Result<Vec<OsString>> {
-    let mut names: Vec<(Vec<u8>, OsString)> = Vec::new();
+    read: Read,
+) -> Result<Survey> {
+    let mut items = TopItems::new();
     let mut declared = Declared::new(&options.limits, archive, true);
     let mut exceeded = None;
     let progress = job.progress().clone();
     let cheap = archive.lists_cheaply();
-    let listed = archive.list(job, &mut |entry| {
-        let selected = selection.contains(entry);
-        let read = progress.input_done.load(Ordering::Relaxed);
+    let mut visit = |entry: &Entry| {
+        let selected =
+            selection.contains(entry) && !options.leaves_out(entry) && !options.outside(entry);
+        let input = progress.input_done.load(Ordering::Relaxed);
         // What a stream skips is decoded all the same.
-        if let Err(error) = declared.add(entry, read, selected || !cheap) {
+        if let Err(error) = declared.add(entry, input, selected || !cheap) {
             exceeded = Some(error);
             return ControlFlow::Break(());
         }
         if !selected {
             return ControlFlow::Continue(());
         }
-        if let Plan::Go(planned) = plan(entry, options.strip_components)
-            && let Some(name) = planned.components.first()
+        if read != Read::Sizes
+            && let Plan::Go(planned) = plan_entry(entry, options)
         {
-            let key = same_name_key(name);
-            if names.iter().all(|(seen, _)| *seen != key) {
-                names.push((key, name.clone()));
-            }
+            items.note(&planned.components, planned.is_directory);
         }
-        if names.len() < wanted {
-            ControlFlow::Continue(())
-        } else {
+        let done = match read {
+            Read::First => items.first().is_some(),
+            Read::Second => items.several(),
+            Read::Whole | Read::Sizes => false,
+        };
+        if done {
             ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
         }
-    });
+    };
+    let listed = if read == Read::Sizes {
+        archive.list_sizes(job, &mut visit)
+    } else {
+        archive.list(job, &mut visit)
+    };
     match (listed, exceeded) {
         // Declared sizes or counts are over a limit: write nothing.
         (_, Some(error)) => Err(error),
         (Err(Error::Cancelled), None) => Err(Error::Cancelled),
-        _ => Ok(names.into_iter().map(|(_, name)| name).collect()),
+        _ => Ok(Survey {
+            items,
+            bytes: declared.total,
+        }),
     }
 }
 
-/// Writes straight to `base`, moving into `folder` if a second top-level name
-/// turns up, so that the archive is read only once.
+/// Writes straight to `base`, moving into the archive's folder if a second
+/// top-level name turns up, so that the archive is read only once.
 fn placing_late(
     archive: &mut dyn Archive,
     base: &Path,
-    folder: &OsStr,
+    late: LateFolder,
     selection: &Selection,
     options: SinkOptions,
     job: &JobContext,
 ) -> Outcome {
-    let sink = match Sink::extract(base, options.clone(), job) {
+    let sink = match sink_for(archive, base, options.clone(), job) {
         Ok(sink) => sink,
         Err(error) => return failed(error),
     };
-    sink.place_late(folder.to_owned());
+    sink.place_late(late.clone());
+    run_late(archive, base, &late, sink, selection, options, job)
+}
+
+/// Runs a sink with a decision still to come, and starts again straight into
+/// the folder if the move there failed.
+fn run_late(
+    archive: &mut dyn Archive,
+    base: &Path,
+    late: &LateFolder,
+    sink: Sink,
+    selection: &Selection,
+    options: SinkOptions,
+    job: &JobContext,
+) -> Outcome {
     let extraction = archive.extract(job, selection, &sink);
     if !sink.restart_requested() {
         return sink.finish(extraction);
@@ -348,7 +524,31 @@ fn placing_late(
     if let Some(observer) = &options.observer {
         observer.restarted();
     }
-    into_named(archive, base, folder, selection, options, job)
+    if late.new.is_some() {
+        into_new(archive, base, &late.folder, selection, options, job)
+    } else {
+        into_named(archive, base, &late.folder, selection, options, job)
+    }
+}
+
+/// Carries on a job that the journal remembers.
+fn resume(
+    archive: &mut dyn Archive,
+    placed: &Placed,
+    selection: &Selection,
+    options: SinkOptions,
+    job: &JobContext,
+) -> Outcome {
+    let base = &placed.destination;
+    let sink = match sink_for(archive, base, options.clone(), job) {
+        Ok(sink) => sink,
+        Err(error) => return failed(error),
+    };
+    sink.resume(placed);
+    match &placed.late {
+        Some(late) => run_late(archive, base, late, sink, selection, options, job),
+        None => run(archive, job, selection, sink),
+    }
 }
 
 #[cfg(test)]

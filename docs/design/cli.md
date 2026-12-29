@@ -757,7 +757,7 @@ it ends the archive or only the entry. If both, the exit code is given for each.
 | `exists` | entry | 1 | `already exists`; `a folder with that name already exists`; `a file is in the way` | `choose with --overwrite replace, skip or rename`; for the other two `move it away, or choose another folder with -o` |
 | `no_match` | run, archive | 1 | `no entry matches {pattern}`; `nothing is left after removing {n} leading folders` | `run: tka l {archive}`, see [Selecting entries](#selecting-entries); `use a smaller --strip-components` |
 | `no_space` | archive | 3 | `the disk is full` | `free some space, or choose another disk with -o` |
-| `io` | entry, archive | 1, 3 | `{path}: cannot {read, write, create, remove} ({system message})` | `check that you have access`, `choose another folder with -o`, or none |
+| `io` | entry, archive | 1, 3 | `{path}: cannot {read, write, create, remove} ({system message})` | `check that you have access`, `choose another folder with -o`, or none. When it is the name that is refused: `this disk cannot hold that name. Leave the file out with -e, or use -o on a disk with another file system` |
 
 Reasons for unsafe names: `it points outside the folder`, `it is an absolute path`, `it names a drive or device`,
 `it contains a colon`, `it is a name Windows reserves`, `it ends in a dot or space`,
@@ -871,6 +871,27 @@ available from stdin.
 break the single-folder rule for almost every ZIP made on a Mac. So for ZIP, `x` leaves out a top-level `__MACOSX/` and
 says so: `; 12 macOS metadata files left out`. `l` and `t` still include it. Any `-i` pattern that matches it brings it
 back, such as `-i "**"`.
+
+**AppleDouble files in tar and ZIP.** The tar of macOS, and `ditto` when it makes a ZIP without `--sequesterRsrc`, keep a
+file's extended attributes in an AppleDouble file of its own, `._name`, beside `name`. These are left out in the same way,
+with the same words and the same ways back. To be taken for one, an entry must be all of this:
+
+- a file named `._name`,
+- starting with the AppleDouble magic number and version 2, `00 05 16 07 00 02 00 00` (in a ZIP, stored or deflated, the
+  two ways the Mac's tools write it),
+- with its companion: `name` in the same folder. `._.` is the companion of its folder. In a tar, which is a stream, the
+  companion is the entry just before or just after; in a ZIP it has an entry anywhere in the archive.
+
+A file that only starts with `._` is extracted like any other. So is a real AppleDouble file with nothing beside it,
+such as one archived on its own, because it may be all there is of that file, and an encrypted one in a ZIP, because
+telling would take the password. tka reads such an entry of a tar before it decides, up to 4 MiB of it. A larger one is
+left out only if `name` comes before it.
+
+**Over 4 GB without ZIP64.** macOS, current versions included, writes such ZIPs, with offsets and sizes cut modulo 2^32.
+tka reads them where every number can be recovered, and refuses an entry that stays in doubt.
+
+**Not restored.** Extended attributes, from any format, as with unzip. The quarantine mark, which is passed on from the
+archive, is the exception.
 
 **Links on Windows** need Developer Mode or administrator rights. Without them each link is a `link_not_permitted` error
 and the files are still extracted. tka does not copy the target instead, because the result would silently differ from

@@ -8,20 +8,48 @@ license.workspace = true
 repository.workspace = true
 publish.workspace = true
 
+[features]
+default = ["rar"]
+# Reading RAR, with the official UnRAR source, which has its own licence.
+# Without it everything else builds and is MIT-compatible.
+rar = ["dep:tinker-archive-unrar"]
+
 [dependencies]
+crc32fast.workspace = true
 flate2.workspace = true
 thiserror.workspace = true
 unicode-normalization.workspace = true
 zeroize.workspace = true
 
 # Phase 2 (ZIP): add ZIP dependencies directly below this line.
+aes = { version = "0.9", features = ["zeroize"] }
+bzip2 = "0.6"
+ctr = "0.10"
+deflate64 = "0.1.12"
+hmac = "0.13"
+libdeflater = "1.25"
+lzma-rust2 = { version = "0.27", default-features = false, features = ["std", "optimization"] }
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+sha1 = "0.11"
+zstd = { version = "0.14", default-features = false }
 
 # Phase 3 (7z): add 7z dependencies directly below this line.
+# sevenz-rust2 parses the headers only; the decoders are chosen and chained in formats/sevenz.
+sevenz-rust2 = { version = "0.30", default-features = false, features = ["aes256"] }
+ppmd-rust = "1.6"
+lz4_flex = { version = "0.14", default-features = false, features = ["std", "frame", "safe-decode", "checked-decode"] }
+brotli-decompressor = "6"
+# AES-256-CBC and the SHA-256 of 7z's key derivation. No primitive is written here.
+cbc = { version = "0.2", features = ["zeroize"] }
+sha2 = "0.11"
+# 7z also uses aes, bzip2, crc32fast, deflate64, lzma-rust2 and zstd, listed above.
 
 # Phase 4 (RAR): add RAR dependencies directly below this line.
+# Not MIT: see crates/unrar/LICENSE.md. Only the `rar` feature brings it in.
+tinker-archive-unrar = { workspace = true, optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { workspace = true, features = ["Win32_System_SystemInformation"] }
+windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_SystemInformation", "Win32_System_Time"] }
 
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
@@ -32,9 +60,6 @@ xattr = "1"
 [dev-dependencies]
 tempfile.workspace = true
 tinker-archive-testkit.workspace = true
-
-[target.'cfg(windows)'.dev-dependencies]
-windows-sys = { workspace = true, features = ["Win32_Storage_FileSystem"] }
 
 [lints]
 workspace = true

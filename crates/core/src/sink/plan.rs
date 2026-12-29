@@ -3,7 +3,8 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use crate::entry::{Entry, EntryKind};
+use super::SinkOptions;
+use crate::entry::{Entry, EntryKind, EntryPath};
 use crate::error::{Error, UnsafeReason};
 use crate::safety::{self, Rules};
 
@@ -28,7 +29,8 @@ pub(crate) enum Plan {
     Go(Planned),
     /// The destination itself, such as `./`.
     Root,
-    /// Nothing is left after stripping.
+    /// Outside the folder that paths are relative to, or nothing is left of it
+    /// after stripping.
     LeftOut,
     Refused(Error),
 }
@@ -36,21 +38,31 @@ pub(crate) enum Plan {
 /// Why extraction on this platform would refuse the entry by its name or link
 /// target.
 pub(crate) fn refusal(entry: &Entry) -> Option<UnsafeReason> {
-    match plan(entry, 0) {
-        Plan::Refused(Error::Unsafe(reason) | Error::UnsafeLink { reason, .. }) => Some(reason),
+    match try_plan(entry, 0, None) {
+        Err(Error::Unsafe(reason) | Error::UnsafeLink { reason, .. }) => Some(reason),
         _ => None,
     }
 }
 
-/// Applies the path rules, and drops `strip` leading components.
-pub(crate) fn plan(entry: &Entry, strip: usize) -> Plan {
-    match try_plan(entry, strip) {
+/// Applies the path rules, makes the path relative to
+/// [`SinkOptions::relative_to`] and drops
+/// [`SinkOptions::strip_components`] leading components.
+pub(crate) fn plan_entry(entry: &Entry, options: &SinkOptions) -> Plan {
+    let base = options.relative_to.as_ref();
+    match try_plan(entry, options.strip_components, base) {
         Ok(plan) => plan,
         Err(error) => Plan::Refused(error),
     }
 }
 
-fn try_plan(entry: &Entry, strip: usize) -> Result<Plan, Error> {
+/// What follows the components of `base` in `components`, or `None` if they do
+/// not start with them.
+fn below<'a, 'b>(components: &'b [&'a [u8]], base: &[&[u8]]) -> Option<&'b [&'a [u8]]> {
+    let (start, rest) = components.split_at_checked(base.len())?;
+    start.iter().zip(base).all(|(a, b)| a == b).then_some(rest)
+}
+
+fn try_plan(entry: &Entry, strip: usize, base: Option<&EntryPath>) -> Result<Plan, Error> {
     if let EntryKind::Other(what) = entry.kind {
         return Err(Error::UnsupportedEntry { what });
     }
@@ -66,10 +78,30 @@ fn try_plan(entry: &Entry, strip: usize) -> Result<Plan, Error> {
             Err(Error::Unsafe(UnsafeReason::EmptyName))
         };
     }
-    if all.len() <= strip {
+    let base = base.map(EntryPath::output_bytes);
+    let base = match &base {
+        // Nothing is below a folder that no entry could be in.
+        Some(base) => match safety::split_path(base, rules) {
+            Ok(base) => base,
+            Err(_) => return Ok(Plan::LeftOut),
+        },
+        None => Vec::new(),
+    };
+    let Some(below_base) = below(&all, &base) else {
+        return Ok(Plan::LeftOut);
+    };
+    // The folder itself is where the rest go.
+    if below_base.is_empty() {
+        return Ok(if is_directory {
+            Plan::Root
+        } else {
+            Plan::LeftOut
+        });
+    }
+    if below_base.len() <= strip {
         return Ok(Plan::LeftOut);
     }
-    let components = &all[strip..];
+    let components = &below_base[strip..];
     let join = |components: &[&[u8]]| -> PathBuf {
         components.iter().map(|c| safety::os_name(c)).collect()
     };
@@ -107,10 +139,11 @@ fn try_plan(entry: &Entry, strip: usize) -> Result<Plan, Error> {
                 return Err(unsafe_link(UnsafeReason::EmptyName));
             }
             // As tar does, the target loses the same folders as the link. One
-            // that has too few is then simply not found.
+            // that has too few, or is elsewhere, is then simply not found.
+            let target = below(&parts, &base).and_then(|parts| parts.get(strip..));
             Action::Hardlink {
                 at,
-                target: join(parts.get(strip..).unwrap_or_default()),
+                target: join(target.unwrap_or_default()),
             }
         }
         EntryKind::Other(what) => return Err(Error::UnsupportedEntry { what }),

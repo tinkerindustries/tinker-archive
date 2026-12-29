@@ -166,6 +166,7 @@ fn counted(outcome: &Outcome) -> Done {
         bytes: Some(report.bytes),
         skipped: report.skipped,
         renamed: report.renamed,
+        metadata_skipped: report.metadata_skipped,
         failed: report.failed + u64::from(fatal),
         ..Done::default()
     }
@@ -206,6 +207,8 @@ impl Session {
     fn sink_options(&self, current: &Current<'_>, archive: &dyn Archive) -> SinkOptions {
         let mut options = SinkOptions::for_archive(archive);
         options.limits = self.limits();
+        // Saying which entries to extract brings back what is otherwise left out.
+        options.skip_macos_metadata &= self.options.include.is_empty();
         options.protected.extend(self.protected.iter().cloned());
         options.observer = Some(Arc::new(self.events(current, None, false)));
         options
@@ -356,6 +359,12 @@ impl Session {
             }
             if report.renamed > 0 {
                 extra.push(format!("{} renamed", text::number(report.renamed)));
+            }
+            if report.metadata_skipped > 0 {
+                extra.push(format!(
+                    "{} left out",
+                    text::count(report.metadata_skipped, "macOS metadata file")
+                ));
             }
             let extra = if extra.is_empty() {
                 String::new()

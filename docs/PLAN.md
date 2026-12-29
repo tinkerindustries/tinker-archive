@@ -2,13 +2,14 @@
 
 ## Goal
 The fastest practical extractor for ZIP, tar, gzip, 7z and RAR, as a CLI and a desktop app on Windows, macOS and Linux.
-Extract only. MIT licensed.
+Extract only. MIT licensed, except the RAR component (`crates/unrar`), which has UnRAR's licence.
 
 Not in scope: creating or editing archives. Later candidates: xz, zstd, bzip2, then rarer formats (ISO, CAB, DMG)
 through an optional external 7-Zip library.
 
 ## Layout
     crates/core      tinker-archive-core: detection, types, safety, sink, scheduling, format backends
+    crates/unrar     tinker-archive-unrar: the official UnRAR source and a read-only wrapper; not MIT
     crates/cli       tinker-archive-cli: the `tka` binary
     crates/gui       tinker-archive-gui: the desktop app (phase 5)
     crates/testkit   fixtures and hostile-archive builders, never shipped
@@ -51,7 +52,8 @@ Phase 1 may refine the names, but must keep these properties:
 8. A failed or cancelled entry leaves no partial file behind.
 
 ## Performance rules
-- Independent work runs in parallel: ZIP entries, 7z blocks, non-solid RAR files.
+- Independent work runs in parallel: ZIP entries and 7z blocks. Not RAR files: UnRAR decodes one at a time in a process
+  (`docs/rar.md`).
 - Sequential streams are pipelined: one decoder feeds many writers through bounded, recycled buffers.
 - Small files are batched per worker. Creating and closing files is the bottleneck there, especially on Windows.
 - Memory is bounded by the budget, never by archive size.
@@ -66,12 +68,12 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 
 | # | Phase | Depends on | Status |
 |---|---|---|---|
-| 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | in review |
-| 2 | ZIP | 1 | todo |
-| 3 | 7z | 1 | todo |
-| 4 | RAR | 1 | todo |
-| 5a | Engine support for the app | 1 | todo |
-| 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) run on Windows and, in part, Linux and macOS |
+| 1 | Foundation: workspace, core contract, sink, tar, gzip, CLI | - | done |
+| 2 | ZIP | 1 | in review |
+| 3 | 7z | 1 | in review |
+| 4 | RAR | 1 | in review |
+| 5a | Engine support for the app | 1 | in review |
+| 5 | Desktop app | 1 to 4, 5a | todo; [spike](design/gui-spike.md) done, its hand tests remain |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | todo |
 | 7 | Packaging and shell integration | 5, 6 | todo |
 
@@ -98,22 +100,27 @@ archive.
 
 ### 2. ZIP
 Own central-directory reader and parallel extraction. `libdeflate` for entries that fit the buffer budget, `zlib-rs`
-streaming for larger ones. Stored, deflate, deflate64, bzip2, zstd and LZMA methods where an MIT-compatible decoder exists. ZIP64,
-AES and ZipCrypto, UTF-8 and CP437 names, data descriptors, prefixed data (self-extracting files), split archives or a
-clear error. Reject overlapping entries (the "better zip bomb").
+streaming for larger ones. Stored, deflate, deflate64, bzip2, zstd, LZMA and xz methods where an MIT-compatible
+decoder exists. ZIP64, AES and ZipCrypto, UTF-8 and CP437 names, data descriptors, prefixed data (self-extracting
+files), split archives or a clear error. Reject overlapping entries (the "better zip bomb").
 By default `tka x` leaves out the `__MACOSX/` folder that Finder adds, and says so in the result line.
 **Done when:** output matches 7-Zip across methods, and extraction time falls as threads are added.
 
 ### 3. 7z
-`sevenz-rust2`, feeding the sink. Parallel across blocks; multithreaded LZMA2 when the archive allows it, without
+`sevenz-rust2` reads the headers; the decoders are chained here (`lzma-rust2` and each method's crate), so that memory,
+threads and errors are ours. Parallel across blocks; multithreaded LZMA2 when the archive allows it, without
 oversubscribing cores. LZMA, LZMA2, PPMd, BZip2, Deflate, Zstd, LZ4, Brotli, BCJ, BCJ2, ARM64 filters, AES with encrypted
 headers, `.001` volumes. Selecting one file decodes only its block.
 **Done when:** output matches 7-Zip across methods, with memory inside the budget.
 
 ### 4. RAR
-`rars` behind a private adapter, so it can be replaced. RAR4, RAR5 and RAR7, solid, multi-part (old and new naming), encrypted data
-and headers, links. Differential tests against official UnRAR through the `unrar` crate as a dev-dependency only.
-**Done when:** output matches UnRAR over the corpus. Any mismatch is written up in `docs/rar.md` with a recommendation.
+The official UnRAR source in its own crate, behind the `rar` feature and a private adapter, so it can be replaced or left
+out. It runs in test mode and writes nothing: every byte goes through the sink. RAR4, RAR5 and RAR7, solid, multi-part
+(old and new naming), encrypted data and headers, links. Samples come from other projects, since nothing here may create
+RAR archives; expected names and hashes are recorded, and 7-Zip, which has a decoder of its own, is compared where
+present. `docs/rar.md` says why `rars`, the first choice, is not used.
+**Done when:** output matches the record and 7-Zip over the corpus. Any mismatch is written up in `docs/rar.md` with a
+recommendation.
 
 ### 5a. Engine support for the app
 What the app needs from the core beyond the CLI: the items in bold in `docs/design/gui.md`, section 20. It changes the
@@ -150,6 +157,7 @@ the README and release notes.
 
 ### 6. Benchmarks, parallel gzip, tuning
 Harness comparing against 7-Zip, UnRAR and system tar on: many small files, one large file, mixed, solid and non-solid.
+Consider decoding non-solid RAR in several worker processes (`docs/rar.md`).
 Reports medians, spread, peak memory, machine and versions. Parallel decoding of large single-member gzip: evaluate
 `gzippy` and `rapidgzip`, adopt one only if it is correct and measurably faster. Then profile and fix the worst cases.
 Fuzz targets for every parser.

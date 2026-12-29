@@ -12,6 +12,12 @@ publish.workspace = true
 name = "tka"
 path = "src/main.rs"
 
+[features]
+default = ["rar"]
+# Reading RAR, with the official UnRAR source, which has its own licence: see
+# crates/unrar/LICENSE.md. Without it tka is MIT-compatible throughout.
+rar = ["tinker-archive-core/rar"]
+
 [dependencies]
 tinker-archive-core.workspace = true
 zeroize.workspace = true

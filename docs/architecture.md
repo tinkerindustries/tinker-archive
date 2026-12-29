@@ -8,7 +8,7 @@ stream, and the doc comments in `crates/core` give the details.
 
 | Phase | Backend | Test fixtures | Dependencies |
 |---|---|---|---|
-| 2 | `crates/core/src/formats/zip.rs` | `crates/testkit/src/zip.rs` | under the "Phase 2" comment in both `Cargo.toml` |
+| 2 | `crates/core/src/formats/zip/` | `crates/testkit/src/zip.rs` | under the "Phase 2" comment in both `Cargo.toml` |
 | 3 | `crates/core/src/formats/sevenz.rs` | `crates/testkit/src/sevenz.rs` | under "Phase 3" |
 | 4 | `crates/core/src/formats/rar.rs` | `crates/testkit/src/rar.rs` | under "Phase 4" |
 
@@ -29,6 +29,7 @@ a split set: find the first, and report every part from `volumes()`, so that non
 | `lists_cheaply` | `true` if listing reads an index. Then the layout is planned from a first listing. ZIP, 7z and RAR: `true` |
 | `verifies_content` | `false` only if a successful test proves nothing about contents |
 | `list(job, visit)` | Call `visit` for each entry in archive order until it returns `Break`. It may be called again |
+| `list_sizes(job, visit)` | Optional. As `list`, leaving out what would have to be decoded, such as 7z link targets |
 | `extract(job, selection, sink)` | Claim the selected entries, write them, return `Err` only for what ends the archive |
 
 `list` and `extract` must give the same entries with the same `index`, counted from 0 in archive order. Fill in every
@@ -115,6 +116,9 @@ from several threads under the same rule. A decoder that uses threads of its own
 against the budget, never allocate from them directly. Never hold one reservation while waiting for another, and reserve
 before calling `pipelined`, which takes its buffers (at most a quarter of what is left) from the same budget.
 
+What stays for as long as the archive is open, such as its index, is taken with `hold` rather than `try_reserve`. Jobs of
+one pool share a budget, and could otherwise wait for each other's indexes for ever.
+
 ## Progress and cancellation
 
 Start `list` and `extract` with `job.progress().start(input_size)`. Read the archive through `InputReader`, which counts
@@ -135,8 +139,9 @@ let key = job.unlock(path, Some(entry.path.as_str()), |password| {
 })?;
 ```
 
-Use `None` for the entry when the headers are encrypted (this may be in `open`). Passwords that already worked are tried
-first; then the provider is asked, one question at a time however many workers need it. Report `Rejection::MaybeWrong`
+Use `None` for the entry when the headers are encrypted (this may be in `open`). Passwords already offered in this job
+are tried first, whether or not they worked then; then the provider is asked, one question at a time however many
+workers need it. Report `Rejection::MaybeWrong`
 when the format cannot tell a wrong password from damage. The error is `PasswordRequired` or `WrongPassword`: for one
 entry, `reject` it and carry on; for headers, return it. Never put a password in an error or a log.
 
@@ -154,6 +159,49 @@ Build archives in your testkit module (tests may create archives; shipped code n
 `engine::open` and `engine::extract`, as `crates/core/tests` does. The safety rules are already tested through tar; test
 what your format adds: its own way of storing names, links and sizes, damaged and truncated input, and lies in headers.
 A test that needs an external tool returns through `tinker_archive_testkit::skip` when the tool is missing.
+
+`tests/app.rs`, `discard.rs` and `jobs.rs` test what a front end that stays open relies on. The parts that depend on the
+format run once for each entry of `KINDS` in `tests/common/formats.rs`: add yours there. RAR archives may not be
+created, so `app_rar.rs` tries the same on the samples.
+
+A backend gets placement, the journal, resuming and pooled jobs from the sink and the job context, with duties that are
+easy to miss:
+
+- `list` must still work after an `extract` or an earlier `list` that was stopped part-way.
+- An entry's `index` must not change from one pass to the next, because a resumed job skips what it has finished by index.
+- `Entry::dos_attributes` is set only for what was packed on Windows or DOS; the sink restores read-only and hidden.
+- `Entry::macos_metadata` marks what `x` leaves out unless asked. What a backend counts ahead of extracting, such as
+  `output_total`, leaves out the entries for which `sink.skips` is true.
+
+## What a front end that stays open gets
+
+| Need | Where |
+|---|---|
+| Say beforehand where things will go | `TopItems`: fill it from a listing, then ask for `placement` |
+| Never merge with what is there | `Destination::Unused` |
+| Count clashes, check the destination | `clashes`, `check_destination` |
+| Extract from one folder of the archive | `SinkOptions::relative_to` |
+| Undo, or continue after a stop | `Journal`, in `SinkOptions::journal`; then `discard`, on a worker thread. `created` never waits for it |
+| Lift one limit for one run | `Limits::lifted` |
+| Run several jobs | `JobPool::admit`; `JobContext::again` for a retry that keeps the passwords |
+| Drag out | extract into `Staging::path` |
+| Names to show and to suggest | `archive_name`, `next_free_name`, `display_name` |
+
+**Placement** has one implementation. `plan_entry` turns an entry into the names it would create, and `TopItems` turns
+those into the name in the base folder. The preview and the sink both call them. For a stream the sink cannot know
+whether there will be a second item, so it writes the first under its free name and moves it into the folder if a second
+appears. The top name is claimed by creating it, so two jobs cannot both take it.
+
+**The journal** holds a record of each file, link and folder the job made, with the file system's identity for it and,
+for files, a CRC-32. `discard` deletes a record's path only if what is there now is what was recorded, was made rather
+than replaced, and is listed by its folder under exactly that name. Folders go only when empty. Anything else is kept and
+reported. A disk that ignores case may keep a name's earlier spelling when the job writes it again under another, so the
+record takes the spelling the folder lists. Without a journal the sink keeps nothing for each file. A job is continued
+only while the archive's files are the same ones, of the same size and modification time.
+
+**Pooled jobs** share a `MemoryBudget` and divide the threads. A job waiting for a password or a conflict answer gives up
+its place and stops counting against the budget, so it cannot hold up another.
+
 
 ## Threat model
 

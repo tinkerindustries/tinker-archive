@@ -4,12 +4,61 @@ use std::ffi::OsStr;
 use std::fs::{self, File, Metadata, OpenOptions};
 use std::io;
 use std::path::Path;
+use std::time::SystemTime;
 
 #[cfg(windows)]
 mod win {
     pub(super) const FILE_WRITE_ATTRIBUTES: u32 = 0x0000_0100;
     pub(super) const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     pub(super) const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+}
+
+/// Bytes this user can still write on the file system that holds `directory`,
+/// if the system says.
+#[allow(unsafe_code)]
+pub(crate) fn free_space(directory: &Path) -> Option<u64> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+
+        let name: Vec<u16> = directory.as_os_str().encode_wide().chain([0]).collect();
+        let mut free = 0u64;
+        // SAFETY: `name` ends in NUL and outlives the call, `free` is a valid
+        // place for the answer, and the other two may be null. The standard
+        // library has no way to ask.
+        let done = unsafe {
+            GetDiskFreeSpaceExW(
+                name.as_ptr(),
+                &mut free,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        (done != 0).then_some(free)
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let name = std::ffi::CString::new(directory.as_os_str().as_bytes()).ok()?;
+        let mut stat = std::mem::MaybeUninit::<libc::statvfs>::zeroed();
+        // SAFETY: `name` ends in NUL and `stat` is valid to write one result
+        // to. The standard library has no way to ask.
+        if unsafe { libc::statvfs(name.as_ptr(), stat.as_mut_ptr()) } != 0 {
+            return None;
+        }
+        // SAFETY: the call succeeded, and zero is a value for every field.
+        let stat = unsafe { stat.assume_init() };
+        // The field types differ between systems.
+        #[allow(clippy::unnecessary_cast, clippy::useless_conversion)]
+        Some((stat.f_bavail as u64).saturating_mul(stat.f_frsize as u64))
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = directory;
+        None
+    }
 }
 
 /// Creates a new file for writing. Fails if anything, including a link, is
@@ -50,8 +99,158 @@ pub(super) fn open_directory(path: &Path) -> io::Result<File> {
     options.open(path)
 }
 
+/// Gives the link at `path` itself a modification time. What it points at is
+/// not touched.
+#[allow(unsafe_code)]
+pub(super) fn set_link_times(path: &Path, modified: SystemTime) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        // The options that open a directory open a link itself too.
+        open_directory(path)?.set_times(std::fs::FileTimes::new().set_modified(modified))
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+
+        let name = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+        let (seconds, nanoseconds) = match modified.duration_since(SystemTime::UNIX_EPOCH) {
+            Ok(after) => (
+                i64::try_from(after.as_secs()).ok(),
+                i64::from(after.subsec_nanos()),
+            ),
+            Err(before) => {
+                let before = before.duration();
+                let nanoseconds = i64::from(before.subsec_nanos());
+                let borrow = i64::from(nanoseconds > 0);
+                (
+                    i64::try_from(before.as_secs())
+                        .ok()
+                        .map(|seconds| -seconds - borrow),
+                    borrow * 1_000_000_000 - nanoseconds,
+                )
+            }
+        };
+        let too_far = || io::Error::other("the time is out of range");
+        // SAFETY: zero is a value for every field, on the systems that have
+        // more than these two.
+        let mut times: [libc::timespec; 2] = unsafe { std::mem::zeroed() };
+        times[0].tv_nsec = libc::UTIME_OMIT;
+        // The fields are 32 bits on some systems.
+        #[allow(clippy::useless_conversion)]
+        {
+            let seconds = seconds.and_then(|seconds| seconds.try_into().ok());
+            times[1].tv_sec = seconds.ok_or_else(too_far)?;
+            times[1].tv_nsec = nanoseconds.try_into().map_err(|_| too_far())?;
+        }
+        // SAFETY: `name` ends in NUL and `times` holds the two the call reads.
+        // The standard library cannot set the times of a link.
+        let done = unsafe {
+            libc::utimensat(
+                libc::AT_FDCWD,
+                name.as_ptr(),
+                times.as_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        };
+        if done == 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        }
+    }
+    #[cfg(not(any(windows, unix)))]
+    {
+        let _ = (path, modified);
+        Ok(())
+    }
+}
+
+/// The DOS attributes that are restored: read-only and hidden. Never system.
+#[cfg(windows)]
+const RESTORED_ATTRIBUTES: u32 = 0x01 | 0x02;
+
+/// Gives the open `file` the read-only and hidden bits of `attributes`, on
+/// Windows. Others have no such thing. The handle needs the right to write
+/// attributes, which one opened for writing has.
+#[allow(unsafe_code)]
+pub(super) fn set_attributes(file: &File, attributes: u32) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        use std::os::windows::io::AsRawHandle;
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_BASIC_INFO, FileBasicInfo, SetFileInformationByHandle,
+        };
+
+        let wanted = attributes & RESTORED_ATTRIBUTES;
+        if wanted == 0 {
+            return Ok(());
+        }
+        // Times left at zero are not changed.
+        let information = FILE_BASIC_INFO {
+            FileAttributes: file.metadata()?.file_attributes() | wanted,
+            ..FILE_BASIC_INFO::default()
+        };
+        // SAFETY: the handle is open while `file` is borrowed, and the pointer
+        // and size are those of the structure the class names. The standard
+        // library can set read-only but not hidden.
+        let done = unsafe {
+            SetFileInformationByHandle(
+                file.as_raw_handle(),
+                FileBasicInfo,
+                std::ptr::from_ref(&information).cast(),
+                size_of_val(&information) as u32,
+            )
+        };
+        if done == 0 {
+            return Err(io::Error::last_os_error());
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = (file, attributes);
+    Ok(())
+}
+
+/// Hides a directory, on Windows, if `attributes` say so. A directory is not
+/// made read-only: Windows does not take that to mean what it says.
+pub(super) fn hide_directory(path: &Path, attributes: u32) -> io::Result<()> {
+    #[cfg(windows)]
+    if attributes & 0x02 != 0 {
+        use std::os::windows::fs::OpenOptionsExt;
+        let directory = OpenOptions::new()
+            // Reading attributes too, which the change starts from.
+            .access_mode(win::FILE_WRITE_ATTRIBUTES | 0x80)
+            .custom_flags(win::FILE_FLAG_BACKUP_SEMANTICS | win::FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(path)?;
+        return set_attributes(&directory, 0x02);
+    }
+    #[cfg(not(windows))]
+    let _ = (path, attributes);
+    Ok(())
+}
+
+/// Says in the kind of `error` that it is the name that was refused, where the
+/// platform says so in other ways.
+pub(super) fn name_refused(error: io::Error) -> io::Error {
+    #[cfg(windows)]
+    // ERROR_INVALID_NAME and ERROR_FILENAME_EXCED_RANGE.
+    let refused = matches!(error.raw_os_error(), Some(123 | 206));
+    #[cfg(unix)]
+    let refused = matches!(
+        error.raw_os_error(),
+        Some(libc::EILSEQ | libc::EINVAL | libc::ENAMETOOLONG)
+    );
+    #[cfg(not(any(windows, unix)))]
+    let refused = false;
+    if refused && error.kind() != io::ErrorKind::InvalidFilename {
+        io::Error::new(io::ErrorKind::InvalidFilename, error.to_string())
+    } else {
+        error
+    }
+}
+
 /// Whether this is a symbolic link or a junction.
-pub(super) fn is_link(metadata: &Metadata) -> bool {
+pub(crate) fn is_link(metadata: &Metadata) -> bool {
     metadata.file_type().is_symlink()
 }
 
@@ -68,7 +267,7 @@ pub(super) fn remove_link(path: &Path) -> io::Result<()> {
 }
 
 /// Removes a file or link that is in the way, read-only or not.
-pub(super) fn remove_existing(path: &Path) -> io::Result<()> {
+pub(crate) fn remove_existing(path: &Path) -> io::Result<()> {
     if is_link(&fs::symlink_metadata(path)?) {
         return remove_link(path);
     }
@@ -241,4 +440,26 @@ fn no_streams_here(error: &io::Error) -> bool {
         error.raw_os_error(),
         Some(ERROR_NOT_SUPPORTED | ERROR_INVALID_NAME)
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn the_time_of_a_link_is_set_on_the_link_itself() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("folder");
+        let link = root.path().join("link");
+        fs::create_dir(&folder).unwrap();
+        tinker_archive_testkit::link_dir(&folder, &link).unwrap();
+        let before = fs::metadata(&folder).unwrap().modified().unwrap();
+        let wanted = SystemTime::UNIX_EPOCH + Duration::from_secs(1_000_000_000);
+
+        set_link_times(&link, wanted).unwrap();
+        let of_link = fs::symlink_metadata(&link).unwrap().modified().unwrap();
+        assert_eq!(of_link, wanted);
+        assert_eq!(fs::metadata(&folder).unwrap().modified().unwrap(), before);
+    }
 }

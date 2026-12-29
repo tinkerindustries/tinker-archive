@@ -96,16 +96,22 @@ pub enum Limit {
     TotalBytes {
         /// The limit.
         max: u64,
+        /// The bytes of output that broke it, or that the archive declares.
+        output: u64,
     },
     /// Number of entries.
     Entries {
-        /// The limit.
+        /// The limit. The archive is stopped at the first entry past it.
         max: u64,
     },
     /// Output bytes per compressed byte read.
     Ratio {
         /// The limit.
         max: u64,
+        /// The bytes of output that broke it, or that the archive declares.
+        output: u64,
+        /// The bytes of the archive they came from.
+        input: u64,
     },
     /// Decoding needs more memory than the budget.
     Memory {
@@ -125,9 +131,9 @@ pub enum Limit {
 impl std::fmt::Display for Limit {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::TotalBytes { max } => write!(f, "more than {max} bytes of output"),
+            Self::TotalBytes { max, .. } => write!(f, "more than {max} bytes of output"),
             Self::Entries { max } => write!(f, "more than {max} entries"),
-            Self::Ratio { max } => write!(f, "it expands more than {max} times"),
+            Self::Ratio { max, .. } => write!(f, "it expands more than {max} times"),
             Self::Memory { needed, max } => {
                 write!(f, "it needs {needed} bytes of memory, more than {max}")
             }
