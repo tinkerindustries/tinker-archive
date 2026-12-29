@@ -1,8 +1,8 @@
 # GUI design
 
 The desktop app for tinker-archive. This document is the specification: phase 5 builds it, and phase 7 follows
-sections 6 and 16 for the shell menus and installer. A phase that finds it wrong says so in its PR. Plain statements are
-requirements. "Why" lines are not.
+[packaging.md](packaging.md) for the shell menus, the installer and the icons. A phase that finds it wrong says so in
+its PR. Plain statements are requirements. "Why" lines are not.
 
 The spike that opens phase 5 has run on Windows and, in part, on Linux and macOS. Its findings are part of this
 document, and [its report](gui-spike.md) has the evidence.
@@ -216,9 +216,10 @@ good, so its accessible description says `This can’t be undone`.
 
 ## 6. Shell menu commands
 
-Phase 7 adds two commands on supported archives. Both are opt-in and removed on uninstall. The app has them already:
-`tinker-archive --extract-here <archive>` and `tinker-archive --extract-to <archive>`, which the menu entries are to run.
-Cancelling a password it asks for closes the window: nothing was written.
+Phase 7 adds two commands on supported archives: [packaging.md, section 4](packaging.md#4-right-click-commands). Both
+are opt-in and removed on uninstall, except that macOS lists them under `Services` by itself. The app has them already:
+`tinker-archive --extract-here <archive>` and `tinker-archive --extract-to <archive>`, which the menu entries are to
+run. Cancelling a password it asks for closes the window: nothing was written.
 
 | Command | Result |
 |---|---|
@@ -738,7 +739,7 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 | Case of buttons and menus | Sentence case | Sentence case | Sentence case |
 | Drop in | Yes | Yes | X11 only |
 | Drag out | Yes | Yes, not tried by hand | No |
-| Shell commands | Explorer menu | Finder, see below | Nautilus, Dolphin, Nemo, Thunar |
+| Shell commands | Explorer menu | Finder, under `Services` | Nautilus, Dolphin, Nemo, Thunar |
 
 - **The title bar is always the system's.** No custom one: it costs snapping, accessibility and window-menu behaviour,
   and the mat already gives the window its character.
@@ -754,15 +755,16 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   delegate class at run time ([`macos.rs`](../../crates/gui/src/macos.rs)). On a Mac, files arrived this way at
   start, while running, two at once and opened by their type. For opening by type, build the app outside the temporary
   folder: Launch Services did not know a test app that was built there.
-- **macOS shell commands:** evaluate a Finder Sync extension against Quick Actions in phase 7. I could not confirm which
-  is better.
+- **macOS shell commands** are two Services of the app, neither a Finder Sync extension nor Quick Actions:
+  [packaging.md](packaging.md#macos) has the reasons.
 - **Windows text size.** Slint does not read it. The app reads it at start
   (`HKCU\Software\Microsoft\Accessibility\TextScaleFactor`, 100 to 225) and zooms the whole window: its scale factor is
   the screen's times the text size. It also sets the minimum window size itself, in physical pixels. The zoom enlarges
   everything, so at 150% the narrowest window is 600px on a 100% screen, and at 225% it is 900px. A change while the app
   runs takes effect at the next start. Do not use `SLINT_SCALE_FACTOR`, which stops the window following DPI changes.
 - **Linux:** the file picker comes from the desktop portal, and needs one to be installed.
-- **Installer:** association and both shell commands are separate choices, all off by default.
+- **Installer:** association, both shell commands and `tka` on `PATH` are separate choices, all off by default:
+  [packaging.md, section 3](packaging.md#3-the-windows-installer).
 
 ## 17. Visual system
 
@@ -829,8 +831,8 @@ something out" without the usual zip or box.
 
 ![App icon at 128, 48, 32 and 16](gui/png/app-icon.png)
 
-At 16px the ticks blur. Phase 7 draws a separate 16px version with three ticks, and a macOS version with that system's
-standard margin.
+At 16px the ticks blur. [packaging.md, section 6](packaging.md#6-icons) has separate small versions with three ticks, a
+macOS version with that system's standard margin, and the icons of archive files.
 
 ## 18. Settings, About and attribution
 
@@ -845,7 +847,8 @@ defaults, without a message.
 | `When extraction finishes` | `Keep the window open`, `Show the files in Explorer and close` | The first |
 
 With `Ask me each time` the destination says `You’ll be asked`, and the main button opens the folder picker and then
-starts. Phase 7 may add one row for the shell commands, for the portable version.
+starts. Phase 7 adds a section with three tick boxes for the file manager, on Windows and Linux:
+[packaging.md, section 5](packaging.md#5-the-switches-in-settings).
 
 **About** has the version, the licence, Slint's attribution, and `Licences`, which opens the generated notices for all
 dependencies, the font and the icons.

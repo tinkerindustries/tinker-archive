@@ -264,5 +264,14 @@ SCENES = {
         "size": (400, 320), "view": "archive", "rows": TREE, "sheet": "conflict", "sheet-heading": "12 files are already in Iceland trip",
         "sheet-body": "Your answer applies to all of them. The other 1,272 files aren’t affected.",
         "sheet-example": "Budget (1).xlsx", "sheet-cancel": "Cancel", "show-focus": 3, "label": label(**IDLE)},
+    # Phase 7, docs/design/packaging.md, section 5.
+    "31-settings-explorer": {
+        "folder": "../packaging/png", "size": (720, 720), "view": "archive", "rows": TREE, "sheet": "settings", "label": label(**IDLE),
+        "shell-heading": "In Explorer", "shell-open": True, "shell-here": True, "shell-folder": False, "shell-defaults": True,
+        "shell-note": "Windows 11 shows these under Show more options."},
+    "32-settings-linux": {
+        "folder": "../packaging/png", "size": (720, 720), "view": "archive", "rows": TREE, "sheet": "settings", "label": label(**IDLE),
+        "fixed-folder": "Unpacked", "finder": "the file manager", "shell-heading": "In the file manager", "shell-here": True, "shell-folder": True,
+        "shell-note": "Added to Files and Dolphin. In Files they are under Scripts."},
     "28-about": {"size": WIDE, "view": "archive", "rows": TREE, "sheet": "about", "label": label(**IDLE)},
 }
