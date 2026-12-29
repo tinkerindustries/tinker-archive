@@ -83,8 +83,13 @@ fn main() {
             .define("SILENT", None)
             // Exceptions are how UnRAR reports errors.
             .flag("/EHsc")
-            // Stack buffer overrun checks.
-            .flag("/GS");
+            // Stack buffer overrun checks, and the stricter checks of `/sdl`:
+            // more buffers guarded, members zeroed, freed pointers spoilt.
+            .flag("/GS")
+            .flag("/sdl")
+            // Which would also make errors of the advice against `getenv` and
+            // other calls in the source, which is not to be changed.
+            .flag("/wd4996");
     } else {
         build
             .std("c++11")
