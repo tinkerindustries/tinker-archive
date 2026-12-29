@@ -186,4 +186,5 @@ is left out. `tka-bench --help` lists the other options:
   than what the harness held when it started it, which the results state.
 - **Threads** is the most seen during the untimed run, by sampling, so a short-lived one can be missed.
 - **Flags.** `busy`: other programs used more than one core before a third of the runs or more. `noisy`: the middle half
-  of the runs is wider than 10% of the median. `starved`: a test spent much of its time not running.
+  of the runs is wider than 10% of the median. `starved`: a test spent much of its time not running. `unseen`: the
+  system did not say what else was running before a third of the runs or more.

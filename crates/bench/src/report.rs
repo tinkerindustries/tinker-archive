@@ -18,11 +18,11 @@ const SPREAD: f64 = 0.10;
 #[derive(Clone, Copy, Debug)]
 pub struct Run {
     pub cost: Cost,
-    /// Cores other programs were using just before.
-    pub before: f64,
+    /// Cores other programs were using just before, if the system said.
+    pub before: Option<f64>,
     /// Cores used during the run by anything but the program and the harness.
     /// On Windows this has the virus scanner's work on the files in it.
-    pub during: f64,
+    pub during: Option<f64>,
 }
 
 /// One tool on one case.
@@ -69,9 +69,13 @@ pub struct Summary {
     pub spread: f64,
     pub cpu: f64,
     pub peak: u64,
-    /// Cores other programs were using before a run, in the middle run.
-    pub others: f64,
+    /// Cores other programs were using before a run, in the middle run of
+    /// those where the system said.
+    pub others: Option<f64>,
     pub busy: bool,
+    /// The system did not say what the machine was doing often enough to vouch
+    /// that it was quiet.
+    pub unseen: bool,
     pub noisy: bool,
     pub starved: bool,
 }
@@ -82,6 +86,7 @@ impl Summary {
             (self.busy, "busy"),
             (self.noisy, "noisy"),
             (self.starved, "starved"),
+            (self.unseen, "unseen"),
         ]
         .into_iter()
         .filter_map(|(set, name)| set.then_some(name))
@@ -90,7 +95,7 @@ impl Summary {
     }
 
     fn marks(self) -> &'static str {
-        match (self.busy || self.starved, self.noisy) {
+        match (self.busy || self.starved || self.unseen, self.noisy) {
             (true, true) => " !~",
             (true, false) => " !",
             (false, true) => " ~",
@@ -109,7 +114,8 @@ impl Result {
         let median = quantile(&walls, 0.5);
         let width = quantile(&walls, 0.75) - quantile(&walls, 0.25);
         let cpu = quantile(&cpus, 0.5);
-        let loud = self.runs.iter().filter(|r| r.before > QUIET).count();
+        let seen: Vec<f64> = self.runs.iter().filter_map(|r| r.before).collect();
+        let loud = seen.iter().filter(|&&cores| cores > QUIET).count();
         Some(Summary {
             median,
             min: quantile(&walls, 0.0),
@@ -117,13 +123,21 @@ impl Result {
             spread: width / median,
             cpu,
             peak: self.runs.iter().map(|r| r.cost.peak).max().unwrap_or(0),
-            others: quantile(&self.runs.iter().map(|r| r.before).collect::<Vec<_>>(), 0.5),
+            others: (!seen.is_empty()).then(|| quantile(&seen, 0.5)),
             busy: loud * 3 >= self.runs.len(),
+            unseen: (self.runs.len() - seen.len()) * 3 >= self.runs.len(),
             noisy: width / median > SPREAD && width > 0.005,
             // Testing writes nothing and the archive is in memory, so a program
             // that is left alone is never idle for long.
             starved: op == "t" && median > 0.2 && cpu < 0.7 * median,
         })
+    }
+}
+
+fn others(cores: Option<f64>) -> String {
+    match cores {
+        Some(cores) => format!("{cores:.1} cores in other hands"),
+        None => "load unknown".into(),
     }
 }
 
@@ -155,7 +169,7 @@ impl Case {
         let before: Vec<f64> = self
             .results
             .iter()
-            .flat_map(|r| r.runs.iter().map(|run| run.before))
+            .flat_map(|r| r.runs.iter().filter_map(|run| run.before))
             .collect();
         let marked: Vec<String> = self
             .results
@@ -165,11 +179,15 @@ impl Case {
                 (!flags.is_empty()).then(|| format!("{} {flags}", r.label))
             })
             .collect();
-        let mut said = format!(
-            "  other programs used {:.1} cores (most {:.1})",
-            quantile(&before, 0.5),
-            quantile(&before, 1.0)
-        );
+        let mut said = if before.is_empty() {
+            "  what other programs used is unknown".to_owned()
+        } else {
+            format!(
+                "  other programs used {:.1} cores (most {:.1})",
+                quantile(&before, 0.5),
+                quantile(&before, 1.0)
+            )
+        };
         if !marked.is_empty() {
             let _ = write!(said, "; MARKED: {}", marked.join(", "));
         }
@@ -202,11 +220,11 @@ impl Report {
                 all += 1;
                 if !summary.flags().is_empty() {
                     marked.push(format!(
-                        "- {} `{}`: {} ({:.1} cores in other hands, middle half {:.0}% wide)",
+                        "- {} `{}`: {} ({}, middle half {:.0}% wide)",
                         case.name(),
                         result.label,
                         summary.flags(),
-                        summary.others,
+                        others(summary.others),
                         summary.spread * 100.0
                     ));
                 }
@@ -221,7 +239,8 @@ impl Report {
             out,
             "{} of {all} results are marked: `busy`, other programs used more than {QUIET} cores \
              before a third of the runs or more; `noisy`, the middle half of the runs is wider than \
-             {:.0}% of the median; `starved`, a test spent much of its time not running.\n",
+             {:.0}% of the median; `starved`, a test spent much of its time not running; `unseen`, \
+             the system did not say what else was running before a third of the runs or more.\n",
             marked.len(),
             SPREAD * 100.0
         );
@@ -388,6 +407,7 @@ impl Report {
                                 "busy": s.busy,
                                 "noisy": s.noisy,
                                 "starved": s.starved,
+                                "unseen": s.unseen,
                             })
                         });
                         let runs: Vec<Value> = result
@@ -446,7 +466,7 @@ impl Report {
 mod tests {
     use super::*;
 
-    fn result(walls: &[f64], before: f64) -> Result {
+    fn result(walls: &[f64], before: Option<f64>) -> Result {
         Result {
             label: "a".into(),
             runs: walls
@@ -459,7 +479,7 @@ mod tests {
                         ..Cost::default()
                     },
                     before,
-                    during: 0.0,
+                    during: None,
                 })
                 .collect(),
             threads: None,
@@ -469,20 +489,29 @@ mod tests {
 
     #[test]
     fn a_median_and_the_marks() {
-        let steady = result(&[1.0, 1.02, 0.99, 1.01, 1.0], 0.1)
+        let steady = result(&[1.0, 1.02, 0.99, 1.01, 1.0], Some(0.1))
             .summary("x")
             .unwrap();
         assert_eq!(steady.median, 1.0);
         assert_eq!(steady.flags(), "");
 
-        let jumpy = result(&[1.0, 2.0, 1.0, 2.0], 3.0).summary("x").unwrap();
+        let jumpy = result(&[1.0, 2.0, 1.0, 2.0], Some(3.0))
+            .summary("x")
+            .unwrap();
         assert_eq!(jumpy.median, 1.5);
         assert_eq!(jumpy.flags(), "busy noisy");
     }
 
     #[test]
+    fn a_machine_that_could_not_be_seen_is_not_called_quiet() {
+        let unseen = result(&[1.0, 1.0, 1.0], None).summary("x").unwrap();
+        assert_eq!(unseen.flags(), "unseen");
+        assert_eq!(unseen.others, None);
+    }
+
+    #[test]
     fn a_test_that_waits_for_the_processor_is_marked() {
-        let mut waiting = result(&[1.0, 1.0, 1.0], 0.0);
+        let mut waiting = result(&[1.0, 1.0, 1.0], Some(0.0));
         for run in &mut waiting.runs {
             run.cost.cpu = 0.4;
         }

@@ -92,9 +92,26 @@ pub fn run(pipeline: &[Invocation], errors: &Path, sample: bool) -> io::Result<C
     Ok(cost)
 }
 
-/// Processor seconds the whole machine has used since some fixed moment.
-pub fn machine_busy() -> Option<f64> {
-    system::busy()
+/// What the processors of the whole machine had done at one moment, in seconds
+/// since some fixed one.
+#[derive(Clone, Copy, Debug)]
+pub struct Ticks {
+    busy: f64,
+    /// Busy and idle together.
+    all: f64,
+}
+
+impl Ticks {
+    /// Processor seconds used since `then`, or `None` if the counters did not
+    /// move at all: some time always passes, so that is not a quiet machine but
+    /// a reading that says nothing.
+    pub fn busy_since(self, then: Ticks) -> Option<f64> {
+        (self.all > then.all).then(|| (self.busy - then.busy).max(0.0))
+    }
+}
+
+pub fn machine_ticks() -> Option<Ticks> {
+    system::ticks()
 }
 
 /// Processor seconds this program has used.
@@ -136,7 +153,7 @@ mod system {
         GetCurrentProcess, GetProcessTimes, GetSystemTimes,
     };
 
-    use super::Ended;
+    use super::{Ended, Ticks};
 
     fn seconds(time: FILETIME) -> f64 {
         let ticks = u64::from(time.dwHighDateTime) << 32 | u64::from(time.dwLowDateTime);
@@ -205,12 +222,18 @@ mod system {
         found
     }
 
-    pub(super) fn busy() -> Option<f64> {
+    pub(super) fn ticks() -> Option<Ticks> {
         let (mut idle, mut kernel, mut user) = (NO_TIME, NO_TIME, NO_TIME);
         // SAFETY: each pointer is to a FILETIME that lives through the call.
         let ok = unsafe { GetSystemTimes(&mut idle, &mut kernel, &mut user) };
         // The kernel's time includes the idle time.
-        (ok != 0).then(|| seconds(kernel) + seconds(user) - seconds(idle))
+        (ok != 0).then(|| {
+            let all = seconds(kernel) + seconds(user);
+            Ticks {
+                busy: all - seconds(idle),
+                all,
+            }
+        })
     }
 
     pub(super) fn own_cpu() -> f64 {
@@ -229,7 +252,7 @@ mod system {
     use std::io;
     use std::process::Child;
 
-    use super::Ended;
+    use super::{Ended, Ticks};
 
     fn seconds(time: libc::timeval) -> f64 {
         time.tv_sec as f64 + time.tv_usec as f64 * 1e-6
@@ -289,8 +312,19 @@ mod system {
         None
     }
 
+    /// Ticks as seconds.
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    fn counted(busy: u64, all: u64) -> Option<Ticks> {
+        // SAFETY: takes a number and returns one.
+        let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
+        (per_second > 0).then(|| Ticks {
+            busy: busy as f64 / per_second as f64,
+            all: all as f64 / per_second as f64,
+        })
+    }
+
     #[cfg(target_os = "linux")]
-    pub(super) fn busy() -> Option<f64> {
+    pub(super) fn ticks() -> Option<Ticks> {
         let stat = std::fs::read_to_string("/proc/stat").ok()?;
         let line = stat.lines().next()?.strip_prefix("cpu ")?;
         let ticks: Vec<u64> = line
@@ -299,44 +333,60 @@ mod system {
             .collect();
         // user, nice, system, idle, iowait, irq, softirq, steal; guest time is
         // already in user.
-        let busy: u64 = ticks
-            .iter()
-            .enumerate()
-            .filter(|&(i, _)| i < 8 && i != 3 && i != 4)
-            .map(|(_, &n)| n)
-            .sum();
-        // SAFETY: takes a number and returns one.
-        let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-        (per_second > 0).then(|| busy as f64 / per_second as f64)
+        let all = ticks.iter().take(8).sum();
+        let idle: u64 = ticks.iter().skip(3).take(2).sum();
+        counted(all - idle, all)
     }
 
+    // Read processor by processor: `host_statistics`, which gives the sum for
+    // the whole machine, hands out values that stand still for a while and then
+    // jump.
     #[cfg(target_os = "macos")]
-    pub(super) fn busy() -> Option<f64> {
-        // SAFETY: a struct of integers, for which zero is a valid value.
-        let mut load: libc::host_cpu_load_info = unsafe { std::mem::zeroed() };
-        let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
-        // SAFETY: `count` says how many integers `load` holds. libc marks
-        // `mach_host_self` as better had from another crate, which is not
+    pub(super) fn ticks() -> Option<Ticks> {
+        let mut processors: libc::natural_t = 0;
+        let mut info: libc::processor_info_array_t = std::ptr::null_mut();
+        let mut count: libc::mach_msg_type_number_t = 0;
+        // SAFETY: each pointer is to a value that lives through the call. libc
+        // marks `mach_host_self` as better had from another crate, which is not
         // worth a dependency in a harness.
         #[allow(deprecated)]
         let result = unsafe {
-            libc::host_statistics(
+            libc::host_processor_info(
                 libc::mach_host_self(),
-                libc::HOST_CPU_LOAD_INFO,
-                std::ptr::from_mut(&mut load).cast(),
+                libc::PROCESSOR_CPU_LOAD_INFO,
+                &mut processors,
+                &mut info,
                 &mut count,
             )
         };
-        // SAFETY: takes a number and returns one.
-        let per_second = unsafe { libc::sysconf(libc::_SC_CLK_TCK) };
-        // user, system, idle, nice
-        let ticks = load.cpu_ticks;
-        let busy = u64::from(ticks[0]) + u64::from(ticks[1]) + u64::from(ticks[3]);
-        (result == 0 && per_second > 0).then(|| busy as f64 / per_second as f64)
+        if result != 0 || info.is_null() {
+            return None;
+        }
+        // SAFETY: the call succeeded, so `info` points to `count` integers,
+        // which are not freed until below. They are unsigned counters.
+        let values =
+            unsafe { std::slice::from_raw_parts(info.cast::<libc::c_uint>(), count as usize) };
+        let (mut busy, mut all) = (0, 0);
+        for processor in values.as_chunks::<{ libc::CPU_STATE_MAX as usize }>().0 {
+            let one: u64 = processor.iter().map(|&n| u64::from(n)).sum();
+            all += one;
+            busy += one - u64::from(processor[libc::CPU_STATE_IDLE as usize]);
+        }
+        // SAFETY: the array was allocated in this task by the call, is `count`
+        // integers long, and is not used again.
+        #[allow(deprecated)]
+        unsafe {
+            libc::vm_deallocate(
+                libc::mach_task_self(),
+                info as libc::vm_address_t,
+                count as libc::vm_size_t * size_of::<libc::integer_t>(),
+            )
+        };
+        counted(busy, all)
     }
 
     #[cfg(not(any(target_os = "linux", target_os = "macos")))]
-    pub(super) fn busy() -> Option<f64> {
+    pub(super) fn ticks() -> Option<Ticks> {
         None
     }
 
@@ -354,5 +404,24 @@ mod system {
     pub(super) fn flush() {
         // SAFETY: takes and returns nothing.
         unsafe { libc::sync() };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn counters_that_stood_still_say_nothing() {
+        let then = Ticks {
+            busy: 1.0,
+            all: 10.0,
+        };
+        assert_eq!(then.busy_since(then), None);
+        let idle = Ticks {
+            busy: 1.0,
+            all: 11.0,
+        };
+        assert_eq!(idle.busy_since(then), Some(0.0));
     }
 }

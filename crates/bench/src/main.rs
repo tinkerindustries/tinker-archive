@@ -278,21 +278,24 @@ impl Settle {
         }
     }
 
-    /// Cores that other programs are using now.
-    fn wait(&self) -> f64 {
+    /// Cores that other programs are using now, if the system says.
+    fn wait(&self) -> Option<f64> {
         let deadline = Instant::now() + self.patience;
         loop {
-            let (busy, own, started) =
-                (measure::machine_busy(), measure::own_cpu(), Instant::now());
+            let (then, own, started) =
+                (measure::machine_ticks(), measure::own_cpu(), Instant::now());
             std::thread::sleep(self.window);
-            let (Some(busy), Some(now)) = (busy, measure::machine_busy()) else {
-                return 0.0;
-            };
-            let cores = (now - busy - (measure::own_cpu() - own)) / started.elapsed().as_secs_f64();
-            let quiet = cores <= QUIET;
+            let busy = then
+                .zip(measure::machine_ticks())
+                .and_then(|(then, now)| now.busy_since(then));
+            let cores = busy.map(|busy| {
+                let others = busy - (measure::own_cpu() - own);
+                (others / started.elapsed().as_secs_f64()).max(0.0)
+            });
+            let quiet = cores.is_some_and(|cores| cores <= QUIET);
             if quiet || self.gave_up.get() || Instant::now() > deadline {
                 self.gave_up.set(!quiet);
-                return cores.max(0.0);
+                return cores;
             }
         }
     }
@@ -308,7 +311,7 @@ struct Runner<'a> {
 
 impl Runner<'_> {
     /// Runs a tool once, and says why the run does not count if it does not.
-    fn once(&self, tool: &Tool, sample: bool) -> Result<(measure::Cost, f64), String> {
+    fn once(&self, tool: &Tool, sample: bool) -> Result<(measure::Cost, Option<f64>), String> {
         clear(&self.out).map_err(|e| format!("cannot clear the output: {e}"))?;
         let commands = tool
             .commands(
@@ -335,18 +338,18 @@ impl Runner<'_> {
     }
 
     fn timed(&self, tool: &Tool) -> Result<Run, String> {
-        let (busy, own) = (measure::machine_busy(), measure::own_cpu());
+        let (then, own) = (measure::machine_ticks(), measure::own_cpu());
         let started = Instant::now();
         let (cost, before) = self.once(tool, false)?;
         // The window also holds the settling and the checking, so the harness's
         // own time is taken off with the tool's.
-        let during = match (busy, measure::machine_busy()) {
-            (Some(then), Some(now)) => {
-                let others = now - then - cost.cpu - (measure::own_cpu() - own);
+        let during = then
+            .zip(measure::machine_ticks())
+            .and_then(|(then, now)| now.busy_since(then))
+            .map(|busy| {
+                let others = busy - cost.cpu - (measure::own_cpu() - own);
                 (others / started.elapsed().as_secs_f64()).max(0.0)
-            }
-            _ => 0.0,
-        };
+            });
         Ok(Run {
             cost,
             before,
@@ -447,7 +450,9 @@ fn case(
     }
 }
 
-#[cfg(unix)]
+/// The harness's own peak, which only Linux hands down to the programs it
+/// starts.
+#[cfg(target_os = "linux")]
 // The standard library does not say how much memory a program used.
 #[allow(unsafe_code)]
 fn own_peak() -> Option<u64> {
@@ -455,11 +460,10 @@ fn own_peak() -> Option<u64> {
     let mut usage: libc::rusage = unsafe { std::mem::zeroed() };
     // SAFETY: the pointer is to a value that lives through the call.
     let result = unsafe { libc::getrusage(libc::RUSAGE_SELF, &mut usage) };
-    let unit = if cfg!(target_os = "macos") { 1 } else { 1024 };
-    (result == 0).then(|| usage.ru_maxrss.max(0) as u64 * unit)
+    (result == 0).then(|| usage.ru_maxrss.max(0) as u64 * 1024)
 }
 
-#[cfg(not(unix))]
+#[cfg(not(target_os = "linux"))]
 fn own_peak() -> Option<u64> {
     None
 }
