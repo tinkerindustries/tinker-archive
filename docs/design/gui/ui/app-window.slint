@@ -1,0 +1,348 @@
+import { Theme } from "theme.slint";
+import { Label, Rule } from "label.slint";
+import { Contents, ArchiveList, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag } from "contents.slint";
+import { PasswordSheet, ConflictSheet, NoticeSheet, SettingsSheet, AboutSheet } from "sheets.slint";
+import { PushButton, ButtonKind, Icon } from "controls.slint";
+
+export { Theme, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag }
+
+export enum View { empty, archive, batch, message, job }
+export enum SheetKind { none, password, conflict, notice, settings, about }
+
+export struct LabelText {
+    title-stem: string,
+    title-ext: string,
+    facts: string,
+    mark: int,
+    dest-lead: string,
+    dest-parent: string,
+    dest-leaf: string,
+    dest-note: string,
+    note-action: string,
+    change-text: string,
+    primary: string,
+    primary-quiet: bool,
+    secondary: string,
+    clear-text: string,
+    progress: float,
+    unknown: bool,
+    spoken: string,
+}
+
+component EmptyMat inherits Rectangle {
+    in property <bool> dropping;
+    in property <string> drop-text;
+    in property <bool> can-drop: true;
+    in property <bool> show-focus;
+    callback open();
+    background: Theme.mat;
+    Rectangle {
+        visible: root.dropping;
+        x: 14px; y: 14px;
+        width: parent.width - 28px;
+        height: parent.height - 28px;
+        border-width: 2px;
+        border-color: Theme.signal;
+        border-radius: 6px;
+        background: Theme.mat-raised;
+    }
+    VerticalLayout {
+        alignment: center;
+        spacing: 8px;
+        padding: 32px;
+        Text {
+            text: root.dropping ? root.drop-text : root.can-drop ? @tr("Drop an archive here") : @tr("Open an archive");
+            font-size: 28px;
+            font-weight: 600;
+            color: Theme.on-mat;
+            horizontal-alignment: center;
+            wrap: word-wrap;
+        }
+        if !root.dropping: Text {
+            text: @tr("ZIP, 7z, RAR, tar and gzip");
+            font-size: Theme.body-size;
+            color: Theme.on-mat-muted;
+            horizontal-alignment: center;
+        }
+        if !root.dropping: HorizontalLayout {
+            alignment: center;
+            padding-top: 14px;
+            PushButton { height: 40px; kind: ButtonKind.signal; text: @tr("Open an archive…"); force-focus: root.show-focus; clicked => { root.open(); } }
+        }
+    }
+    Rule { y: parent.height - self.height; }
+}
+
+component MessagePane inherits Rectangle {
+    in property <string> heading;
+    in property <string> body;
+    in property <string> hint;
+    background: Theme.surface;
+    VerticalLayout {
+        padding: Theme.gutter;
+        padding-top: 24px;
+        spacing: 8px;
+        alignment: start;
+        Text { text: root.heading; font-size: Theme.heading-size; font-weight: 600; color: Theme.ink; wrap: word-wrap; }
+        Text { text: root.body; font-size: Theme.body-size; color: Theme.ink; wrap: word-wrap; max-width: 520px; }
+        if root.hint != "": Text { text: root.hint; font-size: Theme.body-size; color: Theme.ink-muted; wrap: word-wrap; max-width: 520px; }
+    }
+}
+
+export component AppWindow inherits Window {
+    in-out property <bool> dark <=> Theme.dark;
+    in property <View> view: View.empty;
+    in property <LabelText> label;
+    in property <[EntryRow]> rows;
+    in property <int> current: -1;
+    in property <bool> ticks-on;
+    in property <bool> dates: true;
+    in-out property <string> query;
+    in property <string> found-text;
+    in property <string> empty-text;
+    in property <SortColumn> sort-by;
+    in property <bool> descending;
+    in property <[ArchiveRow]> archives;
+    in property <SheetKind> sheet: SheetKind.none;
+    in property <string> sheet-heading;
+    in property <string> sheet-body;
+    in property <string> sheet-example;
+    in property <string> sheet-confirm;
+    in property <string> sheet-other;
+    in property <string> sheet-cancel;
+    in property <bool> sheet-wrong;
+    in property <bool> sheet-several;
+    in property <string> message-heading;
+    in property <string> message-body;
+    in property <string> message-hint;
+    in property <bool> dropping;
+    in property <string> drop-text;
+    in property <bool> can-drop: true;
+    in property <string> version: "0.1.0";
+    in property <string> fixed-folder: "D:\\Unpacked";
+    // Mockups only: where to draw the keyboard focus ring. 0 nowhere, 1 main button, 2 find field, 3 sheet.
+    in property <int> show-focus;
+
+    property <bool> asking: root.sheet != SheetKind.none;
+
+    in property <bool> can-extract;
+    in property <bool> has-selection;
+
+    callback open();
+    callback extract-all();
+    callback extract-selected();
+    callback select-all();
+    callback find-requested();
+    callback open-settings();
+    callback open-about();
+    callback close-requested();
+    callback quit-requested();
+    callback primary();
+    callback secondary();
+    callback change-destination();
+    callback use-existing-folder();
+    callback clear-selection();
+    callback find(string);
+    callback sort(SortColumn);
+    callback row-pressed(int, bool, bool);
+    callback row-toggled(int);
+    callback row-expanded(int);
+    callback row-activated(int);
+    callback list-key(KeyEvent) -> EventResult;
+    callback archive-opened(int);
+    callback password-given(string, bool);
+    callback archive-skipped();
+    callback conflict-answered(int);        // 0 keep both, 1 replace, 2 skip
+    callback sheet-confirmed();
+    callback sheet-other-clicked();
+    callback sheet-dismissed();
+    callback choose-fixed-folder();
+    callback show-licences();
+
+    title: root.label.title-stem == "" ? "Tinker Archive" : root.label.title-stem + root.label.title-ext;
+    icon: @image-url("../app-icon.svg");
+    background: Theme.surface;
+    default-font-family: Theme.family;
+    default-font-size: Theme.body-size;
+    min-width: 400px;
+    min-height: root.view == View.job ? 150px : 300px;
+    preferred-width: 720px;
+    preferred-height: 540px;
+
+    // The system menu bar on macOS. Hidden elsewhere, where only its shortcuts are used.
+    MenuBar {
+        visible: Platform.os == OperatingSystemType.macos;
+        Menu {
+            title: @tr("File");
+            MenuItem { title: @tr("Open…"); shortcut: @keys(Control + O); activated => { root.open(); } }
+            MenuSeparator {}
+            MenuItem { title: @tr("Extract all"); enabled: root.can-extract; shortcut: @keys(Control + Shift + E); activated => { root.extract-all(); } }
+            MenuItem { title: @tr("Extract selected"); enabled: root.can-extract && root.has-selection; shortcut: @keys(Control + E); activated => { root.extract-selected(); } }
+            MenuItem { title: @tr("Change folder…"); enabled: root.can-extract; shortcut: @keys(Control + D); activated => { root.change-destination(); } }
+            MenuSeparator {}
+            MenuItem { title: @tr("Close window"); shortcut: @keys(Control + W); activated => { root.close-requested(); } }
+            MenuItem { title: @tr("Settings…"); role: preferences; shortcut: @keys(Control + Comma); activated => { root.open-settings(); } }
+            MenuItem { title: @tr("Quit Tinker Archive"); role: quit; shortcut: @keys(Control + Q); activated => { root.quit-requested(); } }
+        }
+        Menu {
+            title: @tr("Edit");
+            MenuItem { title: @tr("Select all"); activated => { root.select-all(); } }
+            MenuItem { title: @tr("Find"); shortcut: @keys(Control + F); activated => { root.find-requested(); } }
+        }
+        Menu {
+            title: @tr("Help");
+            MenuItem { title: @tr("About Tinker Archive"); role: about; activated => { root.open-about(); } }
+        }
+    }
+    // The menu behind the three-dot button on Windows and Linux.
+    app-menu := ContextMenuArea {
+        enabled: Platform.os != OperatingSystemType.macos;
+        width: 0px;
+        height: 0px;
+        Menu {
+            MenuItem { title: @tr("Open…"); activated => { root.open(); } }
+            MenuSeparator {}
+            MenuItem { title: @tr("Extract all"); enabled: root.can-extract; activated => { root.extract-all(); } }
+            MenuItem { title: @tr("Extract selected"); enabled: root.can-extract && root.has-selection; activated => { root.extract-selected(); } }
+            MenuItem { title: @tr("Change folder…"); enabled: root.can-extract; activated => { root.change-destination(); } }
+            MenuSeparator {}
+            MenuItem { title: @tr("Settings…"); activated => { root.open-settings(); } }
+            MenuItem { title: @tr("About Tinker Archive"); activated => { root.open-about(); } }
+        }
+    }
+    public function show-app-menu() { app-menu.show({ x: root.width - 240px, y: 44px }); }
+
+    if root.view == View.empty: EmptyMat {
+        dropping: root.dropping;
+        drop-text: root.drop-text;
+        can-drop: root.can-drop;
+        show-focus: root.show-focus == 1;
+        open => { root.open(); }
+    }
+    if root.view != View.empty: VerticalLayout {
+        // Explicit geometry keeps the contents out of the window's minimum size, which is set above.
+        // Without it, anything that depends on root.width is a binding loop.
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        Label {
+            title-stem: root.label.title-stem;
+            title-ext: root.label.title-ext;
+            facts: root.label.facts;
+            mark: root.label.mark;
+            dest-lead: root.label.dest-lead;
+            dest-parent: root.label.dest-parent;
+            dest-leaf: root.label.dest-leaf;
+            dest-note: root.label.dest-note;
+            note-action: root.asking ? "" : root.label.note-action;
+            change-text: root.asking ? "" : root.label.change-text;
+            // While a sheet asks something, the only button left on the mat is Cancel for a running job.
+            primary: root.asking && !root.label.primary-quiet ? "" : root.label.primary;
+            primary-is-signal: !root.label.primary-quiet;
+            secondary: root.asking ? "" : root.label.secondary;
+            clear-text: root.asking ? "" : root.label.clear-text;
+            progress: root.label.progress;
+            unknown: root.label.unknown;
+            spoken: root.label.spoken;
+            show-menu: Platform.os != OperatingSystemType.macos && root.view != View.job;
+            show-focus: root.show-focus == 1;
+            primary-clicked => { root.primary(); }
+            secondary-clicked => { root.secondary(); }
+            change-clicked => { root.change-destination(); }
+            note-clicked => { root.use-existing-folder(); }
+            clear-clicked => { root.clear-selection(); }
+            inert: root.asking && !root.label.primary-quiet;
+            narrow: root.width < 560px;
+            menu-clicked => { root.show-app-menu(); }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if root.view == View.archive: Contents {
+                rows: root.rows;
+                current: root.current;
+                ticks-on: root.ticks-on;
+                dates: root.dates;
+                inert: root.asking;
+                query <=> root.query;
+                found-text: root.found-text;
+                empty-text: root.empty-text;
+                sort-by: root.sort-by;
+                descending: root.descending;
+                force-find-focus: root.show-focus == 2;
+                list-label: @tr("Contents of {}", root.label.title-stem + root.label.title-ext);
+                find(t) => { root.find(t); }
+                sort(c) => { root.sort(c); }
+                row-pressed(i, c, s) => { root.row-pressed(i, c, s); }
+                row-toggled(i) => { root.row-toggled(i); }
+                row-expanded(i) => { root.row-expanded(i); }
+                row-activated(i) => { root.row-activated(i); }
+                key(e) => { root.list-key(e) }
+            }
+            if root.view == View.batch: ArchiveList {
+                rows: root.archives;
+                opened(id) => { root.archive-opened(id); }
+            }
+            if root.view == View.message: MessagePane {
+                heading: root.message-heading;
+                body: root.message-body;
+                hint: root.message-hint;
+            }
+            if root.sheet == SheetKind.password: PasswordSheet {
+                heading: root.sheet-heading;
+                body: root.sheet-body;
+                wrong: root.sheet-wrong;
+                several: root.sheet-several;
+                force-focus: root.show-focus == 3;
+                unlocked => { root.password-given(self.password, self.use-for-all); }
+                skipped => { root.archive-skipped(); }
+                dismissed => { root.sheet-dismissed(); }
+            }
+            if root.sheet == SheetKind.conflict: ConflictSheet {
+                heading: root.sheet-heading;
+                body: root.sheet-body;
+                example: root.sheet-example;
+                cancel: root.sheet-cancel;
+                force-focus: root.show-focus == 3;
+                keep-both => { root.conflict-answered(0); }
+                replace => { root.conflict-answered(1); }
+                skip => { root.conflict-answered(2); }
+                dismissed => { root.sheet-dismissed(); }
+            }
+            if root.sheet == SheetKind.notice: NoticeSheet {
+                heading: root.sheet-heading;
+                body: root.sheet-body;
+                confirm: root.sheet-confirm;
+                other: root.sheet-other;
+                cancel: root.sheet-cancel;
+                force-focus: root.show-focus == 3;
+                confirmed => { root.sheet-confirmed(); }
+                other-clicked => { root.sheet-other-clicked(); }
+                dismissed => { root.sheet-dismissed(); }
+            }
+            if root.sheet == SheetKind.settings: SettingsSheet {
+                fixed-folder: root.fixed-folder;
+                choose-folder => { root.choose-fixed-folder(); }
+                dismissed => { root.sheet-dismissed(); }
+            }
+            if root.sheet == SheetKind.about: AboutSheet {
+                version: root.version;
+                show-licences => { root.show-licences(); }
+                dismissed => { root.sheet-dismissed(); }
+            }
+        }
+    }
+    if root.dropping && root.view != View.empty: Rectangle {
+        background: Theme.mat;
+        opacity: 0.96;
+        Text {
+            text: root.drop-text;
+            font-size: 24px;
+            font-weight: 600;
+            color: Theme.on-mat;
+            wrap: word-wrap;
+            width: parent.width - 64px;
+            horizontal-alignment: center;
+        }
+    }
+}
