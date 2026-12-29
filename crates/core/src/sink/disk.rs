@@ -246,6 +246,13 @@ impl Disk {
             && fs::canonicalize(path).is_ok_and(|real| self.protected.contains(&real))
     }
 
+    /// Whether something is where the entry at `relative` would go.
+    #[cfg_attr(not(feature = "rar"), allow(dead_code))]
+    pub(super) fn is_taken(&self, relative: &Path) -> bool {
+        self.root()
+            .is_ok_and(|root| fs::symlink_metadata(root.join(relative)).is_ok())
+    }
+
     /// Creates the file for an entry. `decide` is asked about whatever is in the
     /// way.
     pub(super) fn create_file(

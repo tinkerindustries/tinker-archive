@@ -477,6 +477,24 @@ impl Sink {
         self.entry_done();
     }
 
+    /// Whether creating the entry's file would stop to ask somebody about what
+    /// is there. A backend that holds something other jobs need while it
+    /// decodes opens such an entry with [`open`](Self::open), which asks on the
+    /// calling thread before returning, not with [`Pipeline::open`], whose
+    /// writer thread would ask while the backend is decoding.
+    #[cfg_attr(not(feature = "rar"), allow(dead_code))]
+    pub(crate) fn asks_about(&self, ticket: &Ticket) -> Result<bool> {
+        if !matches!(self.options.overwrite, Overwrite::Ask(_)) {
+            return Ok(false);
+        }
+        // What is there is settled once earlier entries are done.
+        self.wait_for_turn(ticket)?;
+        Ok(match (self.disk(), &ticket.item.action) {
+            (Some(disk), Action::File(path)) => disk.is_taken(path),
+            _ => false,
+        })
+    }
+
     fn wait_for_turn(&self, ticket: &Ticket) -> Result<()> {
         self.check()?;
         if ticket.must_wait && !ticket.turn.wait_for_earlier(|| self.is_stopped()) {

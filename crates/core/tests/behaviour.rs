@@ -503,6 +503,7 @@ fn content_decides_the_format() {
     assert_eq!(kind(fixture.root()), ErrorKind::IsDirectory);
 }
 
+#[cfg(not(feature = "rar"))]
 #[test]
 fn formats_without_a_backend_say_so() {
     let fixture = Fixture::new();

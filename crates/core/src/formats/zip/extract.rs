@@ -19,8 +19,9 @@ use super::crypto::{self, AES_MAC, AES_VERIFIER, AesReader, ZIPCRYPTO_HEADER, Zi
 use super::decode::{self, Failure, Memory, Method};
 use super::volumes::Source;
 use super::wrapped::WRAP;
-use super::{ZipArchive, extra, names, records};
+use super::{ZipArchive, extra, records};
 use crate::archive::Selection;
+use crate::cp437;
 use crate::entry::{Entry, EntryKind, EntryPath};
 use crate::error::{Damage, Error, Result};
 use crate::job::JobContext;
@@ -673,7 +674,7 @@ fn encodings(password: &Password) -> impl Iterator<Item = Zeroizing<Vec<u8>>> {
     let text = password.expose();
     let utf8 = Zeroizing::new(text.as_bytes().to_vec());
     let old = (!text.is_ascii())
-        .then(|| names::to_cp437(text))
+        .then(|| cp437::encode(text))
         .flatten()
         .map(Zeroizing::new);
     std::iter::once(utf8).chain(old)

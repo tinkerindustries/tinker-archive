@@ -863,6 +863,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tinker-archive-testkit",
+ "tinker-archive-unrar",
  "unicode-normalization",
  "windows-sys 0.101.0",
  "xattr",
@@ -890,6 +891,14 @@ dependencies = [
  "sha2",
  "tempfile",
  "zstd",
+]
+
+[[package]]
+name = "tinker-archive-unrar"
+version = "0.1.0"
+dependencies = [
+ "cc",
+ "zeroize",
 ]
 
 [[package]]

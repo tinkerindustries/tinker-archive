@@ -8,6 +8,7 @@
 //! tar and RAR backends do. Windows and macOS take only Unicode (APFS refuses
 //! anything else), so there it is read as code page 437 too.
 
+use crate::cp437;
 use crate::entry::EntryPath;
 
 /// The general purpose flag that says the name and comment are UTF-8.
@@ -20,41 +21,6 @@ pub(super) const HOST_HPFS: u8 = 6;
 pub(super) const HOST_NTFS: u8 = 10;
 pub(super) const HOST_VFAT: u8 = 14;
 pub(super) const HOST_DARWIN: u8 = 19;
-
-/// The upper half of code page 437. The lower half is ASCII.
-const CP437: [char; 128] = [
-    'Ç', 'ü', 'é', 'â', 'ä', 'à', 'å', 'ç', 'ê', 'ë', 'è', 'ï', 'î', 'ì', 'Ä', 'Å', //
-    'É', 'æ', 'Æ', 'ô', 'ö', 'ò', 'û', 'ù', 'ÿ', 'Ö', 'Ü', '¢', '£', '¥', '₧', 'ƒ', //
-    'á', 'í', 'ó', 'ú', 'ñ', 'Ñ', 'ª', 'º', '¿', '⌐', '¬', '½', '¼', '¡', '«', '»', //
-    '░', '▒', '▓', '│', '┤', '╡', '╢', '╖', '╕', '╣', '║', '╗', '╝', '╜', '╛', '┐', //
-    '└', '┴', '┬', '├', '─', '┼', '╞', '╟', '╚', '╔', '╩', '╦', '╠', '═', '╬', '╧', //
-    '╨', '╤', '╥', '╙', '╘', '╒', '╓', '╫', '╪', '┘', '┌', '█', '▄', '▌', '▐', '▀', //
-    'α', 'ß', 'Γ', 'π', 'Σ', 'σ', 'µ', 'τ', 'Φ', 'Θ', 'Ω', 'δ', '∞', 'φ', 'ε', '∩', //
-    '≡', '±', '≥', '≤', '⌠', '⌡', '÷', '≈', '°', '∙', '·', '√', 'ⁿ', '²', '■', '\u{a0}',
-];
-
-pub(super) fn cp437(bytes: &[u8]) -> String {
-    bytes
-        .iter()
-        .map(|&b| match b.checked_sub(0x80) {
-            Some(high) => CP437[usize::from(high)],
-            None => char::from(b),
-        })
-        .collect()
-}
-
-/// The password `text` as code page 437 bytes, if every character is in it.
-pub(super) fn to_cp437(text: &str) -> Option<Vec<u8>> {
-    text.chars()
-        .map(|c| {
-            if c.is_ascii() {
-                Some(c as u8)
-            } else {
-                CP437.iter().position(|&x| x == c).map(|i| 0x80 + i as u8)
-            }
-        })
-        .collect()
-}
 
 /// Whether a file name here may be bytes that are not Unicode.
 const NAMES_ARE_BYTES: bool = !cfg!(any(windows, target_vendor = "apple"));
@@ -105,20 +71,12 @@ fn decode_for(
             Err(_) => {}
         }
     }
-    EntryPath::decoded(raw, separators(&cp437(raw)))
+    EntryPath::decoded(raw, separators(&cp437::decode(raw)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn the_table_maps_back() {
-        let all: Vec<u8> = (0x20..=0xff).collect();
-        assert_eq!(to_cp437(&cp437(&all)).unwrap(), all);
-        assert_eq!(cp437(b"\x82\x9c\xe3"), "é£π");
-        assert_eq!(to_cp437("€"), None);
-    }
 
     #[test]
     fn the_flag_the_field_and_the_host_decide_the_encoding() {
