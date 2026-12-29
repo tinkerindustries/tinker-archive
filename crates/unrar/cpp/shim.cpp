@@ -116,6 +116,8 @@ struct tka_archive {
   wchar_t password[MAXPASSWORD] = {};
   bool has_password = false;
   bool asked_password = false;
+  // The main header of a RAR 1.5 to 4 archive did not match its checksum.
+  bool main_damaged = false;
   std::vector<uint32_t> name;
   std::vector<uint32_t> target;
 };
@@ -189,6 +191,9 @@ int Decode(DataSet *Data) {
     Data->Cmd.Test = true;
     bool Repeat = false;
     Data->Extract.ExtractCurrentFile(Data->Arc, Data->HeaderSize, Repeat);
+    // Taken now: what the reads below find belongs to what comes next.
+    RAR_EXIT Found = ErrHandler.GetErrorCode();
+    bool Broken = Data->Arc.BrokenHeader;
     uint ServiceCount = 0;
     while (Data->Arc.IsOpened() && Data->Arc.ReadHeader() != 0 &&
            Data->Arc.GetHeaderType() == HEAD_SERVICE) {
@@ -197,6 +202,8 @@ int Decode(DataSet *Data) {
         return ERAR_BAD_ARCHIVE;
     }
     Data->Arc.Seek(Data->Arc.CurBlockPos, SEEK_SET);
+    Data->Arc.BrokenHeader = Broken;
+    return Data->Cmd.DllError != 0 ? Data->Cmd.DllError : RarErrorToDll(Found);
   } catch (std::bad_alloc &) {
     return ERAR_NO_MEMORY;
   } catch (std::length_error &) {
@@ -205,8 +212,57 @@ int Decode(DataSet *Data) {
     return Data->Cmd.DllError != 0 ? Data->Cmd.DllError
                                    : RarErrorToDll(ErrCode);
   }
-  return Data->Cmd.DllError != 0 ? Data->Cmd.DllError
-                                 : RarErrorToDll(ErrHandler.GetErrorCode());
+}
+
+// RAR 1.5 to 4 can keep a file's comment inside the file's header, and the
+// header's checksum leaves it out. UnRAR checks such a header once more over all
+// of it, which cannot match, and reports damage. It also reports some old
+// service blocks that it does not know how to check. Its own program counts
+// these and goes on; its DLL stops.
+//
+// Reads the headers from From again, one at a time, and says where they lead if
+// every complaint is one of those two.
+enum class Complaints { Real, KnownBeforeFile, KnownBeforeEnd };
+
+Complaints JudgeHeaders(Archive &Arc, int64 From) {
+  Arc.Seek(From, SEEK_SET);
+  for (unsigned Count = 0; Count < 4096; Count++) {
+    ErrHandler.Clean();
+    size_t Size = Arc.ReadHeader();
+    uint Errors = ErrHandler.GetErrorCount();
+    if (Size == 0)
+      return Errors == 0 ? Complaints::KnownBeforeEnd : Complaints::Real;
+    HEADER_TYPE Type = Arc.GetHeaderType();
+    // A file header with a comment is always complained about once; a second
+    // complaint means the part that is checked does not match either.
+    if (Type == HEAD_FILE)
+      return Errors <= (Arc.FileHead.CommentInHeader ? 1u : 0u)
+                 ? Complaints::KnownBeforeFile
+                 : Complaints::Real;
+    if (Type == HEAD_ENDARC)
+      return Errors == 0 ? Complaints::KnownBeforeEnd : Complaints::Real;
+    if (Errors != 0 && Type != HEAD3_OLDSERVICE)
+      return Complaints::Real;
+    Arc.SeekToNext();
+  }
+  return Complaints::Real;
+}
+
+// Whether the main header of an open RAR 1.5 to 4 archive matches its checksum.
+// Leaves the archive where it was.
+bool MainHeaderIsSound(Archive &Arc) {
+  int64 Position = Arc.Tell();
+  int64 Current = Arc.CurBlockPos, Next = Arc.NextBlockPos;
+  bool First = Arc.FirstVolume;
+  Arc.Seek(Arc.GetStartPos() - Arc.MainHead.HeadSize, SEEK_SET);
+  ErrHandler.Clean();
+  bool Sound = Arc.ReadHeader() != 0 && ErrHandler.GetErrorCount() == 0;
+  Arc.Seek(Position, SEEK_SET);
+  Arc.CurBlockPos = Current;
+  Arc.NextBlockPos = Next;
+  Arc.FirstVolume = First;
+  ErrHandler.Clean();
+  return Sound;
 }
 
 // Turns every exception into a code: none may cross into Rust.
@@ -307,6 +363,14 @@ int tka_unrar_open(tka_archive *A, const uint32_t *Path, size_t Length,
     if (A->has_password)
       Data->Cmd.Password.Set(A->password);
     A->data = Data;
+    A->main_damaged = false;
+    // UnRAR reads ahead to the first file while opening, and what it thought of
+    // that header is not forgotten. It is read again when it is asked for.
+    if (Data->Arc.Format == RARFMT15 && Data->Arc.BrokenHeader &&
+        !Data->Arc.FailedHeaderDecryption) {
+      A->main_damaged = !MainHeaderIsSound(Data->Arc);
+      Data->Arc.BrokenHeader = false;
+    }
     *Flags = R.Flags;
     return R.OpenResult;
   });
@@ -322,8 +386,30 @@ int tka_unrar_read_header(tka_archive *A, tka_header *Out) {
   return Guarded([&]() -> int {
     DataSet *Data = A->data;
     Data->Cmd.DllError = 0;
+    Data->HeaderSize = 0;
+    int64 From = Data->Arc.Tell();
+    std::wstring Volume = Data->Arc.FileName;
     RARHeaderDataEx Ignored{};
     int Code = RARReadHeaderEx((HANDLE)Data, &Ignored);
+    // After a failed decryption UnRAR reads no more, so there is nothing to
+    // judge: reading again would raise no complaint.
+    if (Code == ERAR_BAD_DATA && Data->Arc.Format == RARFMT15 &&
+        !Data->Arc.FailedHeaderDecryption) {
+      // If the read went on to the next volume, start after its main header.
+      if (Data->Arc.FileName != Volume)
+        From = Data->Arc.GetStartPos();
+      Complaints Found = JudgeHeaders(Data->Arc, From);
+      if (Found == Complaints::KnownBeforeFile && Data->HeaderSize > 0)
+        Code = ERAR_SUCCESS;
+      else if (Found == Complaints::KnownBeforeEnd && Data->HeaderSize <= 0)
+        Code = ERAR_END_ARCHIVE;
+      if (Code != ERAR_BAD_DATA) {
+        Data->Arc.BrokenHeader = false;
+        ErrHandler.Clean();
+      }
+    }
+    if (Code == ERAR_END_ARCHIVE && A->main_damaged)
+      return ERAR_BAD_DATA;
     // UnRAR notes that an archive stops too early and still calls it the end.
     // A RAR 5 archive also always has an end block.
     if (Code == ERAR_END_ARCHIVE &&

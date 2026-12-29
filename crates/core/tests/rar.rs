@@ -751,6 +751,32 @@ fn an_archive_that_stops_early_is_not_taken_for_a_whole_one() {
     }
 }
 
+/// RAR 1.5 to 4 archives with comments inside file headers, and with old service
+/// blocks, make UnRAR report damage that is not there (`every_sample...` reads
+/// them). Damage that is there must still be reported.
+#[test]
+fn a_damaged_old_header_is_reported_with_or_without_a_comment_in_it() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("damaged.rar");
+    for (sample, name) in [
+        ("rarfile/rar15-comment.rar", "FILE1.TXT"),
+        ("rarfile/rar15-comment.rar", "FILE2.TXT"),
+        ("rarfile/rar202-comment-nopsw.rar", "FILE2.TXT"),
+        ("sharpcompress/Rar.old_blocks.rar", "second.txt"),
+        ("rarfile/rar3-subdirs.rar", "file1.txt"),
+    ] {
+        let mut bytes = read(sample);
+        let at = bytes
+            .windows(name.len())
+            .position(|window| window == name.as_bytes())
+            .unwrap_or_else(|| panic!("{sample} has no {name}"));
+        bytes[at] ^= 1;
+        fs::write(&path, &bytes).unwrap();
+        let error = list(&path, &job(None)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::Corrupt, "{sample} {name}: {error}");
+    }
+}
+
 /// A question nobody has answered yet: tells `asked`, then waits for `answer`.
 struct Stuck {
     asked: mpsc::Sender<()>,

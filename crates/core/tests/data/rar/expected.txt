@@ -202,9 +202,19 @@ data "testshortcut.lnk" 441 08b633f146f22534956b11bbc92e85f3f975e2820ecb892f958d
 == rarfile/ctime4.rar
 file "afile.txt" size=0 time=2011-05-10T21:28:47 store crc=00000000
 data "afile.txt" 0 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+== rarfile/rar15-comment.rar
+file "FILE1.TXT" size=7 time=2010-11-03T19:49:32 m3 crc=e27f07a9
+file "FILE2.TXT" size=8 time=2010-11-03T19:49:38 store crc=3c4306f7
+data "FILE1.TXT" 7 d7bca5c38fa696e969cf7335ede13e715dddc0c9dc618a1743463f3f84f145b8
+data "FILE2.TXT" 8 42c3ccb0c4f1b28eb2fbc62d9fb14aa04befd076183284bc82c3819478da5f94
 == rarfile/rar2-unix-owner.rar
 file "file.txt" size=4 time=2026-07-15T22:00:22 mode=0664 m3 crc=7e3265a8
 data "file.txt" 4 b5bb9d8014a0f9b1d61e21e796d78dccdf1352f23cd32812f4850b878ae4944c
+== rarfile/rar202-comment-nopsw.rar
+file "FILE1.TXT" size=7 time=2010-11-03T00:27:28 store crc=7a197dba
+file "FILE2.TXT" size=7 time=2010-11-03T00:27:34 store crc=785fc3e3
+data "FILE1.TXT" 7 2b69a7f7ba9698a49a49a33d4857610b4408109ff096e5d5ec2a1394cf33314a
+data "FILE2.TXT" 7 24040d7b811b76bf0b32993100e66d4d2dadd90ca3e5d250c17a0f20491a3531
 == rarfile/rar3-comment-hpsw.rar
 file "file1.txt" size=0 time=2010-11-02T10:03:25 mode=0644 aes128+m3 crc=00000000
 file "file2.txt" size=0 time=2010-11-02T10:03:25 mode=0644 aes128+m3 crc=00000000
@@ -386,6 +396,11 @@ data "a.txt" 5 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
 == sharpcompress/Rar.encrypted_long_password.rar
 file "a.txt" size=5 time=2025-01-01T00:00:00 aes128+store crc=3610a686
 data "a.txt" 5 2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+== sharpcompress/Rar.old_blocks.rar
+file "first.txt" size=1492 time=2026-12-21T20:39:31 mode=0644 m3 crc=d6dd8621
+file "second.txt" size=1604 time=2026-12-21T20:39:31 mode=0644 m3 crc=1d9de31b
+data "first.txt" 1492 079c7f8c11c1f937511ef9b17fdcc14345730c69d29d3d269175eb545ce02f45
+data "second.txt" 1604 edc9473241c0d23a6e04001c66b92e1c008a61005b380925dadb7b983a80f754
 == sharpcompress/Rar4.mixed.ppm_solid.rar
 file "exact64k.txt" size=65536 time=2026-01-02T03:04:06 mode=0644 m5 crc=9499fef4
 file "text.txt" size=200005 time=2026-01-02T03:04:06 mode=0644 m5 crc=1efe87eb
