@@ -129,6 +129,18 @@ pub fn extracting(done: u64, total: Option<u64>, left: Option<u64>) -> String {
 
 pub const WAITING_FOR_ANSWER: &str = "Waiting for your answer";
 pub const WAITING_TO_START: &str = "Waiting to start";
+/// `{folder}` of `Stop extracting?` for several archives that go beside themselves.
+pub const THEIR_FOLDERS: &str = "their folders";
+/// The second button of a job window that has something to show.
+pub const DETAILS: &str = "Details";
+
+pub const READY_TO_DRAG: &str = "Ready. Drag again, or press Extract.";
+pub const TOO_LARGE_TO_DRAG: &str = "Too large to drag. Press Extract instead.";
+pub const COULD_NOT_STAGE: &str = "Couldn\u{2019}t get that ready to drag. Press Extract instead.";
+
+pub fn getting_ready(items: u64) -> String {
+    format!("Getting {} ready to drag\u{2026}", count(items, "item"))
+}
 pub const STOPPING: &str = "Stopping…";
 
 pub fn extracted(files: u64, already_there: u64) -> String {
@@ -319,15 +331,19 @@ pub fn clash_heading(files: u64, folder: &str) -> String {
     format!("{} {are} already in {folder}", number(files))
 }
 
-pub fn clash_body(others: u64) -> String {
-    match others {
-        0 => "Your answer applies to all of them.".to_owned(),
-        1 => "Your answer applies to all of them. The other file isn’t affected.".to_owned(),
-        n => format!(
-            "Your answer applies to all of them. The other {} files aren’t affected.",
-            number(n)
-        ),
+pub fn clash_body(files: u64, others: u64) -> String {
+    let rest = match others {
+        0 => String::new(),
+        1 => "The other file isn’t affected.".to_owned(),
+        n => format!("The other {} files aren’t affected.", number(n)),
+    };
+    // With one file there is no `all of them` to speak of.
+    if files == 1 {
+        return rest;
     }
+    format!("Your answer applies to all of them. {rest}")
+        .trim_end()
+        .to_owned()
 }
 
 pub fn one_clash_heading(file: &str, folder: &str) -> String {
@@ -563,6 +579,9 @@ pub fn fill(words: crate::ui::Words<'_>) {
     words.set_open_an_archive(OPEN_AN_ARCHIVE.into());
     words.set_file_menu("File".into());
     words.set_edit_menu("Edit".into());
+    words.set_cut("Cut".into());
+    words.set_copy("Copy".into());
+    words.set_paste("Paste".into());
     words.set_help_menu("Help".into());
     words.set_open("Open…".into());
     words.set_extract_all(EXTRACT_ALL.into());

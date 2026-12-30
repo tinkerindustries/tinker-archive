@@ -62,8 +62,18 @@ export component ButtonRow inherits HorizontalLayout {
 export component Sheet inherits Rectangle {
     in property <length> sheet-width: 470px;
     in property <string> label;
+    // The buttons at the foot. They are outside what scrolls: always within reach, and focusing one does not move
+    // the sheet, which therefore opens at its top.
+    in property <string> confirm;
+    in property <string> other;
+    in property <string> cancel;
+    in property <bool> autofocus-buttons;
+    callback confirmed();
+    callback other-clicked();
+    callback cancelled();
+    property <bool> has-buttons: root.confirm != "" || root.other != "" || root.cancel != "";
     // The height at which nothing has to scroll.
-    out property <length> wanted-height: inner.preferred-height + 12px;
+    out property <length> wanted-height: inner.preferred-height + foot.preferred-height + 12px;
     callback dismissed();
     // Says that height once the sheet has been laid out: before that, wrapped text is not measured. Not said again
     // when the window changes, so that a window the user makes smaller stays smaller and the sheet scrolls.
@@ -91,7 +101,7 @@ export component Sheet inherits Rectangle {
         }
         panel := Rectangle {
             width: min(root.sheet-width, root.width - 32px);
-            height: min(inner.preferred-height, root.height - 12px);
+            height: min(inner.preferred-height + foot.preferred-height, root.height - 12px);
             property <length> slide: 0px - self.height;
             y: self.slide;
             animate y { duration: Theme.settle; easing: ease-out; }
@@ -103,17 +113,37 @@ export component Sheet inherits Rectangle {
             drop-shadow-offset-y: 6px;
             drop-shadow-color: Theme.shadow;
             clip: true;
-            // Scrolls only when the window is too short for the sheet.
-            ScrollView {
-                content-width: self.visible-width;
-                content-height: inner.preferred-height;
-                mouse-drag-pan-enabled: false;
-                inner := VerticalLayout {
-                    padding: 20px;
-                    padding-top: 18px;
-                    spacing: 12px;
-                    alignment: start;
-                    @children
+            VerticalLayout {
+                // Scrolls only when the window is too short for the sheet.
+                ScrollView {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    content-width: self.visible-width;
+                    content-height: inner.preferred-height;
+                    mouse-drag-pan-enabled: false;
+                    inner := VerticalLayout {
+                        padding: 20px;
+                        padding-top: 18px;
+                        padding-bottom: root.has-buttons ? 0px : 20px;
+                        spacing: 12px;
+                        alignment: start;
+                        @children
+                    }
+                }
+                foot := VerticalLayout {
+                    padding-left: root.has-buttons ? 20px : 0px;
+                    padding-right: root.has-buttons ? 20px : 0px;
+                    padding-bottom: root.has-buttons ? 20px : 0px;
+                    padding-top: root.has-buttons ? 12px : 0px;
+                    if root.has-buttons: ButtonRow {
+                        confirm: root.confirm;
+                        other: root.other;
+                        cancel: root.cancel;
+                        autofocus: root.autofocus-buttons;
+                        confirmed => { root.confirmed(); }
+                        other-clicked => { root.other-clicked(); }
+                        cancelled => { root.cancelled(); }
+                    }
                 }
             }
         }
@@ -164,14 +194,12 @@ export component PasswordSheet inherits Sheet {
         }
     }
     if root.several: CheckRow { text: Words.try-on-others; checked <=> root.use-for-all; }
-    ButtonRow {
-        confirm: Words.unlock;
-        other: root.several ? Words.skip-archive : "";
-        cancel: Words.cancel;
-        confirmed => { root.submit(); }
-        other-clicked => { field.text = ""; root.skipped(); }
-        cancelled => { field.text = ""; root.dismissed(); }
-    }
+    confirm: Words.unlock;
+    other: root.several ? Words.skip-archive : "";
+    cancel: Words.cancel;
+    confirmed => { root.submit(); }
+    other-clicked => { field.text = ""; root.skipped(); }
+    cancelled => { field.text = ""; root.dismissed(); }
 }
 
 component Choice inherits Rectangle {
@@ -211,13 +239,15 @@ export component ConflictSheet inherits Sheet {
     in property <string> heading;
     in property <string> body;
     in property <string> example;
-    in property <string> cancel;      // empty while a job runs: Cancel is on the mat then
+    // `cancel` is empty while a job runs: Cancel is on the mat then.
+    cancelled => { root.dismissed(); }
     callback keep-both();
     callback replace();
     callback skip();
     label: root.heading;
     SheetHeading { text: root.heading; }
-    SheetBody { text: root.body; }
+    // One file clashes and no other is at stake: the heading has said it all.
+    if root.body != "": SheetBody { text: root.body; }
     VerticalLayout {
         spacing: 8px;
         Choice {
@@ -229,30 +259,17 @@ export component ConflictSheet inherits Sheet {
         Choice { title: Words.skip; body: Words.skip-body; clicked => { root.skip(); } }
         Choice { title: Words.replace; body: Words.replace-body; clicked => { root.replace(); } }
     }
-    if root.cancel != "": ButtonRow { cancel: root.cancel; cancelled => { root.dismissed(); } }
 }
 
 // Low disk space, a limit reached, and any other single question.
 export component NoticeSheet inherits Sheet {
     in property <string> heading;
     in property <string> body;
-    in property <string> confirm;
-    in property <string> other;
-    in property <string> cancel;
-    callback confirmed();
-    callback other-clicked();
     label: root.heading;
     SheetHeading { text: root.heading; }
     SheetBody { text: root.body; }
-    ButtonRow {
-        confirm: root.confirm;
-        other: root.other;
-        cancel: root.cancel;
-        autofocus: true;
-        confirmed => { root.confirmed(); }
-        other-clicked => { root.other-clicked(); }
-        cancelled => { root.dismissed(); }
-    }
+    autofocus-buttons: true;
+    cancelled => { root.dismissed(); }
 }
 
 component Section inherits Text {
@@ -297,7 +314,8 @@ export component SettingsSheet inherits Sheet {
         RadioRow { text: Words.keep-open; checked: root.after == 0; chosen => { root.after = 0; root.changed-settings(); } }
         RadioRow { text: Words.show-and-close; checked: root.after == 1; chosen => { root.after = 1; root.changed-settings(); } }
     }
-    ButtonRow { cancel: Words.close; cancelled => { root.dismissed(); } }
+    cancel: Words.close;
+    cancelled => { root.dismissed(); }
 }
 
 export component AboutSheet inherits Sheet {
@@ -315,11 +333,9 @@ export component AboutSheet inherits Sheet {
     }
     // Required by Slint's royalty-free licence, section 2(a). Do not remove, restyle or hide.
     AboutSlint { height: 130px; }
-    ButtonRow {
-        other: Words.licences;
-        cancel: Words.close;
-        autofocus: true;
-        other-clicked => { root.show-licences(); }
-        cancelled => { root.dismissed(); }
-    }
+    other: Words.licences;
+    cancel: Words.close;
+    autofocus-buttons: true;
+    other-clicked => { root.show-licences(); }
+    cancelled => { root.dismissed(); }
 }

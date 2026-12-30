@@ -4,9 +4,9 @@ import { Words } from "words.slint";
 import { Label, Rule } from "label.slint";
 import { Contents, ArchiveList, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag, Dates } from "contents.slint";
 import { PasswordSheet, ConflictSheet, NoticeSheet, SettingsSheet, AboutSheet } from "sheets.slint";
-import { PushButton, ButtonKind, Icon } from "controls.slint";
+import { PushButton, ButtonKind, Icon, Editing, EditCommand } from "controls.slint";
 
-export { Theme, Words, Dates, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag }
+export { Editing, EditCommand, Theme, Words, Dates, EntryRow, ArchiveRow, SortColumn, EntryKind, EntryFlag }
 
 export enum View { empty, archive, batch, message, job }
 export enum SheetKind { none, password, conflict, notice, settings, about }
@@ -186,6 +186,8 @@ export component AppWindow inherits Window {
     callback sort(SortColumn);
     callback row-pressed(int, bool, bool);
     callback row-toggled(int);
+    callback row-dragged(int);
+    callback row-released(int, bool);
     callback row-expanded(int);
     callback row-activated(int);
     callback row-menu(int);
@@ -200,8 +202,21 @@ export component AppWindow inherits Window {
     callback sheet-confirmed();
     callback sheet-other-clicked();
     callback sheet-dismissed();
+    // For measuring a line of the list's small text: how wide the system's dates are.
+    in property <string> date-probe;
+    out property <length> date-probe-width: probe.preferred-width;
+    probe := Text {
+        visible: false;
+        width: 0;
+        height: 0;
+        accessible-role: none;
+        text: root.date-probe;
+        font-size: Theme.cell-size;
+    }
     // The height the window needs for a sheet not to scroll.
     callback sheet-wants(length);
+    // The height of the label, which is all that the window of a shell command holds.
+    callback label-wants(length);
     callback setting-changed(int, int);
     callback choose-fixed-folder();
     callback show-licences();
@@ -213,6 +228,8 @@ export component AppWindow inherits Window {
     public function show-row-menu() { root.menu-request += 1; }
     public function show-app-menu() { app-menu.show({ x: root.width - 240px, y: 44px }); }
     public function copy-clipboard() { clip.select-all(); clip.copy(); }
+    // `Cut`, `Copy` and `Paste`, for the text field that has the keyboard.
+    public function edit-text(command: EditCommand) { Editing.command = command; Editing.request += 1; }
     function next-area() {
         if root.area == 0 && root.view == View.archive { root.focus-find(); }
         else if root.area != 2 && (root.view == View.archive || root.view == View.batch) { root.focus-list(); }
@@ -231,6 +248,12 @@ export component AppWindow inherits Window {
     preferred-height: 540px;
     forward-focus: keys;
 
+    // For the pictures, which must not depend on how the machine that takes them is set. The widgets that are not ours,
+    // as in About, follow this and not `Theme`.
+    public function show-scheme(dark: bool) {
+        Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light;
+        Theme.dark = dark;
+    }
     init => { Theme.dark = root.system-dark; }
     changed system-dark => { Theme.dark = root.system-dark; }
     // Focus goes back to where it was when a sheet closes; to the list while a job runs, where `Enter` cannot stop it.
@@ -263,6 +286,10 @@ export component AppWindow inherits Window {
         }
         Menu {
             title: Words.edit-menu;
+            // A Mac expects these in the menu. Elsewhere the fields have the keys themselves.
+            if root.mac: MenuItem { title: Words.cut; shortcut: @keys(Control + X); activated => { root.edit-text(EditCommand.cut); } }
+            if root.mac: MenuItem { title: Words.copy; shortcut: @keys(Control + C); activated => { root.edit-text(EditCommand.copy); } }
+            if root.mac: MenuItem { title: Words.paste; shortcut: @keys(Control + V); activated => { root.edit-text(EditCommand.paste); } }
             // `Ctrl+A` belongs to the list, so that it still selects text in a field.
             MenuItem { title: Words.select-all; enabled: root.menus-enabled; activated => { root.select-all(); } }
             MenuItem { title: Words.find; enabled: root.menus-enabled; shortcut: @keys(Control + F); activated => { root.focus-find(); } }
@@ -377,6 +404,8 @@ export component AppWindow inherits Window {
                 show-menu: !root.mac && root.view != View.job;
                 inert: root.asking;
                 narrow: root.width < 560px;
+                init => { root.label-wants(self.preferred-height); }
+                changed preferred-height => { root.label-wants(self.preferred-height); }
                 focus-request: root.main-request;
                 focused => { root.area = 0; }
                 primary-clicked => { root.primary(); }
@@ -420,6 +449,8 @@ export component AppWindow inherits Window {
                     sort(c) => { root.sort(c); }
                     row-pressed(i, c, s) => { root.row-pressed(i, c, s); }
                     row-toggled(i) => { root.row-toggled(i); }
+                    row-dragged(i) => { root.row-dragged(i); }
+                    row-released(i, dragged) => { root.row-released(i, dragged); }
                     row-expanded(i) => { root.row-expanded(i); }
                     row-activated(i) => { root.row-activated(i); }
                     row-menu(i) => { root.row-menu(i); }
@@ -513,5 +544,29 @@ export component AppWindow inherits Window {
             text: root.announce;
             accessible-live-region: polite;
         }
+    }
+}
+
+// What is under the pointer while files are dragged out. Never shown: it is drawn into a picture.
+export component DragPicture inherits Window {
+    in property <string> name;
+    in property <bool> folder;
+    background: Theme.surface;
+    default-font-family: Theme.family;
+    default-font-size: Theme.body-size;
+    width: 240px;
+    height: 36px;
+    HorizontalLayout {
+        padding: 9px;
+        spacing: 8px;
+        VerticalLayout {
+            alignment: center;
+            Icon {
+                size: 17px;
+                source: root.folder ? @image-url("icons/folder-fill.svg") : @image-url("icons/file.svg");
+                colorize: root.folder ? Theme.folder : Theme.ink-muted;
+            }
+        }
+        Text { text: root.name; overflow: elide; color: Theme.ink; vertical-alignment: center; }
     }
 }

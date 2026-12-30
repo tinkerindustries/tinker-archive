@@ -111,6 +111,8 @@ pub enum Stage {
         selected: Option<Selected>,
         /// Asked after `Extract` was pressed and before anything is written.
         question: Option<Preflight>,
+        /// What the facts say instead, after rows were dragged.
+        drag: Option<DragNote>,
     },
     /// The names are encrypted and no password was given.
     Locked {
@@ -244,11 +246,24 @@ pub enum ClashQuestion {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Preflight {
     Clash(ClashQuestion),
+    /// For what is being staged to be dragged out.
+    Password(PasswordQuestion),
     LowSpace {
         disk: String,
         needed: u64,
         free: u64,
     },
+}
+
+/// How a drag out of the window stands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragNote {
+    /// This many items are being staged.
+    Getting(u64),
+    /// Staged, after the button was let go.
+    Ready,
+    TooLarge,
+    Failed,
 }
 
 /// Asked by a running job.

@@ -73,9 +73,9 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 3 | 7z | 1 | done (#7) |
 | 4 | RAR | 1 | done (#12) |
 | 5a | Engine support for the app | 1 | done (#11) |
-| 5 | Desktop app | 1 to 4, 5a | in progress: the app is in; several launches, Finder, drag-out and Windows text size are next. The [spike](design/gui-spike.md)'s hand tests remain |
+| 5 | Desktop app | 1 to 4, 5a | done, apart from what needs a person: the [spike](design/gui-spike.md)'s hand tests and checks on real screens |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | done but for parallel gzip, [measured](benchmarks.md) and to be decided |
-| 7 | Packaging and shell integration | 5, 6 | todo |
+| 7 | Packaging and shell integration | 5, 6 | [designed](design/packaging.md), not built |
 
 Phases 2 to 4 and 5a run side by side, then 5 and 6, then 7. The spike that opens phase 5 needs no engine, so it may also
 run beside 2 to 4.
@@ -85,7 +85,8 @@ Design comes before code for anything a person touches. Each track produces a do
 If a build phase finds the design is wrong, it says so in its PR rather than quietly differing.
 
 - **CLI design** (`docs/design/cli.md`): needed by phase 1, and by 2 to 4 for passwords, volumes and errors.
-- **GUI design** (`docs/design/gui.md` with mockups): needed by phases 5a and 5, and by 7 for the shell menus and installer.
+- **GUI design** (`docs/design/gui.md` with mockups): needed by phases 5a and 5.
+- **Packaging design** (`docs/design/packaging.md` with pictures): needed by phase 7.
 
 ### 1. Foundation
 Workspace, contract above, the sink with every safety rule, tar (ustar, pax, GNU long names, sparse files or a clear
@@ -167,9 +168,11 @@ Fuzz targets for every parser: seeded mutation tests in the normal suite, `crate
 **Done when:** `docs/benchmarks.md` has reproducible results, including the cases we lose.
 
 ### 7. Packaging and shell integration
+Built to `docs/design/packaging.md`, which wins where it differs from this summary.
 A release script per platform, run locally: Windows installer and portable zip, macOS app and dmg, Linux AppImage, deb and tarball.
-File associations and "Extract here" / "Extract to folder" in Explorer, Finder and common Linux file managers, all
-opt-in and removed on uninstall. On Windows 11 these commands are under "Show more options" unless the app has package
-identity, which needs a certificate. Man page built and shell completions installed. Third-party licence notices generated
-in the build. Signing is wired up but optional, since it needs certificates.
+File associations and "Extract here" / "Extract to folder" (the app's `--extract-here` and `--extract-to`; the Linux
+desktop file is `tinker-archive.desktop`) in Explorer, Finder and common Linux file managers, all opt-in and removed on
+uninstall (macOS lists its two under `Services` by itself). On Windows 11 these commands are under "Show more options"
+unless the app has package identity, which needs a certificate. Man page built and shell completions installed.
+Third-party licence notices generated in the build. Signing is wired up but optional, since it needs certificates.
 **Done when:** a dry run on each machine produces its artefacts, and install, extract and uninstall work on Windows.

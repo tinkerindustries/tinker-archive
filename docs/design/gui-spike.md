@@ -1,7 +1,9 @@
 # GUI spike: results
 
-The ten tests of [`gui.md` section 22](gui.md#22-the-phase-5-spike). The code is in [`spikes/gui/`](../../spikes/gui/),
-and its [README](../../spikes/gui/README.md) says how to run each test.
+The ten tests of [`gui.md` section 22](gui.md#22-the-phase-5-spike). The code was in `spikes/gui/`
+and was removed once the app had what was worth keeping: it is
+[in the history at cf28768](https://github.com/tinkerindustries/tinker-archive/tree/cf28768069a83c48dc4f330f2f882d3eeb51e07d/spikes/gui), where its
+[README](https://github.com/tinkerindustries/tinker-archive/blob/cf28768069a83c48dc4f330f2f882d3eeb51e07d/spikes/gui/README.md) says how to run each test. The commands below are run there.
 
 [`gui.md`](gui.md) now includes these findings and is what phase 5 builds from. This report is their evidence.
 
@@ -401,7 +403,7 @@ it is 900 px. The setting is read once: a change while the app runs was not hand
 
 ## What phase 5 should copy
 
-All paths are under `spikes/gui/`.
+All paths were under `spikes/gui/`, as at the commit above.
 
 | What | From | Note |
 |---|---|---|

@@ -165,6 +165,9 @@ fn app(folder: &Path) -> App {
         places: Places::default(),
         downloads: None,
         settings_dir: Some(folder.join("settings")),
+        text_scale: 1.0,
+        dragger: None,
+        temporary: std::env::temp_dir(),
     })
 }
 

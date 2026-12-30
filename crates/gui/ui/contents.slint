@@ -124,7 +124,12 @@ component EntryLine inherits Rectangle {
     callback toggled();
     callback expanded();
     callback activated();
+    // Pressed and then moved away with the button down.
+    callback dragged();
+    // The button was let go: whether it had dragged.
+    callback released(bool);
 
+    property <bool> moved-away;
     property <bool> blocked: entry.flag == EntryFlag.blocked;
     property <color> name-ink: root.blocked ? Theme.ink-muted : Theme.ink;
 
@@ -144,7 +149,17 @@ component EntryLine inherits Rectangle {
 
     t := TouchArea {
         double-clicked => { root.activated(); }
+        moved => {
+            if self.pressed && !root.moved-away && (abs(self.mouse-x - self.pressed-x) > 8px || abs(self.mouse-y - self.pressed-y) > 8px) {
+                root.moved-away = true;
+                root.dragged();
+            }
+        }
         pointer-event(e) => {
+            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && e.button == PointerEventButton.left {
+                root.released(root.moved-away);
+                root.moved-away = false;
+            }
             if e.kind == PointerEventKind.down && e.button == PointerEventButton.left {
                 Theme.keyboard = false;
                 root.pressed(e.modifiers.control, e.modifiers.shift);
@@ -260,8 +275,8 @@ component EntryLine inherits Rectangle {
 
 // Set by the program when a window is made.
 export global Dates {
-    // Dates as wide as the system writes them, one a line.
-    in property <string> widest;
+    // How wide the widest date is that the system writes.
+    in property <length> widest;
 }
 
 export component Contents inherits Rectangle {
@@ -292,23 +307,18 @@ export component Contents inherits Rectangle {
     in property <bool> dates: true;
     // Whole rows on screen, for `PgUp` and `PgDn`.
     out property <int> rows-shown: max(1, floor(list.height / Theme.row-height));
-    property <bool> show-modified: root.dates && self.width >= 560px && !root.searching;
     property <length> size-width: 82px;
     // Wide enough for any date in the system's format, with a gap before it.
-    property <length> date-width: max(132px, date-sample.preferred-width + 16px);
-    date-sample := Text {
-        visible: false;
-        width: 0;
-        height: 0;
-        accessible-role: none;
-        text: Dates.widest;
-        font-size: Theme.cell-size;
-    }
+    property <length> date-width: max(132px, Dates.widest + 16px);
+    // Not where a long date would leave the names too little.
+    property <bool> show-modified: root.dates && !root.searching && self.width >= max(560px, root.date-width + 400px);
 
     callback find(string);
     callback sort(SortColumn);
     callback row-pressed(int, bool, bool);
     callback row-toggled(int);
+    callback row-dragged(int);
+    callback row-released(int, bool);
     callback row-expanded(int);
     callback row-activated(int);
     callback key(KeyEvent) -> EventResult;
@@ -457,6 +467,8 @@ export component Contents inherits Rectangle {
                     date-width: root.date-width;
                     pressed(c, s) => { fs.focus(); root.row-pressed(i, c, s); }
                     toggled => { root.row-toggled(i); }
+                    dragged => { root.row-dragged(i); }
+                    released(dragged) => { root.row-released(i, dragged); }
                     expanded => { root.row-expanded(i); }
                     activated => { root.row-activated(i); }
                 }

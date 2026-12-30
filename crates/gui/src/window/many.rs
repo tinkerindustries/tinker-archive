@@ -16,8 +16,9 @@ use tinker_archive_core::{
 
 use super::one::{files_of, numbered};
 use super::source::{Source, password_question};
-use super::{Action, PickFor, Shell};
+use super::{Action, Outcome, PickFor, Shell};
 use crate::settings::{After, ExtractTo};
+use crate::single::Command;
 use crate::state::{
     self, BatchStage, ClashQuestion, JobQuestion, PasswordQuestion, Phase, Stage, WindowState,
 };
@@ -155,6 +156,12 @@ pub(crate) struct Many {
     asks: VecDeque<Ask>,
     /// A job asked for before the default folder of each of its archives was known: which one, if only one.
     waiting: Option<Option<u64>>,
+    /// Files are being deleted. Until the answer, nothing new is written.
+    removing: bool,
+    /// For a shell command: the job starts by itself, once every archive is open and split ones are one row.
+    start: bool,
+    /// What a job made has been deleted.
+    cleared: bool,
 }
 
 impl Many {
@@ -169,13 +176,20 @@ impl Many {
             ended: None,
             asks: VecDeque::new(),
             waiting: None,
+            removing: false,
+            start: shell.command.is_some(),
+            cleared: false,
         };
         for path in paths {
             if many.items.iter().any(|item| item.source.path == path) {
                 continue;
             }
             let remembered = copy_of(&shell.passwords);
-            let item = new_item(shell, path, remembered);
+            let mut item = new_item(shell, path, remembered);
+            if shell.command.is_some() {
+                // The command said where: beside each archive, wherever that is.
+                item.source.base = Some(item.source.own_base());
+            }
             many.items.push(item);
         }
         many
@@ -200,7 +214,7 @@ impl Many {
             return job.or_else(|| self.chosen.clone());
         }
         let settings = shell.app.settings.borrow();
-        (settings.extract_to == ExtractTo::Fixed)
+        (shell.command.is_none() && settings.extract_to == ExtractTo::Fixed)
             .then(|| settings.fixed_folder.clone())
             .flatten()
     }
@@ -229,6 +243,7 @@ impl Many {
             complete: true,
             base,
             folder: archive_name(&item.source.path),
+            always: shell.command == Some(Command::ExtractTo),
         });
     }
 
@@ -245,7 +260,9 @@ impl Many {
     }
 
     pub fn base_found(&mut self, shell: &mut Shell, archive: u64, folder: PathBuf) {
-        if let Some(index) = self.index(archive) {
+        if let Some(index) = self.index(archive)
+            && shell.command.is_none()
+        {
             self.items[index].source.base = Some(folder);
             self.place(shell, index);
             if let Some(only) = self.waiting.take() {
@@ -262,6 +279,12 @@ impl Many {
         let listed = matches!(about, About::Listed { .. });
         let failed = matches!(about, About::OpenFailed(_));
         let item = &mut self.items[index];
+        // A question sent before the job was cancelled, and read after. Dropping it answers it.
+        if matches!(about, About::Password { .. } | About::Clash { .. })
+            && matches!(&item.state, State::Active(active) if active.cancel.is_cancelled())
+        {
+            return;
+        }
         match item.source.take(about) {
             None => {
                 if opened {
@@ -348,6 +371,46 @@ impl Many {
             }
             Some(_) => {}
         }
+        self.start_if_ready(shell);
+    }
+
+    fn start_if_ready(&mut self, shell: &mut Shell) {
+        let ready = |item: &Item| item.source.opened() || item.source.open_error.is_some();
+        if self.start && self.items.iter().all(ready) {
+            self.start = false;
+            self.start(shell, None, None);
+        }
+    }
+
+    pub fn paths(&self) -> Vec<PathBuf> {
+        self.items
+            .iter()
+            .map(|item| item.source.path.clone())
+            .collect()
+    }
+
+    /// Nothing has been asked of them, so they can be opened again along with more.
+    pub fn untouched(&self) -> bool {
+        self.run.is_none() && self.ended.is_none() && self.waiting.is_none()
+    }
+
+    /// How a shell command's job stands.
+    pub fn outcome(&self) -> Outcome {
+        if self.start || self.removing || self.run.is_some() || self.waiting.is_some() {
+            return Outcome::Working;
+        }
+        match &self.ended {
+            _ if self.cleared => Outcome::Done,
+            Some(ended) if ended.cancelled && ended.created => Outcome::Stays,
+            Some(ended) if ended.cancelled => Outcome::Done,
+            _ if self.items.iter().all(Item::done_cleanly) => Outcome::Done,
+            _ => Outcome::Stays,
+        }
+    }
+
+    /// Something went wrong, and the rows say what.
+    pub fn has_details(&self) -> bool {
+        self.outcome() == Outcome::Stays && !self.ended.as_ref().is_some_and(|e| e.cancelled)
     }
 
     /// The parts of one archive are one row: the first volume's, if it has one.
@@ -384,7 +447,7 @@ impl Many {
 
     /// Extracts the ones named, or everything that is not done.
     fn start(&mut self, shell: &mut Shell, only: Option<u64>, base: Option<PathBuf>) {
-        if self.run.is_some() {
+        if self.run.is_some() || self.removing {
             return;
         }
         let pick = |wanted: &dyn Fn(&Item) -> bool| -> Vec<u64> {
@@ -406,6 +469,7 @@ impl Many {
         }
         let asks = base.is_none()
             && self.chosen.is_none()
+            && shell.command.is_none()
             && shell.app.settings.borrow().extract_to == ExtractTo::Ask;
         if asks {
             let start = self.base();
@@ -434,6 +498,7 @@ impl Many {
             }
         }
         self.ended = None;
+        self.cleared = false;
         self.run = Some(Run {
             order,
             base,
@@ -478,6 +543,7 @@ impl Many {
 
     fn send(&mut self, shell: &mut Shell, index: usize) {
         let base = self.base_for(shell, index);
+        let command = shell.command;
         let item = &mut self.items[index];
         if item.names_locked() {
             item.state = State::NeedsPassword;
@@ -493,10 +559,13 @@ impl Many {
         }
         let cancel = CancelToken::new();
         item.source.engine.extract(Extract {
-            destination: Destination::Unused {
-                base,
-                folder: archive_name(&item.source.path),
-                always_folder: false,
+            destination: match command {
+                Some(Command::ExtractHere) => Destination::Folder(base),
+                command => Destination::Unused {
+                    base,
+                    folder: archive_name(&item.source.path),
+                    always_folder: command == Some(Command::ExtractTo),
+                },
             },
             selection: Selection::All,
             relative_to: None,
@@ -589,7 +658,8 @@ impl Many {
             .filter_map(|item| item.journal.as_ref())
             .any(|journal| journal.has_created());
         let all_clean = self.items.iter().all(Item::done_cleanly);
-        let show_and_close = shell.app.settings.borrow().after == After::ShowAndClose;
+        let show_and_close =
+            shell.command.is_none() && shell.app.settings.borrow().after == After::ShowAndClose;
         if !cancelled
             && all_clean
             && show_and_close
@@ -654,15 +724,34 @@ impl Many {
                 .iter()
                 .filter_map(|item| item.journal.clone())
                 .collect();
+            self.removing = true;
             let _ = shell.side.send(SideCommand::Discard(journals));
         }
     }
 
+    pub fn removing(&self) -> bool {
+        self.removing
+    }
+
+    /// Something is still being written or deleted. A window that closes waits for it before the program ends.
+    pub fn unfinished(&self) -> bool {
+        self.removing || self.run.is_some()
+    }
+
+    /// Stops reading, for a window that has closed.
+    pub fn abandon(&self) {
+        for item in &self.items {
+            item.source.engine.abandon();
+        }
+    }
+
     pub fn discarded(&mut self, shell: &mut Shell, _discarded: Option<Discarded>) {
+        self.removing = false;
         if self.run.is_some() {
             return;
         }
         self.ended = None;
+        self.cleared = true;
         for item in &mut self.items {
             item.journal = None;
             item.landed = None;
@@ -955,7 +1044,7 @@ impl Many {
             let question = if run.close_asked {
                 Some(JobQuestion::Close {
                     folder: self.common_base(shell).map_or_else(
-                        || "their folders".to_owned(),
+                        || s::THEIR_FOLDERS.to_owned(),
                         |base| folder_text(&base, &shell.app.config.places),
                     ),
                 })

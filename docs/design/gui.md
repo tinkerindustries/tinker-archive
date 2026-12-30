@@ -1,8 +1,8 @@
 # GUI design
 
 The desktop app for tinker-archive. This document is the specification: phase 5 builds it, and phase 7 follows
-sections 6 and 16 for the shell menus and installer. A phase that finds it wrong says so in its PR. Plain statements are
-requirements. "Why" lines are not.
+[packaging.md](packaging.md) for the shell menus, the installer and the icons. A phase that finds it wrong says so in
+its PR. Plain statements are requirements. "Why" lines are not.
 
 The spike that opens phase 5 has run on Windows and, in part, on Linux and macOS. Its findings are part of this
 document, and [its report](gui-spike.md) has the evidence.
@@ -90,7 +90,7 @@ Sizes are logical pixels, so high-DPI needs no special case. All art is vector e
 |---|---|
 | 560px or more | Name, Size and Modified |
 | Under 560px | Modified is hidden. The second button goes to its own row |
-| Any | Name takes all spare width. Size is 82px; Modified is 132px, or wider where the system's dates need it, with a gap before them. Both right-aligned |
+| Any | Name takes all spare width. Size is 82px; Modified is 132px, or wider where the system's dates need it, with a gap before them. Both right-aligned. Modified is also hidden where the window is narrower than its column and 400px more, so that long dates leave the names room |
 
 ![Smallest window](gui/png/22-small-window-light.png)
 
@@ -216,7 +216,10 @@ good, so its accessible description says `This can’t be undone`.
 
 ## 6. Shell menu commands
 
-Phase 7 adds two commands on supported archives. Both are opt-in and removed on uninstall.
+Phase 7 adds two commands on supported archives: [packaging.md, section 4](packaging.md#4-right-click-commands). Both
+are opt-in and removed on uninstall, except that macOS lists them under `Services` by itself. The app has them already:
+`tinker-archive --extract-here <archive>` and `tinker-archive --extract-to <archive>`, which the menu entries are to
+run. Cancelling a password it asks for closes the window: nothing was written.
 
 | Command | Result |
 |---|---|
@@ -275,7 +278,8 @@ process per selected file. Without this, five archives give five windows competi
 path bar, and it cannot select from two folders at once. Opening in place needs none of that, and it works at 400px.
 
 - Each level is indented 14px, up to 10 levels. Deeper levels stay there.
-- Folders come first, then files. Names sort the way people count (`2` before `10`), ignoring case.
+- Folders come first, then files. Names sort the way people count (`2` before `10`), ignoring case. Rows that cannot
+  be extracted come last, whatever the sort, as they are not part of what is being picked from.
 - Folders show the total size of what is inside, and the newest date.
 - If an archive has files in a folder but no entry for the folder itself, show the folder anyway.
 - Files whose names start with a dot are shown.
@@ -353,6 +357,10 @@ the app never starts them.
 - Control characters, line breaks and text-direction controls (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069,
   U+061C) are shown as `�`, and the row says `Name has hidden characters`. *Why:* a name made of `invoice`, U+202E and
   `fdp.exe` is drawn as `invoiceexe.pdf`, which hides that it is a program.
+- Mathematical and enclosed letters and digits are shown as the ordinary ones they stand for, and private-use,
+  unassigned and noncharacter code points as `�`. The row says `Name has hidden characters`. What is extracted keeps
+  its name. *Why:* the software renderer can draw them as nothing, and a name in them then looks like only its
+  extension. Scripts and emoji are left as they are.
 - The full name is the row's tooltip when it is cut.
 - Use the same cleaning function for the title, tooltips, sheets, errors and accessible labels.
 
@@ -387,7 +395,8 @@ On a Mac the drag starts and the app carries on. No real drag has been tried the
 - A button held through staging into a real drag has not been tried by hand
   ([report](gui-spike.md#hand-tests)). If it does not work, use the `Drag again` path every time.
 - Over 1 GB unpacked, or unknown: do not stage. Facts: `Too large to drag. Press Extract instead.`
-- A password or an error during staging uses the same sheets and states as extracting.
+- A password or an error during staging uses the same sheets and states as extracting. If only some entries fail,
+  nothing is dragged and the facts say `Couldn’t get that ready to drag. Press Extract instead.`
 - Dragging always copies. The target application handles name clashes.
 - Dropping staged files on the app's own window does nothing. Recognise them by their path.
 
@@ -495,6 +504,10 @@ leaves it with `Needs a password`, and `Enter` on that row asks again. If severa
 | [Not enough space](gui/png/20-disk-space-light.png), before starting | Unchanged | none | | Sheet |
 | [Disk full](gui/png/21-disk-full-light.png), during | `Stopped: Data (D:) is full. 412 of 1,284 files extracted.` | `Try again` | `Delete those files` | List |
 | Archive removed while open | `This archive has been moved or deleted` | `Open another…` | | List stays, dimmed |
+| Rows dragged, staging over 150ms | `Getting 2 items ready to drag…` | `Extract 2 items` | | List |
+| Staged, after the button was let go | `Ready. Drag again, or press Extract.` | `Extract 2 items` | | List |
+| Dragged, over 1 GB unpacked or unknown | `Too large to drag. Press Extract instead.` | `Extract 2 items` | | List |
+| Dragged, and some of it could not be extracted | `Couldn’t get that ready to drag. Press Extract instead.` | `Extract 2 items` | | List |
 
 Rules that go with the table:
 
@@ -553,7 +566,7 @@ Slint files. Translating the app means giving that module a second language.
 | Password | `This archive needs a password` | `You can see the file names, but the files are locked.` If names are encrypted: `Even the file names are locked.` | `Unlock`, `Cancel` |
 | Password, several | `“{archive}” needs a password` | | `Unlock`, `Skip this archive`, `Cancel` |
 | Wrong password | as above | `That password didn’t work. Check capitals and try again.` or `That password didn’t work, or the archive is damaged.` | as above |
-| Clash | `{n} files are already in {folder}` | `Your answer applies to all of them. The other {m} files aren’t affected.` | `Keep both`, `Skip`, `Replace`, `Cancel` |
+| Clash | `{n} files are already in {folder}` | `Your answer applies to all of them. The other {m} files aren’t affected.` With one file there, the first sentence is left out | `Keep both`, `Skip`, `Replace`, `Cancel` |
 | Low space | `Not enough space on {disk}` | `These files need {size} and there is {size} free.` | `Choose another folder…`, `Try anyway`, `Cancel` |
 | Limit | `Stopped: this unpacks to far more than expected` | `{size} of archive had already become {size} of files. Archives like this are often made to fill up a disk. Continue only if you trust where it came from.` | `Delete the files`, `Continue anyway` |
 | Memory limit | `This archive needs a lot of memory` | `It needs {size}. The app allows itself {size}.` | `Cancel`, `Continue anyway` |
@@ -636,7 +649,7 @@ order, then round again. With a job running, `Cancel` on the mat is part of that
 
 **The mockup components do not do all of this yet.** Slint has no focus trap, and `inert` neither moves focus out of
 what it disables nor stops menu shortcuts. Phase 5 makes these changes. The spike's `ProbeWindow` and `ProbeButton`
-([`spike.slint`](../../spikes/gui/ui/spike.slint)) show working versions of the first six.
+([`spike.slint`](https://github.com/tinkerindustries/tinker-archive/blob/cf28768069a83c48dc4f330f2f882d3eeb51e07d/spikes/gui/ui/spike.slint)) show working versions of the first six.
 
 - A sheet takes focus in `init`: the password field, or the first button. Until then the arrow keys and `Space` still
   reach the list.
@@ -706,7 +719,9 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 - **Known gaps in the first version:** no roles for heading, dialog or tree; no Windows high-contrast theme; the
   background is still visible to a screen reader's browse mode while a sheet is open; a typed password is held in a
   Slint string, which is freed but not wiped (the app empties the field as soon as the sheet closes, and its own copy is
-  wiped). Record these in the README.
+  wiped); no low-space question before several archives are extracted at once, only before one; and the software
+  renderer leaves a blank where no font that Slint chose has a character, where FemtoVG draws a box. Section 7 says which
+  characters are not left to the fonts. Record these in the README.
 - **Checked so far:** the tree was read through Windows UI Automation and macOS NSAccessibility. No screen reader has
   been run.
 
@@ -724,7 +739,7 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 | Case of buttons and menus | Sentence case | Sentence case | Sentence case |
 | Drop in | Yes | Yes | X11 only |
 | Drag out | Yes | Yes, not tried by hand | No |
-| Shell commands | Explorer menu | Finder, see below | Nautilus, Dolphin, Nemo, Thunar |
+| Shell commands | Explorer menu | Finder, under `Services` | Nautilus, Dolphin, Nemo, Thunar |
 
 - **The title bar is always the system's.** No custom one: it costs snapping, accessibility and window-menu behaviour,
   and the mat already gives the window its character.
@@ -737,18 +752,19 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   under `Show more options`. Phase 7 starts with the registry, and may add a sparse package once there is a certificate.
 - **macOS:** a double-clicked file arrives as `application:openURLs:`, not as an argument. Neither Slint nor winit handles
   it. winit installs its own application delegate and panics if it is replaced, so the app adds that method to winit's
-  delegate class at run time ([`macos_open.rs`](../../spikes/gui/src/macos_open.rs)). On a Mac, files arrived this way at
+  delegate class at run time ([`macos.rs`](../../crates/gui/src/macos.rs)). On a Mac, files arrived this way at
   start, while running, two at once and opened by their type. For opening by type, build the app outside the temporary
   folder: Launch Services did not know a test app that was built there.
-- **macOS shell commands:** evaluate a Finder Sync extension against Quick Actions in phase 7. I could not confirm which
-  is better.
+- **macOS shell commands** are two Services of the app, neither a Finder Sync extension nor Quick Actions:
+  [packaging.md](packaging.md#macos) has the reasons.
 - **Windows text size.** Slint does not read it. The app reads it at start
   (`HKCU\Software\Microsoft\Accessibility\TextScaleFactor`, 100 to 225) and zooms the whole window: its scale factor is
   the screen's times the text size. It also sets the minimum window size itself, in physical pixels. The zoom enlarges
   everything, so at 150% the narrowest window is 600px on a 100% screen, and at 225% it is 900px. A change while the app
   runs takes effect at the next start. Do not use `SLINT_SCALE_FACTOR`, which stops the window following DPI changes.
 - **Linux:** the file picker comes from the desktop portal, and needs one to be installed.
-- **Installer:** association and both shell commands are separate choices, all off by default.
+- **Installer:** association, both shell commands and `tka` on `PATH` are separate choices, all off by default:
+  [packaging.md, section 3](packaging.md#3-the-windows-installer).
 
 ## 17. Visual system
 
@@ -815,8 +831,8 @@ something out" without the usual zip or box.
 
 ![App icon at 128, 48, 32 and 16](gui/png/app-icon.png)
 
-At 16px the ticks blur. Phase 7 draws a separate 16px version with three ticks, and a macOS version with that system's
-standard margin.
+At 16px the ticks blur. [packaging.md, section 6](packaging.md#6-icons) has separate small versions with three ticks, a
+macOS version with that system's standard margin, and the icons of archive files.
 
 ## 18. Settings, About and attribution
 
@@ -831,7 +847,8 @@ defaults, without a message.
 | `When extraction finishes` | `Keep the window open`, `Show the files in Explorer and close` | The first |
 
 With `Ask me each time` the destination says `You’ll be asked`, and the main button opens the folder picker and then
-starts. Phase 7 may add one row for the shell commands, for the portable version.
+starts. Phase 7 adds a section with three tick boxes for the file manager, on Windows and Linux:
+[packaging.md, section 5](packaging.md#5-the-switches-in-settings).
 
 **About** has the version, the licence, Slint's attribution, and `Licences`, which opens the generated notices for all
 dependencies, the font and the icons.
@@ -990,6 +1007,22 @@ platform.
   screen. macOS only for now, because on Windows FemtoVG was the one that dropped frames. An environment variable, not
   shown to users, overrides the choice, for tests and support. Phase 5 measures software at the default window size on a
   Mac, and at 4K if a screen is to hand, and may move the limit.
+
+**Measured in phase 5** on an Apple M5 with a 3024 x 1964 screen and macOS 26.5.1, at commit 6393a9e, with
+`cargo run --release -p tinker-archive-gui --example measure -- start` and the spike's `frames` test. Start took 166 to
+175ms with software and 268 to 292ms with FemtoVG. At the default window size software takes about 4ms a frame and drops
+none. At 1600 x 1000 it takes about 12.5ms: fast enough for 60 frames a second, not for 120. Software stays the default,
+and the limit stays at 7 million pixels.
+
+The app itself on the same machine, scrolling 100,000 rows (`cargo run --release -p tinker-archive-gui --example
+measure -- scroll`, median milliseconds to draw a frame into a buffer, presenting not included):
+
+| Window, in physical pixels | Scrolled by | Software | FemtoVG |
+|---|---|---|---|
+| 1440 x 1080, the default size | Three rows | 3.8 | 3.2 |
+| 1440 x 1080, the default size | A page | 4.1 | 3.9 |
+| 3200 x 1832 | Three rows | 13.0 | 6.7 |
+| 3200 x 1832 | A page | 13.8 | 8.2 |
 
 `unstable-winit-030` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
 winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. Keep each behind a small trait

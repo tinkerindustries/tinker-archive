@@ -14,7 +14,9 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
+use slint::winit_030::WinitWindowAccessor;
 use tinker_archive_gui::app::{App, Config, Pickers};
+use tinker_archive_gui::single::{Command, Request};
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
 use tinker_archive_gui::text::Places;
 use tinker_archive_gui::ui;
@@ -45,6 +47,8 @@ type Step = Box<dyn Fn(&ui::AppWindow, &WindowState) -> bool>;
 
 struct Scene {
     name: &'static str,
+    /// As the file manager's menu asks for it, which is a job window. `None` opens a window on the archives.
+    command: Option<Command>,
     archives: Vec<PathBuf>,
     /// Run in turn, each once it answers `true`.
     steps: Vec<Step>,
@@ -67,10 +71,26 @@ fn when(
     })
 }
 
+/// In the app's own units, which a larger text size makes bigger than the screen's.
+fn resize(window: &ui::AppWindow, width: f32, height: f32) {
+    let window = window.window();
+    window.set_size(slint::LogicalSize::new(width, height).to_physical(window.scale_factor()));
+}
+
 fn small(window: &ui::AppWindow) {
-    window
-        .window()
-        .set_size(slint::LogicalSize::new(400.0, 300.0));
+    resize(window, 400.0, 300.0);
+}
+
+/// Makes the window small, asking again until it is: a size asked for as a window opens is sometimes lost, as seen on
+/// Wayland.
+fn shrunk() -> Step {
+    Box::new(|window, _| {
+        let is = is_small(window);
+        if !is {
+            small(window);
+        }
+        is
+    })
 }
 
 /// A step that only lets time pass.
@@ -83,9 +103,15 @@ fn after(time: Duration) -> Step {
     })
 }
 
+/// The size an archive opens at. The size the last window left may be the small one.
+fn normal(window: &ui::AppWindow) {
+    resize(window, 720.0, 540.0);
+}
+
 fn is_small(window: &ui::AppWindow) -> bool {
     let size = window.window().size();
-    size.to_logical(window.window().scale_factor()).width <= 400.0
+    let size = size.to_logical(window.window().scale_factor());
+    size.width <= 400.0 && size.height <= 300.0
 }
 
 fn asking() -> impl Fn(&WindowState) -> bool {
@@ -170,7 +196,15 @@ fn samples(folder: &Path) -> std::io::Result<Samples> {
         )
         .dated(DATE, TIME)
         .finish();
+    // One of its files is beside it already, so extracting it there has to ask.
+    let reports = Zip::new()
+        .file("Budget.xlsx", &photo[..48_000])
+        .file("Notes.txt", "Seen.\n")
+        .dated(DATE, TIME)
+        .finish();
+    write("Budget.xlsx", photo[..1_000].to_vec())?;
     Ok(Samples {
+        reports: write("reports.zip", reports)?,
         half: write("letters.zip", half)?,
         names: write("names.zip", awkward)?,
         trip: write("Iceland trip.zip", trip.dated(DATE, TIME).finish())?,
@@ -182,6 +216,7 @@ fn samples(folder: &Path) -> std::io::Result<Samples> {
 }
 
 struct Samples {
+    reports: PathBuf,
     half: PathBuf,
     names: PathBuf,
     trip: PathBuf,
@@ -194,7 +229,14 @@ struct Samples {
 fn scenes(samples: &Samples) -> Vec<Scene> {
     let scene = |name, archives: &[&PathBuf], steps| Scene {
         name,
+        command: None,
         archives: archives.iter().map(|p| (*p).clone()).collect(),
+        steps,
+    };
+    let job = |name, command, archive: &PathBuf, steps| Scene {
+        name,
+        command: Some(command),
+        archives: vec![archive.clone()],
         steps,
     };
     let nothing = |_: &ui::AppWindow| {};
@@ -296,7 +338,11 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
         ),
         scene("names", &[&samples.names], vec![listed()]),
         // The smallest the window goes.
-        scene("small", &[&samples.trip], vec![when(browsing(), small)]),
+        scene(
+            "small",
+            &[&samples.trip],
+            vec![when(browsing(), |_| {}), shrunk()],
+        ),
         // Made smaller while it asks: the sheet scrolls.
         scene(
             "small-password",
@@ -304,12 +350,13 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
             vec![
                 when(browsing(), |w| {
                     // The size the last window left may be the small one.
-                    w.window().set_size(slint::LogicalSize::new(720.0, 540.0));
+                    normal(w);
                     w.invoke_primary();
                 }),
                 // The sheet has said what it needs by then, and is not asked again.
                 after(Duration::from_millis(500)),
-                when(asking(), small),
+                when(asking(), |_| {}),
+                shrunk(),
             ],
         ),
         // Asked while the window is small: it grows to hold the sheet.
@@ -317,8 +364,8 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
             "small-grown",
             &[&samples.locked],
             vec![
-                when(browsing(), small),
-                Box::new(|w: &ui::AppWindow, _: &WindowState| is_small(w)),
+                when(browsing(), |_| {}),
+                shrunk(),
                 when(browsing(), |w| w.invoke_primary()),
                 when(asking(), |_| {}),
             ],
@@ -330,18 +377,71 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
             vec![
                 when(browsing(), |w| w.invoke_primary()),
                 when(asking(), |w| w.invoke_sheet_dismissed()),
-                when(stage(|s| matches!(s, Stage::Cancelled { .. })), small),
+                when(stage(|s| matches!(s, Stage::Cancelled { .. })), |_| {}),
+                shrunk(),
+            ],
+        ),
+        // The file manager's `Extract to folder`: a small window that shows its progress.
+        job(
+            "job",
+            Command::ExtractTo,
+            &samples.many,
+            vec![when(
+                stage(|s| matches!(s, Stage::Running(r) if r.progress.is_some_and(|p| p > 0.25))),
+                nothing,
+            )],
+        ),
+        // And one that has to ask: the window grows to hold the sheet.
+        job(
+            "job-conflict",
+            Command::ExtractHere,
+            &samples.reports,
+            vec![
+                when(
+                    stage(|s| {
+                        matches!(
+                            s,
+                            Stage::Browsing {
+                                question: Some(_),
+                                ..
+                            }
+                        )
+                    }),
+                    nothing,
+                ),
+                after(Duration::from_millis(500)),
+                // A session that is not connected has a screen of 640x480, which stops the window short. This is
+                // the height the sheet asks for on a real one.
+                when(|_| true, |w| resize(w, 440.0, 505.0)),
             ],
         ),
         scene(
             "settings",
             &[&samples.trip],
-            vec![when(browsing(), |w| w.invoke_open_settings())],
+            vec![
+                when(browsing(), normal),
+                when(browsing(), |w| w.invoke_open_settings()),
+            ],
         ),
         scene(
             "about",
             &[&samples.trip],
-            vec![when(browsing(), |w| w.invoke_open_about())],
+            vec![
+                when(browsing(), normal),
+                when(browsing(), |w| w.invoke_open_about()),
+            ],
+        ),
+        // Too short for the sheet, which opens at its top.
+        scene(
+            "small-about",
+            &[&samples.trip],
+            vec![
+                when(browsing(), |_| {}),
+                shrunk(),
+                when(browsing(), |w| w.invoke_open_about()),
+                after(Duration::from_millis(500)),
+                shrunk(),
+            ],
         ),
     ]
 }
@@ -365,6 +465,8 @@ struct Shoot {
     scene: usize,
     step: usize,
     dark: bool,
+    /// Times the scene's job has ended before its picture was taken.
+    missed: u32,
     since: Instant,
     opened: bool,
     failed: Vec<String>,
@@ -376,57 +478,89 @@ fn turn(app: &App, shoot: &mut Shoot) -> bool {
         return false;
     };
     if !shoot.opened {
-        app.open(scene.archives.clone());
+        match scene.command {
+            Some(command) => app.request(Request {
+                command,
+                paths: scene.archives.clone(),
+            }),
+            None => app.open(scene.archives.clone()),
+        }
         shoot.opened = true;
         shoot.step = 0;
-        shoot.dark = false;
         shoot.since = Instant::now();
         return true;
     }
     // Scenes before this one closed their windows, so this scene's is the last.
     let Some(window) = app.windows().pop() else {
-        return false;
+        // A job's window is not there at once: other launches of the same command are waited for.
+        return scene.command.is_some() && shoot.since.elapsed() < PATIENCE;
     };
+    // Nothing can be sized or drawn before the system has made the window, and a job's waits to be shown.
+    if !window.window().has_winit_window() || !window.window().is_visible() {
+        return shoot.since.elapsed() < PATIENCE;
+    }
     let index = app.windows().len() - 1;
     let Some(state) = app.state(index) else {
         return false;
     };
     let mut next = false;
+    let mut again = false;
     if let Some(step) = scene.steps.get(shoot.step) {
         if step(&window, &state) {
             shoot.step += 1;
             shoot.since = Instant::now();
         } else if shoot.since.elapsed() > PATIENCE {
-            shoot
-                .failed
-                .push(format!("{}: stuck showing {state:?}", scene.name));
+            shoot.failed.push(format!(
+                "{}: stuck at step {} showing {state:?}",
+                scene.name, shoot.step
+            ));
             next = true;
         }
     } else {
-        // A running job does not wait to be looked at.
-        let wait = if scene.name == "running" {
+        // A running job does not wait to be looked at, and each of its pictures is of a job of its own.
+        let moving = scene.name == "running" || scene.name == "job";
+        let wait = if moving {
             Duration::from_millis(50)
         } else {
             SETTLE
         };
         // Set every turn: the system's scheme, which may be either, can arrive after the window.
-        window.set_dark(shoot.dark);
+        window.invoke_show_scheme(shoot.dark);
         if shoot.since.elapsed() >= wait {
             let scheme = if shoot.dark { "dark" } else { "light" };
-            let path = shoot.out.join(format!("{}-{scheme}.png", scene.name));
-            if let Err(error) = save(&window, &path) {
-                shoot.failed.push(format!("{}: {error}", scene.name));
-            }
-            if shoot.dark {
-                next = true;
+            if moving && !state.running() {
+                // The job was over too soon, and this would be a picture of something else.
+                shoot.missed += 1;
+                if shoot.missed > 5 {
+                    shoot.failed.push(format!(
+                        "{}-{scheme}: the job ended before the picture",
+                        scene.name
+                    ));
+                    next = true;
+                } else {
+                    again = true;
+                }
             } else {
-                shoot.dark = true;
-                shoot.since = Instant::now();
+                let path = shoot.out.join(format!("{}-{scheme}.png", scene.name));
+                if let Err(error) = save(&window, &path) {
+                    shoot.failed.push(format!("{}: {error}", scene.name));
+                }
+                if shoot.dark {
+                    next = true;
+                } else {
+                    shoot.dark = true;
+                    shoot.since = Instant::now();
+                    again = moving;
+                }
             }
         }
     }
     if next {
         shoot.scene += 1;
+        shoot.dark = false;
+        shoot.missed = 0;
+    }
+    if next || again {
         shoot.opened = false;
         // A window with a job asks before it closes; there is one window at a time, so hiding it is enough.
         if !app.close(index) {
@@ -460,6 +594,13 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         },
         downloads: None,
         settings_dir: Some(work.path().join("settings")),
+        // For looking at a larger text size than the system has.
+        text_scale: std::env::var("TKA_TEXT_SCALE")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(1.0),
+        dragger: None,
+        temporary: std::env::temp_dir(),
     }));
 
     let shoot = Rc::new(RefCell::new(Shoot {
@@ -468,6 +609,7 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         scene: 0,
         step: 0,
         dark: false,
+        missed: 0,
         since: Instant::now(),
         opened: false,
         failed: Vec::new(),

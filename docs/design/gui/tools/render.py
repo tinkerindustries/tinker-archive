@@ -20,11 +20,11 @@ HERE = Path(__file__).resolve().parent.parent
 
 
 def render(viewer, name, scene, dark, tmp):
-    data = {"label": NO_LABEL, **{k: v for k, v in scene.items() if k != "size"}, "dark": dark}
+    data = {"label": NO_LABEL, **{k: v for k, v in scene.items() if k not in ("size", "folder")}, "dark": dark}
     tag = f"{name}-{'dark' if dark else 'light'}"
     source = Path(tmp) / f"{tag}.json"
     source.write_text(json.dumps(data), encoding="utf-8")
-    out = HERE / "png" / f"{tag}.png"
+    out = HERE / scene.get("folder", "png") / f"{tag}.png"
     width, height = scene["size"]
     result = subprocess.run(
         [viewer, "--edition", "1.19", "--style", "fluent-dark" if dark else "fluent-light",

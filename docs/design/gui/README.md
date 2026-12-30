@@ -10,7 +10,7 @@ The specification is [`../gui.md`](../gui.md). Everything here is source for it.
 | `ui/icons/` | Phosphor Icons, MIT (`LICENSE-phosphor.txt`) |
 | `app-icon.svg` | The app icon, drawn for this project |
 | `tools/scenes.py` | The data behind each picture |
-| `tools/render.py` | Renders `png/` |
+| `tools/render.py` | Renders `png/`, and the scenes of phase 7 into `../packaging/png/` |
 | `tools/contrast.py` | Measures contrast from `theme.slint` |
 | `png/` | One picture for each state, light and dark, at 2x |
 

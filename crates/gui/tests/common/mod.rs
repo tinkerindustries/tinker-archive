@@ -1,16 +1,24 @@
 //! What the app's tests share: real windows on Slint's testing backend, a real engine, and answers in place of the
 //! system's dialogs.
 
-use std::cell::RefCell;
+// Each test program uses its own part of this.
+#![allow(dead_code)]
+
+use std::cell::{Cell, RefCell};
 use std::fs;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use slint::platform::{Key, WindowEvent};
+use tinker_archive_core::{
+    Archive, Entry, Error, Format, JobContext, Limit, Result, Selection, Sink,
+};
 use tinker_archive_gui::app::{App, Config, Pickers};
+use tinker_archive_gui::dragout::{DragEnd, DragOut};
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
 use tinker_archive_gui::text::Places;
 use tinker_archive_gui::{Opener, ui};
@@ -24,6 +32,27 @@ pub struct Answers {
     pub archives: RefCell<Vec<PathBuf>>,
     pub folder: RefCell<Option<PathBuf>>,
     pub revealed: RefCell<Vec<PathBuf>>,
+    /// What was dragged out, and how each of those drags is told to have ended.
+    pub dragged: RefCell<Vec<Vec<PathBuf>>>,
+    pub drag_end: Cell<Option<DragEnd>>,
+}
+
+struct Drags(Rc<Answers>);
+
+impl DragOut for Drags {
+    fn start(
+        &self,
+        _: &slint::Window,
+        files: Vec<PathBuf>,
+        picture: Vec<u8>,
+        done: Box<dyn FnOnce(DragEnd)>,
+    ) {
+        assert!(picture.starts_with(b"\x89PNG"), "no picture");
+        self.0.dragged.borrow_mut().push(files);
+        // As the system does, not before this returns.
+        let end = self.0.drag_end.get().unwrap_or(DragEnd::Dropped);
+        slint::Timer::single_shot(Duration::ZERO, move || done(end));
+    }
 }
 
 struct Picks(Rc<Answers>);
@@ -72,6 +101,7 @@ impl Harness {
         i_slint_backend_testing::init_no_event_loop();
         let folder = tempfile::tempdir().expect("a temporary folder");
         let config = tempfile::tempdir().expect("a temporary folder");
+        fs::create_dir(config.path().join("temporary")).expect("a folder to stage in");
         let answers = Rc::new(Answers::default());
         let app = app(&answers, config.path(), opener, downloads);
         Self {
@@ -167,6 +197,17 @@ impl Harness {
         });
     }
 
+    /// Turns until every closed window has done with its work.
+    pub fn wait_until_gone(&self) {
+        let start = Instant::now();
+        while self.app.leaving() > 0 {
+            self.turn();
+            assert!(start.elapsed() < PATIENCE);
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        self.turn();
+    }
+
     /// One turn of what an event loop would do.
     pub fn turn(&self) {
         self.app.pump();
@@ -191,6 +232,9 @@ fn app(answers: &Rc<Answers>, settings: &Path, opener: Opener, downloads: Option
         places: Places::default(),
         downloads,
         settings_dir: Some(settings.to_owned()),
+        text_scale: 1.0,
+        dragger: Some(Rc::new(Drags(answers.clone()))),
+        temporary: settings.join("temporary"),
     })
 }
 
@@ -228,4 +272,103 @@ pub fn shortcut(window: &ui::AppWindow, shift: bool, key: &str) {
             text: modifier.into(),
         });
     }
+}
+
+/// Holds extractions back until it is opened.
+#[derive(Default)]
+pub struct Gate {
+    open: Mutex<bool>,
+    opened: Condvar,
+}
+
+impl Gate {
+    pub fn open(&self) {
+        *self.open.lock().unwrap_or_else(PoisonError::into_inner) = true;
+        self.opened.notify_all();
+    }
+
+    fn pass(&self) {
+        let open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        let _ = self
+            .opened
+            .wait_timeout_while(open, PATIENCE, |open| !*open);
+    }
+}
+
+/// A real archive whose extraction waits at `gate`, and the first time ends by saying that `limit` was hit.
+struct Gated {
+    inner: Box<dyn Archive>,
+    gate: Arc<Gate>,
+    limit: Arc<Mutex<Option<Limit>>>,
+    /// The list waits here, if at all.
+    listing: Option<Arc<Gate>>,
+}
+
+impl Archive for Gated {
+    fn format(&self) -> Format {
+        self.inner.format()
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.inner.path()
+    }
+
+    fn volumes(&self) -> Vec<PathBuf> {
+        self.inner.volumes()
+    }
+
+    fn input_size(&self) -> Option<u64> {
+        self.inner.input_size()
+    }
+
+    fn lists_cheaply(&self) -> bool {
+        self.inner.lists_cheaply()
+    }
+
+    fn list(
+        &mut self,
+        job: &JobContext,
+        visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
+    ) -> Result<()> {
+        if let Some(gate) = &self.listing {
+            gate.pass();
+        }
+        self.inner.list(job, visit)
+    }
+
+    fn extract(&mut self, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
+        self.gate.pass();
+        self.inner.extract(job, selection, sink)?;
+        match self
+            .limit
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            Some(limit) => Err(Error::LimitExceeded(limit)),
+            None => Ok(()),
+        }
+    }
+}
+
+pub fn gated_opener(gate: &Arc<Gate>, limit: Option<Limit>) -> Opener {
+    gated(gate, limit, None)
+}
+
+/// A real archive whose list waits at `listing` and whose extraction waits at `gate`.
+pub fn slow_list_opener(listing: &Arc<Gate>, gate: &Arc<Gate>) -> Opener {
+    gated(gate, None, Some(listing.clone()))
+}
+
+fn gated(gate: &Arc<Gate>, limit: Option<Limit>, listing: Option<Arc<Gate>>) -> Opener {
+    let gate = gate.clone();
+    let limit = Arc::new(Mutex::new(limit));
+    Arc::new(move |path, job| {
+        Ok(Box::new(Gated {
+            inner: tinker_archive_core::open(path, job)?,
+            gate: gate.clone(),
+            limit: limit.clone(),
+            listing: listing.clone(),
+        }) as Box<dyn Archive>)
+    })
 }
