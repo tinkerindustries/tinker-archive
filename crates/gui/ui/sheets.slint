@@ -112,6 +112,8 @@ export component Sheet inherits Rectangle {
             animate y { duration: Theme.settle; easing: ease-out; }
             init => { self.slide = 0px; }
             background: Theme.surface;
+            border-width: Theme.outline;
+            border-color: Theme.control-border;
             border-bottom-left-radius: 8px;
             border-bottom-right-radius: 8px;
             drop-shadow-blur: 22px;

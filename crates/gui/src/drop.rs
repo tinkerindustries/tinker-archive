@@ -12,9 +12,10 @@ use std::time::Duration;
 
 use slint::ComponentHandle;
 use slint::winit_030::winit::event::WindowEvent;
-use slint::winit_030::winit::window::UserAttentionType;
+use slint::winit_030::winit::window::{Theme, UserAttentionType};
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 
+use crate::app::Inner;
 use crate::ui;
 use crate::window::Window;
 
@@ -34,9 +35,9 @@ struct Pending {
     dropped: Vec<PathBuf>,
 }
 
-/// Sends drops on `window` to it, and keeps its zoom when it moves to a screen with another scale. This takes the
-/// window's one winit event hook.
-pub(crate) fn watch(window: &Rc<Window>, zoom: f32) {
+/// Sends drops on `window` to it, and keeps its zoom when it moves to a screen with another scale, and its colours when
+/// the system goes from light to dark. This takes the window's one winit event hook.
+pub(crate) fn watch(window: &Rc<Window>, app: &Rc<Inner>) {
     let pending = Rc::new(RefCell::new(Pending::default()));
     let weak = Rc::downgrade(window);
     let tell = Rc::new(move |event| {
@@ -45,6 +46,7 @@ pub(crate) fn watch(window: &Rc<Window>, zoom: f32) {
         }
     });
     let weak_ui = window.ui.as_weak();
+    let app = Rc::downgrade(app);
     window.ui.window().on_winit_window_event(move |_, event| {
         match event {
             WindowEvent::HoveredFile(path) => {
@@ -78,14 +80,24 @@ pub(crate) fn watch(window: &Rc<Window>, zoom: f32) {
                     });
                 }
             }
-            WindowEvent::ScaleFactorChanged { .. } if zoom != 1.0 => {
+            WindowEvent::ScaleFactorChanged { .. } => {
                 // Slint sets the screen's scale after this returns, so ours goes on afterwards.
-                let weak = weak_ui.clone();
+                let (weak, app) = (weak_ui.clone(), app.clone());
                 slint::Timer::single_shot(Duration::ZERO, move || {
-                    if let Some(ui) = weak.upgrade() {
-                        crate::textsize::apply(&ui, zoom);
+                    if let (Some(ui), Some(app)) = (weak.upgrade(), app.upgrade())
+                        && app.zoom() != 1.0
+                    {
+                        crate::textsize::apply(&ui, app.zoom());
                     }
                 });
+            }
+            // Contrast themes are only there, and what has once followed one has to be told of this: see `look.rs`.
+            WindowEvent::ThemeChanged(theme) if cfg!(windows) => {
+                if let (Some(ui), Some(app)) = (weak_ui.upgrade(), app.upgrade())
+                    && !app.has_contrast()
+                {
+                    ui.invoke_follow_scheme(*theme == Theme::Dark);
+                }
             }
             _ => {}
         }

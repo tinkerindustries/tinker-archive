@@ -28,9 +28,13 @@ pub(crate) fn resize(window: &slint::Window, width: f32, height: f32) {
 /// Zooms a window that has been shown, keeping its size in the app's own units, so that it is larger on the screen.
 /// Does nothing at a text size of 1. Calling it again is harmless.
 pub(crate) fn follow(ui: &ui::AppWindow, zoom: f32) {
-    if zoom == 1.0 {
-        return;
+    if zoom != 1.0 {
+        change(ui, zoom);
     }
+}
+
+/// The same for a text size that has changed, which may be back to 1.
+pub(crate) fn change(ui: &ui::AppWindow, zoom: f32) {
     crate::app::once_created(ui, move |ui| {
         let window = ui.window();
         let size = window.size().to_logical(window.scale_factor());

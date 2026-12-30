@@ -310,7 +310,7 @@ impl Window {
                 }),
             }
         });
-        crate::drop::watch(&window, app.config.text_scale);
+        crate::drop::watch(&window, app);
         window.wire();
         window.with(|c| c.shell.focus_main());
         Ok(window)
@@ -681,7 +681,7 @@ impl Controller {
         self.shell.command = None;
         let (width, height) = self.shell.app.archive_size();
         grow(self.shell.ui.window(), width as f32, height as f32);
-        crate::textsize::follow(&self.shell.ui, self.shell.app.config.text_scale);
+        crate::textsize::follow(&self.shell.ui, self.shell.app.zoom());
         if !small.shown {
             self.shell.act(Action::Show);
         }

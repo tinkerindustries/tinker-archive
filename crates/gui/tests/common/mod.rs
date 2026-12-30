@@ -19,6 +19,7 @@ use tinker_archive_core::{
 };
 use tinker_archive_gui::app::{App, Config, Pickers};
 use tinker_archive_gui::dragout::{DragEnd, DragOut};
+use tinker_archive_gui::look::Look;
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
 use tinker_archive_gui::text::Places;
 use tinker_archive_gui::{Opener, ui};
@@ -232,7 +233,7 @@ fn app(answers: &Rc<Answers>, settings: &Path, opener: Opener, downloads: Option
         places: Places::default(),
         downloads,
         settings_dir: Some(settings.to_owned()),
-        text_scale: 1.0,
+        look: Look::default(),
         dragger: Some(Rc::new(Drags(answers.clone()))),
         temporary: settings.join("temporary"),
     })

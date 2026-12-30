@@ -24,6 +24,7 @@ use slint::winit_030::WinitWindowAccessor;
 use tinker_archive_core::{Archive, Entry, Format, JobContext, Selection, Sink};
 use tinker_archive_gui::app::{App, Config, Pickers};
 use tinker_archive_gui::integrate::{FileManager, Integration, Note, Status, Switch};
+use tinker_archive_gui::look::Look;
 use tinker_archive_gui::single::{Command, Request};
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
 use tinker_archive_gui::text::Places;
@@ -771,11 +772,8 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         },
         downloads: None,
         settings_dir: Some(work.path().join("settings")),
-        // For looking at a larger text size than the system has.
-        text_scale: std::env::var("TKA_TEXT_SCALE")
-            .ok()
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(1.0),
+        // `TKA_TEXT_SCALE` and `TKA_CONTRAST` give looks that the system does not have.
+        look: Look::system(),
         dragger: None,
         temporary: std::env::temp_dir(),
     }));

@@ -28,6 +28,7 @@ use slint::winit_030::winit::event::WindowEvent as WinitEvent;
 use slint::winit_030::{EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, LogicalPosition, LogicalSize, Model};
 use tinker_archive_gui::app::{App, Config, Pickers};
+use tinker_archive_gui::look::Look;
 use tinker_archive_gui::state::{Stage, WindowState};
 use tinker_archive_gui::text::Places;
 use tinker_archive_gui::{backend, single, ui};
@@ -175,7 +176,7 @@ fn app(folder: &Path) -> App {
         places: Places::default(),
         downloads: None,
         settings_dir: Some(folder.join("settings")),
-        text_scale: 1.0,
+        look: Look::default(),
         dragger: None,
         temporary: std::env::temp_dir(),
     })

@@ -105,6 +105,7 @@ fn run(request: Request, started: Instant) -> Result<(), slint::PlatformError> {
             .spawn(move || integrate::repair(&*entries));
     }
     app.watch_motion();
+    app.watch_look();
     app.watch_opened_files(trace);
     trace(&request);
     app.start(request);

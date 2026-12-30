@@ -7,34 +7,50 @@ export global Theme {
     // The app binds this to the system scheme. Mockups set it directly.
     in-out property <bool> dark: false;
 
+    // A contrast theme of Windows: its own colours, in pairs that its user has chosen to be readable. Then everything is
+    // text on the window's colour, or `on-selected` on `selected`, and what a shade said is said by an outline.
+    in-out property <bool> contrast: false;
+    in property <color> contrast-window;
+    in property <color> contrast-text;
+    in property <color> contrast-selected;
+    in property <color> contrast-on-selected;
+    in property <color> contrast-disabled;
+    in property <color> contrast-link;
+    // Round what has no outline otherwise.
+    out property <length> outline: contrast ? 1px : 0px;
+    // What is drawn on a selected row.
+    public pure function on-row(selected: bool, usual: color) -> color {
+        return contrast && selected ? contrast-on-selected : usual;
+    }
+
     // The mat: the green slab at the top of every window. Same family in both schemes.
-    out property <color> mat: dark ? #14392d : #17513d;
-    out property <color> mat-tick: dark ? #6f9484 : #83a898;
-    out property <color> mat-raised: dark ? #1f4a3b : #246350;
-    out property <color> on-mat: #f3f8f5;
-    out property <color> on-mat-muted: dark ? #b3ccc0 : #c3d9ce;
+    out property <color> mat: contrast ? contrast-window : dark ? #14392d : #17513d;
+    out property <color> mat-tick: contrast ? contrast-text : dark ? #6f9484 : #83a898;
+    out property <color> mat-raised: contrast ? contrast-window : dark ? #1f4a3b : #246350;
+    out property <color> on-mat: contrast ? contrast-text : #f3f8f5;
+    out property <color> on-mat-muted: contrast ? contrast-text : dark ? #b3ccc0 : #c3d9ce;
 
     // Ruler yellow. Marks the one thing to press, and progress. Nothing else is yellow.
-    out property <color> signal: #f4c63d;
-    out property <color> signal-hover: #ffd75e;
-    out property <color> signal-press: #dfb02a;
-    out property <color> on-signal: #1d1a05;
+    out property <color> signal: contrast ? contrast-selected : #f4c63d;
+    out property <color> signal-hover: contrast ? contrast-selected : #ffd75e;
+    out property <color> signal-press: contrast ? contrast-selected : #dfb02a;
+    out property <color> on-signal: contrast ? contrast-on-selected : #1d1a05;
 
     // The sheet of contents under the mat.
-    out property <color> surface: dark ? #161c19 : #fcfdfc;
-    out property <color> surface-sunk: dark ? #1e2622 : #eff3f0;
-    out property <color> row-hover: dark ? #212a26 : #f0f4f1;
-    out property <color> row-selected: dark ? #234537 : #d5e8dd;
-    out property <color> ink: dark ? #e7eeea : #16211c;
-    out property <color> ink-muted: dark ? #a3b3ab : #52615a;
-    out property <color> line: dark ? #2e3933 : #dbe3de;
-    out property <color> control-border: dark ? #77877f : #74847b;
-    out property <color> accent-ink: dark ? #8fcfb1 : #14583f;
-    out property <color> danger-ink: dark ? #ff9f92 : #a42a1c;
-    out property <color> warning-ink: dark ? #f0c05a : #7a4c00;
-    out property <color> folder: dark ? #7fb79d : #2f7a5d;
-    out property <color> scrim: dark ? #0a0f0d99 : #16211c66;
-    out property <color> shadow: dark ? #00000080 : #16211c40;
+    out property <color> surface: contrast ? contrast-window : dark ? #161c19 : #fcfdfc;
+    out property <color> surface-sunk: contrast ? contrast-window : dark ? #1e2622 : #eff3f0;
+    out property <color> row-hover: contrast ? contrast-window : dark ? #212a26 : #f0f4f1;
+    out property <color> row-selected: contrast ? contrast-selected : dark ? #234537 : #d5e8dd;
+    out property <color> ink: contrast ? contrast-text : dark ? #e7eeea : #16211c;
+    out property <color> ink-muted: contrast ? contrast-text : dark ? #a3b3ab : #52615a;
+    out property <color> line: contrast ? contrast-text : dark ? #2e3933 : #dbe3de;
+    out property <color> control-border: contrast ? contrast-text : dark ? #77877f : #74847b;
+    out property <color> accent-ink: contrast ? contrast-link : dark ? #8fcfb1 : #14583f;
+    out property <color> danger-ink: contrast ? contrast-text : dark ? #ff9f92 : #a42a1c;
+    out property <color> warning-ink: contrast ? contrast-text : dark ? #f0c05a : #7a4c00;
+    out property <color> folder: contrast ? contrast-text : dark ? #7fb79d : #2f7a5d;
+    out property <color> scrim: contrast ? transparent : dark ? #0a0f0d99 : #16211c66;
+    out property <color> shadow: contrast ? transparent : dark ? #00000080 : #16211c40;
 
     out property <string> family: "Atkinson Hyperlegible Next";
     out property <length> title-size: 23px;

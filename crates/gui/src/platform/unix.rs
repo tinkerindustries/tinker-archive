@@ -41,11 +41,6 @@ mod mac {
 
     use super::{Command, Numbers, seconds_since_1970, start};
 
-    /// There is no text size here that a program can read.
-    pub fn text_scale() -> f32 {
-        1.0
-    }
-
     pub fn numbers() -> Numbers {
         let locale = NSLocale::currentLocale();
         Numbers {
@@ -152,11 +147,6 @@ mod linux {
         unsafe { CStr::from_ptr(pointer) }
             .to_string_lossy()
             .into_owned()
-    }
-
-    /// There is no text size here that a program can read.
-    pub fn text_scale() -> f32 {
-        1.0
     }
 
     pub fn numbers() -> Numbers {

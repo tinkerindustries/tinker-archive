@@ -21,6 +21,7 @@ pub mod integrate;
 pub mod label;
 pub mod launch;
 pub mod licences;
+pub mod look;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod model;

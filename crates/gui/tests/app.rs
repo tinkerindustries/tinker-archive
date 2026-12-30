@@ -17,6 +17,7 @@ use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
 use tinker_archive_core::Limit;
 use tinker_archive_gui::dragout::DragEnd;
+use tinker_archive_gui::look::{Contrast, Look};
 use tinker_archive_gui::settings::Settings;
 use tinker_archive_gui::state::{BatchStage, JobQuestion, Preflight, Stage, WindowState};
 use tinker_archive_gui::ui;
@@ -1331,4 +1332,48 @@ fn a_sheet_and_what_it_covers_are_marked_for_screen_readers() {
         assert!(during.iter().any(|m| m == mark), "{mark}: {during:?}");
     }
     assert!(!during.iter().any(|m| m == "plain"), "{during:?}");
+}
+
+#[test]
+fn a_contrast_theme_comes_and_goes_while_windows_are_open() {
+    let h = Harness::new();
+    let first = h.file("trip.zip", trip());
+    let window = h.open(&[&first]);
+    h.listed();
+    let colours = |window: &ui::AppWindow| {
+        let theme = window.global::<ui::Theme>();
+        let pairs = [
+            (theme.get_ink(), theme.get_surface()),
+            (theme.get_on_mat(), theme.get_mat()),
+            (theme.get_on_signal(), theme.get_signal()),
+        ];
+        pairs.map(|(text, under)| (text.as_argb_encoded(), under.as_argb_encoded()))
+    };
+    let usual = colours(&window);
+
+    let contrast = Contrast {
+        window: 0x00_0000,
+        text: 0xff_ffff,
+        selected: 0x8e_e3f0,
+        on_selected: 0x26_3b50,
+        disabled: 0xa6_a6a6,
+        link: 0x75_e9fc,
+    };
+    h.app.restyle(Look {
+        contrast: Some(contrast),
+        ..Look::default()
+    });
+    let themed = [
+        (0xffff_ffff, 0xff00_0000),
+        (0xffff_ffff, 0xff00_0000),
+        (0xff26_3b50, 0xff8e_e3f0),
+    ];
+    assert_eq!(colours(&window), themed);
+    // A window made now has them from the start.
+    h.app.open(vec![first]);
+    assert_eq!(colours(&h.window(1)), themed);
+
+    h.app.restyle(Look::default());
+    assert_eq!(colours(&window), usual);
+    assert_eq!(colours(&h.window(1)), usual);
 }

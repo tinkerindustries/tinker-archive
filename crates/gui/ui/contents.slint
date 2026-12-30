@@ -131,10 +131,12 @@ component EntryLine inherits Rectangle {
 
     property <bool> moved-away;
     property <bool> blocked: entry.flag == EntryFlag.blocked;
-    property <color> name-ink: root.blocked ? Theme.ink-muted : Theme.ink;
+    property <bool> chosen: entry.tick == 2;
+    property <color> quiet-ink: Theme.on-row(root.chosen, Theme.ink-muted);
+    property <color> name-ink: Theme.on-row(root.chosen, root.blocked ? Theme.ink-muted : Theme.ink);
 
     height: Theme.row-height;
-    background: entry.tick == 2 ? Theme.row-selected : t.has-hover ? Theme.row-hover : transparent;
+    background: root.chosen ? Theme.row-selected : t.has-hover ? Theme.row-hover : transparent;
 
     accessible-role: list-item;
     accessible-id: root.searching ? "" : "tree-item " + (entry.depth + 1);
@@ -142,7 +144,7 @@ component EntryLine inherits Rectangle {
     // Without it a screen reader has no position to give.
     accessible-item-index: root.index;
     accessible-item-selectable: !root.blocked;
-    accessible-item-selected: entry.tick == 2;
+    accessible-item-selected: root.chosen;
     accessible-expandable: entry.kind == EntryKind.folder && !root.searching;
     accessible-expanded: entry.open;
     accessible-action-default => { root.toggled(); }
@@ -187,7 +189,7 @@ component EntryLine inherits Rectangle {
             Icon {
                 size: 11px;
                 source: entry.open ? @image-url("icons/caret-down-bold.svg") : @image-url("icons/caret-right-bold.svg");
-                colorize: Theme.ink-muted;
+                colorize: root.quiet-ink;
             }
             TouchArea { clicked => { root.expanded(); } }
         }
@@ -207,9 +209,9 @@ component EntryLine inherits Rectangle {
                     : entry.kind == EntryKind.archive ? @image-url("icons/file-archive.svg")
                     : entry.kind == EntryKind.link ? @image-url("icons/link-simple.svg")
                     : @image-url("icons/file.svg");
-                colorize: root.blocked ? Theme.warning-ink
+                colorize: Theme.on-row(root.chosen, root.blocked ? Theme.warning-ink
                     : entry.flag == EntryFlag.failed ? Theme.danger-ink
-                    : entry.kind == EntryKind.folder ? Theme.folder : Theme.ink-muted;
+                    : entry.kind == EntryKind.folder ? Theme.folder : Theme.ink-muted);
             }
         }
         name := NameCell {
@@ -221,7 +223,7 @@ component EntryLine inherits Rectangle {
         if entry.flag == EntryFlag.locked: VerticalLayout {
             padding-left: 6px;
             alignment: center;
-            Icon { size: 13px; source: @image-url("icons/lock-simple.svg"); colorize: Theme.ink-muted; }
+            Icon { size: 13px; source: @image-url("icons/lock-simple.svg"); colorize: root.quiet-ink; }
         }
         if entry.detail == "" && entry.location == "": Rectangle { horizontal-stretch: 1; }
         if entry.location != "": Text {
@@ -230,7 +232,7 @@ component EntryLine inherits Rectangle {
             min-width: min(self.preferred-width, 190px);
             text: "   " + entry.location;
             font-size: Theme.small-size;
-            color: Theme.ink-muted;
+            color: root.quiet-ink;
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -240,7 +242,8 @@ component EntryLine inherits Rectangle {
             min-width: min(self.preferred-width, 0.55 * root.width);
             text: "   " + entry.detail;
             font-size: Theme.small-size;
-            color: entry.flag == EntryFlag.failed ? Theme.danger-ink : root.blocked ? Theme.warning-ink : Theme.ink-muted;
+            color: Theme.on-row(root.chosen, entry.flag == EntryFlag.failed ? Theme.danger-ink
+                : root.blocked ? Theme.warning-ink : Theme.ink-muted);
             vertical-alignment: center;
             overflow: elide;
             horizontal-stretch: 1;
@@ -250,7 +253,7 @@ component EntryLine inherits Rectangle {
             width: root.size-width;
             text: entry.size;
             font-size: Theme.cell-size;
-            color: Theme.ink-muted;
+            color: root.quiet-ink;
             horizontal-alignment: right;
             vertical-alignment: center;
         }
@@ -259,14 +262,14 @@ component EntryLine inherits Rectangle {
             width: root.date-width;
             text: entry.modified;
             font-size: Theme.cell-size;
-            color: Theme.ink-muted;
+            color: root.quiet-ink;
             horizontal-alignment: right;
             vertical-alignment: center;
         }
     }
     if root.current && root.focused: Rectangle {
         border-width: 2px;
-        border-color: Theme.accent-ink;
+        border-color: Theme.on-row(root.chosen, Theme.accent-ink);
         border-radius: 3px;
         x: 4px;
         width: parent.width - 8px;
@@ -455,7 +458,7 @@ export component Contents inherits Rectangle {
             list := ListView {
                 // A list already: what is around it, which has the keyboard.
                 accessible-role: none;
-                opacity: root.dimmed ? 0.5 : 1;
+                opacity: root.dimmed && !Theme.contrast ? 0.5 : 1;
                 for row[i] in root.rows: EntryLine {
                     entry: row;
                     current: i == root.current;

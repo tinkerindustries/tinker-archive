@@ -266,6 +266,10 @@ export component AppWindow inherits Window {
     // What a sheet covers, as `spoken.rs` is told of it: a screen reader does not see it while the sheet is open.
     property <string> behind: root.asking ? "behind" : "plain";
 
+    // For what is not ours, as the scroll bars: which of its two schemes goes with a contrast theme, or with the system
+    // once that has gone.
+    public function follow-scheme(dark: bool) { Palette.color-scheme = dark ? ColorScheme.dark : ColorScheme.light; }
+
     // For the pictures, which must not depend on how the machine that takes them is set. The widgets that are not ours,
     // as in About, follow this and not `Theme`.
     public function show-scheme(dark: bool) {
@@ -273,7 +277,8 @@ export component AppWindow inherits Window {
         Theme.dark = dark;
     }
     init => { Theme.dark = root.system-dark; }
-    changed system-dark => { Theme.dark = root.system-dark; }
+    // Under a contrast theme it says which scheme goes with that, and `Theme.dark` keeps what was before.
+    changed system-dark => { if !Theme.contrast { Theme.dark = root.system-dark; } }
     // Focus goes back to where it was when a sheet closes; to the list while a job runs, where `Enter` cannot stop it.
     changed sheet => {
         if root.sheet == SheetKind.none {
