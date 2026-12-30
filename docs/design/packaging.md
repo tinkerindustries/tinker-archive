@@ -547,6 +547,11 @@ one folder and print what to do next.
 | `--sign` | Signs, and stops if it cannot. Without it the script says `NOT SIGNED` at the end |
 | `--only LIST` | Windows: `setup,zip`. Linux: `appimage,deb,tarball` |
 
+**Who the downloads are from:** `The tinker-archive authors`, as the installer's publisher and the `.deb`'s maintainer.
+The maintainer also needs an address, which `release-linux.sh` takes from `TKA_MAINTAINER`, as `Name <address>`. A
+release stops without it, so that the placeholder of a dry run, `noreply@tinker-archive.invalid`, never goes out. The
+owner has not chosen an address yet.
+
 Each script:
 
 1. Stops if a tool is missing, and lists all that are missing, with links. **It installs nothing on the machine.** The

@@ -30,6 +30,7 @@
 ; Never changes (packaging.md, section 8).
 AppId={{12F3EF01-88C1-44D8-8534-661A0C192308}
 AppName=Tinker Archive
+AppPublisher=The tinker-archive authors
 AppVersion={#Version}
 AppVerName=Tinker Archive {#Version}
 VersionInfoVersion={#Numbers}

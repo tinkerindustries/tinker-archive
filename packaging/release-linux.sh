@@ -14,7 +14,8 @@
 # makes and changes only the image tinker-archive-build, the volume of the same name, one container that it removes,
 # and the folder of --out.
 #
-# TKA_MAINTAINER, as "Name <address>", is who the .deb names as its maintainer. CARGO_BUILD_JOBS is passed on.
+# TKA_MAINTAINER, as "Name <address>", is who the .deb names as its maintainer. A release stops without it; a dry run
+# names a placeholder that no mail reaches. CARGO_BUILD_JOBS is passed on.
 #
 # The script runs itself again inside the container, with --inside.
 
@@ -270,6 +271,8 @@ while [ $# -gt 0 ]; do
     shift
 done
 [ "$skip" = no ] || [ "$dry" = yes ] || stop "--skip-tests goes only with --dry-run"
+[ -n "${TKA_MAINTAINER:-}" ] || [ "$dry" = yes ] ||
+    stop "TKA_MAINTAINER is not set: who maintains the packages, as \"Name <address>\". Only --dry-run goes without"
 for package in $(printf '%s' "$only" | tr , ' '); do
     case $package in
     appimage | deb | tarball) ;;

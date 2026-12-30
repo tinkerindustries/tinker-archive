@@ -16,6 +16,11 @@ administrator rights. It takes about two minutes, most of it reading the registr
 It refuses to start if the app is installed or any of those keys is there. It repairs nothing: if something is left or
 lost, it says what, and prints the Path there was before. The settings file is copied aside and put back.
 
+What it reads of others stays out of -Results. The user's environment variables are never written down: only a hash of
+each is compared, and Path alone in full. An export of any other key is deleted as soon as it is read, and the lists of
+files are held in memory. -Results is left with Setup's logs and, when something is not as expected, the lines that
+differ and the Path there was before.
+
 .PARAMETER Setup
 The installer to test.
 .PARAMETER ChangeMyRegistry
@@ -23,7 +28,7 @@ Says that the person whose registry this is has agreed. Without it the script do
 .PARAMETER Folder
 Where to install. Must not exist.
 .PARAMETER Results
-Where the snapshots and logs go.
+Where the logs and differences go.
 #>
 [CmdletBinding()]
 param(
@@ -59,11 +64,15 @@ $settings = Join-Path $data 'settings.json'
 $app = Join-Path $Folder 'tinker-archive.exe'
 $tka = Join-Path $Folder 'bin\tka.exe'
 $uninstaller = Join-Path $Folder 'unins000.exe'
+$differences = Join-Path $Results 'differences.txt'
+$pathFile = Join-Path $Results 'path-before.txt'
 $problems = [Collections.Generic.List[string]]::new()
+$compared = $false
 
 function Note-Problem([string]$What) {
     $problems.Add($What)
     Write-Host "PROBLEM: $What" -ForegroundColor Red
+    Add-Content -LiteralPath $differences -Value $What
 }
 
 # A value of HKEY_CURRENT_USER, unexpanded, with its kind. Nothing if it is not there.
@@ -78,41 +87,62 @@ function Get-Value([string]$Key, [string]$Name) {
     } finally { $open.Dispose() }
 }
 
-# Every key and value under the places an install can touch, from `reg export`: key, or key and value name, to the
-# value as the export writes it.
-function Read-Registry([string]$Label) {
+# Every key and value under the places an install can touch: key, or key and value name, to the value as `reg export`
+# writes it. An export holds what other programs keep there, so it is deleted as soon as it is read.
+function Read-Registry {
     $entries = [Collections.Generic.Dictionary[string, string]]::new([StringComparer]::OrdinalIgnoreCase)
-    $number = 0
-    foreach ($root in 'Software\Classes', 'Software\RegisteredApplications', 'Software\TinkerArchive', 'Environment',
-        $uninstallKey) {
+    $file = Join-Path $Results 'export.tmp'
+    foreach ($root in 'Software\Classes', 'Software\RegisteredApplications', 'Software\TinkerArchive', $uninstallKey) {
         $open = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey($root)
         if (-not $open) { continue }
         $open.Dispose()
-        $file = Join-Path $Results "$Label-$((++$number)).reg"
-        reg.exe export "HKCU\$root" $file /y | Out-Null
-        if ($LASTEXITCODE -ne 0) { throw "reg export of HKCU\$root failed." }
-        $key = ''
-        $line = ''
-        foreach ($part in [IO.File]::ReadLines($file)) {
-            # A long value goes on over lines that end in `\`.
-            if ($part.EndsWith('\') -and ($line -or $part -match '=hex')) {
-                $line += $part.Substring(0, $part.Length - 1).Trim()
-                continue
-            }
-            $line += if ($line) { $part.Trim() } else { $part }
-            if ($line -match '^\[HKEY_CURRENT_USER\\(.*)\]$') {
-                $key = $Matches[1]
-                $entries[$key] = ''
-            } elseif ($line -match '^(@|"(?:[^"\\]|\\.)*")=(.*)$') {
-                $name = if ($Matches[1] -eq '@') { '' } else {
-                    $Matches[1].Substring(1, $Matches[1].Length - 2) -replace '\\(.)', '$1'
-                }
-                $entries["$key`t$name"] = $Matches[2]
-            }
+        try {
+            reg.exe export "HKCU\$root" $file /y | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "reg export of HKCU\$root failed." }
+            $key = ''
             $line = ''
-        }
+            foreach ($part in [IO.File]::ReadLines($file)) {
+                # A long value goes on over lines that end in `\`.
+                if ($part.EndsWith('\') -and ($line -or $part -match '=hex')) {
+                    $line += $part.Substring(0, $part.Length - 1).Trim()
+                    continue
+                }
+                $line += if ($line) { $part.Trim() } else { $part }
+                if ($line -match '^\[HKEY_CURRENT_USER\\(.*)\]$') {
+                    $key = $Matches[1]
+                    $entries[$key] = ''
+                } elseif ($line -match '^(@|"(?:[^"\\]|\\.)*")=(.*)$') {
+                    $name = if ($Matches[1] -eq '@') { '' } else {
+                        $Matches[1].Substring(1, $Matches[1].Length - 2) -replace '\\(.)', '$1'
+                    }
+                    $entries["$key`t$name"] = $Matches[2]
+                }
+                $line = ''
+            }
+        } finally { Remove-Item -LiteralPath $file -Force -ErrorAction Ignore }
     }
+    Add-Environment $entries
     $entries
+}
+
+# The user's environment variables can hold tokens, so they are read here and never written down. Of each only a hash
+# is kept, and of Path the whole value.
+function Add-Environment($Entries) {
+    $open = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment')
+    if (-not $open) { return }
+    try {
+        $Entries['Environment'] = ''
+        foreach ($name in $open.GetValueNames()) {
+            $value = $open.GetValue($name, $null, 'DoNotExpandEnvironmentNames')
+            $text = "$($open.GetValueKind($name)):$(@($value) -join "`0")"
+            if ($name -ine 'Path') {
+                $hash = [Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($text))
+                $text = [Convert]::ToHexString($hash)
+            }
+            $Entries["Environment`t$name"] = $text
+        }
+        foreach ($below in $open.GetSubKeyNames()) { $Entries["Environment\$below"] = '' }
+    } finally { $open.Dispose() }
 }
 
 # The files that an install could leave.
@@ -161,7 +191,7 @@ function Get-Expected([string[]]$Tasks) {
 # Compares the registry and the files with what was there before, plus the entries of the given switches.
 function Test-State([string]$Label, [string[]]$Tasks, [bool]$Installed) {
     Write-Host "== $Label"
-    $now = Read-Registry $Label
+    $now = Read-Registry
     $expected = @(Get-Expected $Tasks)
     $allowed = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
     foreach ($entry in $expected) {
@@ -201,11 +231,15 @@ function Test-State([string]$Label, [string[]]$Tasks, [bool]$Installed) {
         $how = if (-not $before.ContainsKey($item)) { 'added' } elseif (-not $now.ContainsKey($item)) { 'removed' }
         else { 'changed' }
         Note-Problem "${Label}: $how $($item.Replace("`t", ' [') )$(if ($item.Contains("`t")) { ']' })"
+        # What differs, so that it can be put right by hand. Of a variable there is only a hash, which says nothing.
+        if ($key -ine 'Environment' -and $item.Contains("`t")) {
+            if ($before.ContainsKey($item)) { Add-Content -LiteralPath $differences -Value "  before: $($before[$item])" }
+            if ($now.ContainsKey($item)) { Add-Content -LiteralPath $differences -Value "  now: $($now[$item])" }
+        }
     }
     foreach ($known in $left.Keys) { Write-Host "   left out, Explorer's own: $($left[$known]) under $known" }
 
     $files = @(Read-Files)
-    $files | Set-Content -LiteralPath (Join-Path $Results "$Label-files.txt")
     foreach ($difference in Compare-Object @($filesBefore) $files) {
         $file = $difference.InputObject
         $ours = $file -ieq $Folder -or $file -ieq $data -or $file -ieq $settings -or
@@ -259,6 +293,7 @@ if ($found) {
 }
 
 New-Item -ItemType Directory -Force -Path $Results | Out-Null
+Remove-Item -LiteralPath $differences -Force -ErrorAction Ignore
 $work = Join-Path $Results 'work'
 if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 New-Item -ItemType Directory -Path $work | Out-Null
@@ -273,10 +308,10 @@ else {
     Set-Content -LiteralPath $settings -Value '{}'
 }
 
-$pathBefore | ForEach-Object { "$($_.Kind)`n$($_.Data)" } | Set-Content (Join-Path $Results 'path-before.txt')
-$before = Read-Registry 'before'
+# Kept until the end shows that nothing changed, in case the script is cut off.
+$pathBefore | ForEach-Object { "$($_.Kind)`n$($_.Data)" } | Set-Content -LiteralPath $pathFile
+$before = Read-Registry
 $filesBefore = @(Read-Files)
-$filesBefore | Set-Content -LiteralPath (Join-Path $Results 'before-files.txt')
 $started = Get-Date
 
 try {
@@ -313,13 +348,20 @@ try {
         if (-not (Test-Path -LiteralPath $settings)) { Note-Problem 'uninstalling removed settings.json' }
         Test-State '6-after' @() $false
         if (Test-Path -LiteralPath $Folder) { Note-Problem "$Folder is still there" }
+        $compared = $true
     }
-    if ($hadSettings) { Copy-Item -LiteralPath $aside -Destination $settings -Force }
-    else {
+    if ($hadSettings) {
+        Copy-Item -LiteralPath $aside -Destination $settings -Force
+        Remove-Item -LiteralPath $aside -Force
+    } else {
         Remove-Item -LiteralPath $settings -Force -ErrorAction Ignore
         if (-not $hadData -and -not (Get-ChildItem -LiteralPath $data -Force -ErrorAction Ignore)) {
             Remove-Item -LiteralPath $data -Force -ErrorAction Ignore
         }
+    }
+    if ($compared -and -not $problems.Count) {
+        Remove-Item -LiteralPath $pathFile -Force -ErrorAction Ignore
+        Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction Ignore
     }
     Write-Host "`nThe registry had the app's entries for $([int]((Get-Date) - $started).TotalSeconds) seconds at most."
     if ($problems.Count) {
