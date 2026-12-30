@@ -28,6 +28,11 @@ with `SHA256SUMS` beside them:
 >   and choose **Open Anyway**.
 > - Check a download: `certutil -hashfile FILE SHA256`, `shasum -a 256 FILE` or `sha256sum FILE`, against `SHA256SUMS`.
 
+### What Linux needs
+
+The app in the AppImage and in the tarball uses the system's `libfontconfig1`: without it the app does not start, though
+`tka` does. The `.deb` brings it in. The AppImage also needs FUSE (`fusermount3`), or `--appimage-extract-and-run`.
+
 ### `tka` in a terminal
 
 - Windows installer: tick `Make the tka command available` in Setup.

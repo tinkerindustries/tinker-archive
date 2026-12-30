@@ -36,6 +36,15 @@ libwayland-cursor0"
 # On Linux the app draws in software. OpenGL is loaded only when TKA_RENDERER=femtovg asks for it.
 OPENGL="libwayland-egl1, libegl1, libgl1"
 
+# The file name of a package: $1 is appimage, deb or tarball, $2 the version with a dry run's suffix.
+download() {
+    case $1 in
+    appimage) echo "tinker-archive-$2-linux-x86_64.AppImage" ;;
+    deb) echo "tinker-archive_$2-1_amd64.deb" ;;
+    tarball) echo "tinker-archive-$2-linux-x86_64.tar.gz" ;;
+    esac
+}
+
 # ---------------------------------------------------------------------------------------------- inside the container
 
 inside() {
@@ -144,12 +153,15 @@ CONFIG
     "$tka" completions bash >"$share/bash-completion/completions/tka"
     "$tka" completions zsh >"$stage/zsh/_tka"
     "$tka" completions fish >"$share/fish/vendor_completions.d/tka.fish"
+    # A dry run's package sorts below the release, so that the two can be told apart once installed.
+    local deb_version=$VERSION-1
+    [ -z "$SUFFIX" ] || deb_version="$VERSION~${SUFFIX#-}-1"
     local doc=$share/doc/tinker-archive
     cp packaging/linux/copyright "$doc/copyright"
     cp crates/unrar/LICENSE.md "$doc/UnRAR-LICENSE.md"
     "$built/examples/notices" >"$doc/THIRD-PARTY-NOTICES.txt"
-    printf 'tinker-archive (%s-1) unstable; urgency=medium\n\n  * See CHANGELOG.md.\n\n -- %s  %s\n' \
-        "$VERSION" "$MAINTAINER" "$(date -u -R -d "@$COMMIT_TIME")" | gzip -9 -n >"$doc/changelog.Debian.gz"
+    printf 'tinker-archive (%s) unstable; urgency=medium\n\n  * See CHANGELOG.md.\n\n -- %s  %s\n' \
+        "$deb_version" "$MAINTAINER" "$(date -u -R -d "@$COMMIT_TIME")" | gzip -9 -n >"$doc/changelog.Debian.gz"
 
     desktop-file-validate "$share/applications/tinker-archive.desktop"
     appstreamcli validate --no-net "$share/metainfo/$id.metainfo.xml"
@@ -178,7 +190,7 @@ CONFIG
         [ -n "$needs" ] || stop "dpkg-shlibdeps names nothing"
         cat >"$deb/DEBIAN/control" <<CONTROL
 Package: tinker-archive
-Version: $VERSION-1
+Version: $deb_version
 Architecture: amd64
 Maintainer: $MAINTAINER
 Installed-Size: $(du -k -s "$deb/usr" | cut -f1)
@@ -194,7 +206,7 @@ Description: opens and extracts ZIP, 7z, RAR, tar and gzip archives
  The command line, tka, comes with it. Reading RAR uses the UnRAR source, which
  has a licence of its own.
 CONTROL
-        file=tinker-archive_$VERSION$SUFFIX-1_amd64.deb
+        file=$(download deb "$VERSION$SUFFIX")
         dpkg-deb --build --root-owner-group "$deb" "$out/$file" >/dev/null
         holds_licences deb "$(dpkg-deb -c "$out/$file")"
         lintian --fail-on error "$out/$file"
@@ -212,7 +224,7 @@ CONTROL
         cp packaging/linux/tinker-archive.desktop "$appdir/"
         cp packaging/icons/app-256.png "$appdir/tinker-archive.png"
         ln -s tinker-archive.png "$appdir/.DirIcon"
-        file=tinker-archive-$VERSION$SUFFIX-linux-x86_64.AppImage
+        file=$(download appimage "$VERSION$SUFFIX")
         ARCH=x86_64 SOURCE_DATE_EPOCH=$COMMIT_TIME /opt/appimagetool/AppRun --no-appstream \
             --runtime-file /opt/runtime-x86_64 "$appdir" "$out/$file"
         rm -rf "$stage/unpacked"
@@ -230,7 +242,7 @@ CONTROL
         mkdir -p "$stage/tarball/$top/share/zsh/site-functions"
         cp -r "$tree/bin" "$tree/share" "$stage/tarball/$top/"
         cp "$stage/zsh/_tka" "$stage/tarball/$top/share/zsh/site-functions/_tka"
-        file=tinker-archive-$VERSION$SUFFIX-linux-x86_64.tar.gz
+        file=$(download tarball "$VERSION$SUFFIX")
         tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$COMMIT_TIME" -C "$stage/tarball" -cf - "$top" |
             gzip -9 -n >"$out/$file"
         holds_licences tarball "$(tar -tzf "$out/$file")"
@@ -238,7 +250,6 @@ CONTROL
         ;;
     esac
 
-    (cd "$out" && sha256sum $made >SHA256SUMS-linux)
     echo
     for file in $made; do
         printf '  %8s KB  %s\n' "$(du -k "$out/$file" | cut -f1)" "$file"
@@ -352,7 +363,22 @@ git -c tar.umask=022 archive --format=tar "$packed" |
         ${CARGO_BUILD_JOBS:+-e "CARGO_BUILD_JOBS=$CARGO_BUILD_JOBS"} \
         -e "MAINTAINER=${TKA_MAINTAINER:-The tinker-archive authors <noreply@tinker-archive.invalid>}" \
         "$IMAGE" bash -c 'rm -rf src && mkdir src && tar -x -m -C src && exec bash src/packaging/release-linux.sh --inside'
+# No sums while the files are being replaced: a copy that fails leaves none rather than wrong ones.
+rm -f "$out/SHA256SUMS-linux"
 run_engine cp "$container:/home/build/out/." "$out"
+# Of every package of this version that the folder holds, as it is now: --only leaves the others where they were.
+(
+    cd "$out"
+    set --
+    for package in appimage deb tarball; do
+        file=$(download "$package" "$version$suffix")
+        [ ! -f "$file" ] || set -- "$@" "$file"
+    done
+    [ $# -gt 0 ] || stop "there is no package in $out"
+    sums=$(sha256sum "$@")
+    # Git Bash puts a * before each name, the other systems' files have two spaces.
+    printf '%s\n' "$sums" | sed 's/ \*/  /' >SHA256SUMS-linux
+)
 
 echo "In $out, with SHA256SUMS-linux and symbols/"
 echo "Nothing was uploaded, tagged or published. Next: try the files, then join the SHA256SUMS parts."

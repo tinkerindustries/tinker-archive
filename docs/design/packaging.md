@@ -26,13 +26,13 @@ primary source or test settled; each has a check in [section 9](#9-acceptance-ch
 | `tinker-archive-0.1.0-windows-x64.zip` | The same files, nothing installed | 12.3 MB |
 | `tinker-archive-0.1.0-macos-arm64.dmg` | `Tinker Archive.app`, with `tka` inside | 12 to 18 MB |
 | `tinker-archive-0.1.0-linux-x86_64.AppImage` | App and `tka` in one file | 14 to 20 MB |
-| `tinker-archive_0.1.0-1_amd64.deb` | App and `tka` | 12 to 18 MB |
+| `tinker-archive_0.1.0-1_amd64.deb` | App and `tka` | 11.4 MB |
 | `tinker-archive-0.1.0-linux-x86_64.tar.gz` | App and `tka`, for any other distribution | 14 to 20 MB |
 | `SHA256SUMS` | One line for each file above | |
 
 The Windows figures come from real release builds of the two programs (23.4 and 4.8 MB unpacked, 28.9 MB with the
-notices), packed with Deflate (12.3 MB) and LZMA2 (8.2 MB, to which the installer adds its own program). The others are
-estimates.
+notices), packed with Deflate (12.3 MB) and LZMA2 (8.2 MB, to which the installer adds its own program). The `.deb`'s is
+that of a dry run on the Linux machine. The others are estimates.
 
 **The app and `tka` always come together.** *Why:* `tka` adds about 2 MB, and separate downloads would double what has
 to be tested and explained.
@@ -542,7 +542,7 @@ one folder and print what to do next.
 | Option (`-Name` in PowerShell) | Does |
 |---|---|
 | `--out DIR` | Where results go. Default: `dist` in cargo's target folder; on Linux `target/dist`, as cargo may not be there |
-| `--dry-run` | Allows a changed work tree or a missing tag, and adds `-dev.<commit>` to file names |
+| `--dry-run` | Allows a changed work tree or a missing tag, and adds `-dev.<commit>` to file names. The `.deb`'s version is then `<version>~dev.<commit>-1`, which sorts below the release |
 | `--skip-tests` | Leaves out the checks of `CLAUDE.md`. Refused without `--dry-run` |
 | `--sign` | Signs, and stops if it cannot. Without it the script says `NOT SIGNED` at the end |
 | `--only LIST` | Windows: `setup,zip`. Linux: `appimage,deb,tarball` |
@@ -563,7 +563,9 @@ Each script:
 6. Checks the programs: `tka --version` is the version, RAR is in, and the platform's checks below.
 7. Puts the files in place once, then makes every package from that one folder.
 8. Lists each package's contents and stops if `UnRAR-LICENSE.md` or `THIRD-PARTY-NOTICES.txt` is missing.
-9. Writes `SHA256SUMS-<platform>`, keeps the debug symbols in `symbols/`, and prints sizes and what is unsigned.
+9. Writes `SHA256SUMS-<platform>`, keeps the debug symbols in `symbols/`, and prints sizes and what is unsigned. The
+   sums are of every download of this version that the folder holds, so that a run with `--only` leaves the others
+   listed.
 
 On the owner's PC the target folder is on F:, which is nearly full. For Windows use `-Out` and `CARGO_TARGET_DIR` on D:;
 for Linux `--out` is enough.
@@ -815,7 +817,7 @@ What a person still has to try, with exact steps, is in [hand-checks.md](../hand
 | 25 | Files written for each file manager are as in section 4. Thunar's other actions are byte for byte the same | L | Auto |
 | 26 | The deb installs and removes cleanly in containers of Ubuntu 22.04 and 26.04. `lintian` has no errors that are not explained | L | Auto |
 | 27 | Icons at 100, 125, 150 and 200%, in Explorer, the taskbar, Finder, the Dock and Linux menus | W M L | Person |
-| 28 | In containers of Ubuntu 22.04 and Debian 12, from the AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`) and the tarball: `tka --version`, also by the link, and `--integrate none`. The window opens on the Linux machine | L | Auto, then person |
+| 28 | In containers of Ubuntu 22.04 and Debian 12, with `libfontconfig1` installed, which a bare one has not, from the AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`) and the tarball: `tka --version`, also by the link, and `--integrate none`. The window opens on the Linux machine | L | Auto, then person |
 | 29 | `man tka`, and `tka <Tab>` in bash, zsh and fish, after installing the deb | L | Person, install |
 | 30 | `tka-bench` with and without Control Flow Guard, on a quiet machine | W | Auto |
 | 31 | The Settings section: each box, a failure, and the smallest window | W L | Person, partly auto |

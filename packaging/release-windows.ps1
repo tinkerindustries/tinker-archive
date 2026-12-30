@@ -357,6 +357,9 @@ try {
 
     $made = @()
     $name = "tinker-archive-$version$suffix-windows-x64"
+    # No sums while the files are being replaced: a run that fails leaves none rather than wrong ones.
+    $sumsFile = Join-Path $Out 'SHA256SUMS-windows'
+    Remove-Item -LiteralPath $sumsFile -ErrorAction Ignore
     if ($Only -contains 'zip') {
         Write-Host '== zip'
         $zipFile = Join-Path $Out "$name.zip"
@@ -406,11 +409,14 @@ try {
     # Their own names: a debugger looks for those.
     Copy-Item (Join-Path $built 'tinker_archive.pdb'), (Join-Path $built 'tka.pdb') $symbols
 
-    # One line a file, as sha256sum writes and reads it.
-    $sums = foreach ($file in $made | Sort-Object) {
+    # One line a file, as sha256sum writes and reads it: of every download of this version that the folder holds, as it
+    # is now, since -Only leaves the others where they were.
+    $downloads = "$name-setup.exe", "$name.zip" | ForEach-Object { Join-Path $Out $_ } |
+        Where-Object { Test-Path -LiteralPath $_ -PathType Leaf }
+    $sums = foreach ($file in $downloads) {
         "$((Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLowerInvariant())  $(Split-Path -Leaf $file)`n"
     }
-    Set-Content -LiteralPath (Join-Path $Out 'SHA256SUMS-windows') -Value ($sums -join '') -NoNewline -Encoding ascii
+    Set-Content -LiteralPath $sumsFile -Value ($sums -join '') -NoNewline -Encoding ascii
 
     Write-Host "`nIn $Out"
     foreach ($file in @($made) + $app + $tka) {

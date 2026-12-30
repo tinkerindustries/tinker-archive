@@ -23,6 +23,8 @@ Each holds the desktop app and the command line, `tka`. `SHA256SUMS` has a line 
 >   way round it. Please don't turn Smart App Control off for this.
 > - macOS 15 or later: open the app once and choose **Done**. Then open System Settings, Privacy & Security, scroll down
 >   and choose **Open Anyway**.
+> - Linux: the app in the AppImage and in the tarball needs `libfontconfig1`, and the AppImage needs FUSE (`fusermount3`)
+>   or `--appimage-extract-and-run`.
 > - Check a download: `certutil -hashfile FILE SHA256`, `shasum -a 256 FILE` or `sha256sum FILE`, against `SHA256SUMS`.
 
 ## Licences
