@@ -82,9 +82,10 @@ the source is vendored directly.
 - **Service records** (NTFS streams, access lists, owners, comments) are skipped. None is applied to what is written.
 
 Compiler hardening: MSVC `/GS` and `/sdl`; gcc and clang `-fstack-protector-strong`, `-fstack-clash-protection` and
-`_FORTIFY_SOURCE=2`. Two are left out. Control Flow Guard needs a linker flag that a dependency's build script cannot
-pass; the packaging phase should add `-C control-flow-guard` and check it. `_GLIBCXX_ASSERTIONS` would turn any
-harmless one-past-the-end indexing in UnRAR into an abort, and it could not be tried here.
+`_FORTIFY_SOURCE=2`. One is left out: `_GLIBCXX_ASSERTIONS` would turn any harmless one-past-the-end indexing in UnRAR
+into an abort, and it could not be tried here. Control Flow Guard needs a linker flag that a dependency's build script
+cannot pass, so the Windows release script adds it ([packaging.md](design/packaging.md), section 7). Other Windows
+builds do not have it.
 
 gcc and clang also get `-fno-strict-aliasing`, as UnRAR reads its byte buffers through wider types. It was measured with
 gcc 16.1 on Windows, the library alone testing each of four samples in turn with and without it, 11 rounds: between
