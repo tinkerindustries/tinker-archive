@@ -17,6 +17,7 @@ pub mod ui {
 
 pub mod app;
 pub mod backend;
+pub mod fonts;
 pub mod integrate;
 pub mod label;
 pub mod launch;

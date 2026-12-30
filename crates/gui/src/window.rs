@@ -10,6 +10,7 @@ mod one;
 mod source;
 
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::Sender;
@@ -35,7 +36,7 @@ use crate::work::{
     About, Inbox, Message, Outbox, Remembered, SideCommand, TreeCommand, mailbox, side_thread,
     tree_thread,
 };
-use crate::{errors, label, ui};
+use crate::{errors, fonts, label, ui};
 
 use self::many::Many;
 use self::one::One;
@@ -625,6 +626,8 @@ impl Controller {
         self.shell.model.clear();
         let _ = self.shell.tree.send(TreeCommand::Reset(self.shell.epoch));
         self.shell.clash_answer = Arc::default();
+        let names = paths.iter().filter_map(|path| path.file_name());
+        fonts::read_as(names.filter_map(OsStr::to_str).find_map(fonts::language_of));
         self.content = if paths.len() == 1 {
             Content::One(Box::new(One::open(&mut self.shell, paths.remove(0))))
         } else {

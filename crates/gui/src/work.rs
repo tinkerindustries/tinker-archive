@@ -22,6 +22,7 @@ use tinker_archive_core::{
     Rejection, Resolution, Selection, SinkOptions, TopItems,
 };
 
+use crate::fonts;
 use crate::tree::{Builder, Found, Item, Kind, Snapshot, Sort, TreeData, planning_options};
 
 /// How an archive is opened: the engine's own way, or a test's.
@@ -518,6 +519,14 @@ fn list(
     result
 }
 
+/// The first language that one of the names shows itself to be in.
+fn language_of(items: &[Item]) -> Option<&'static str> {
+    items
+        .iter()
+        .flat_map(|item| &item.components)
+        .find_map(|name| fonts::language_of(&name.to_string_lossy()))
+}
+
 /// Two names are enough: with more than one, everything goes into a folder.
 fn top_names<'a>(entries: impl Iterator<Item = &'a Entry>) -> Vec<(OsString, bool)> {
     let options = planning_options();
@@ -731,6 +740,8 @@ pub fn tree_thread(outbox: Outbox) -> Sender<TreeCommand> {
             let mut query = String::new();
             let mut tree: Arc<TreeData> = Arc::default();
             let mut complete = false;
+            // Whether a name has shown which language the archive is in.
+            let mut told = false;
             let mut epoch = 0;
             while let Ok(first) = received.recv() {
                 let mut rebuild = false;
@@ -743,9 +754,14 @@ pub fn tree_thread(outbox: Outbox) -> Sender<TreeCommand> {
                             query.clear();
                             complete = false;
                             rebuild = true;
+                            told = false;
                         }
                         TreeCommand::Add(items) => {
                             rebuild |= !items.is_empty();
+                            if !told && let Some(language) = language_of(&items) {
+                                fonts::read_as(Some(language));
+                                told = true;
+                            }
                             for item in items {
                                 builder.add(item);
                             }

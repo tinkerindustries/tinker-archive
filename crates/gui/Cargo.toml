@@ -26,7 +26,7 @@ rar = ["tinker-archive-core/rar"]
 [dependencies]
 tinker-archive-core.workspace = true
 unicode-normalization.workspace = true
-# Pinned: unstable-winit-030 may change in a minor release (docs/design/gui.md, section 21).
+# Pinned: unstable-winit-030 and unstable-fontique-012 may change in a minor release (docs/design/gui.md, section 21).
 slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
@@ -35,6 +35,7 @@ slint = { version = "=1.19.1", default-features = false, features = [
     "renderer-software",
     "accessibility",
     "unstable-winit-030",
+    "unstable-fontique-012",
     "raw-window-handle-06",
 ] }
 # Slint has no file or folder pickers. MIT.
@@ -42,6 +43,11 @@ rfd = "0.18"
 # The roles that Slint does not have: see src/spoken.rs. Apache-2.0, and accesskit MIT or Apache-2.0.
 accesskit = "0.25.2"
 accesskit_winit = "0.34.3"
+# Which font has a character, for those that the app's own font lacks: see src/fonts.rs. Slint uses all three.
+# MIT or Apache-2.0.
+skrifa = "0.50"
+sys-locale = "0.3"
+unicode-script = "0.5"
 # Wipes what Slint frees after a password has been typed. MIT or Apache-2.0.
 zeroize.workspace = true
 # The settings file. MIT or Apache-2.0.
