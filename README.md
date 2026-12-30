@@ -82,20 +82,13 @@ The app's interface is built with [Slint](https://slint.dev), under its Royalty-
 
 ### Known gaps in the first version
 
-- Screen readers: there are no roles for headings, dialogs or the folder tree, and what is behind an open sheet can
-  still be reached in browse mode. No screen reader has been tried.
-- There is no Windows high-contrast theme.
-- A typed password is held in a string of Slint's, which is freed but not wiped. The app empties the field when the
-  sheet closes, and wipes its own copy.
-- Before several archives are extracted at once there is no question about low space, only before one.
-- Windows' text size is read when the app starts: a change takes effect at the next start.
-- Some symbols and rare scripts in names can be drawn as blanks, where no font that was chosen has them. Mathematical
-  and circled letters, which would be among them, are shown as ordinary letters, and the row says that the name has
-  unusual characters. What is extracted has the name as it is.
+- No screen reader has been tried. The app gives headings, sheets and the folder tree their roles, and hides what is
+  behind an open sheet.
+- The Windows contrast themes, and following a change of theme or text size while the app runs, have not been tried on
+  a real Windows desktop.
 - Linux: files cannot be dragged out, and can be dragged in only under X11.
-- Characters that the app's own font lacks are drawn with a font that Slint picks without knowing the language: the
-  Japanese comma can appear in its Chinese form, and a few accented letters have the accent too high.
-- A click on an empty part of the password sheet takes the keyboard from the field: click the field to go on typing.
+- An archive in Chinese whose names have no other sign of it is drawn with the characters of the system's own language,
+  as the letters alone do not tell.
 
 ## Licence
 
