@@ -550,8 +550,9 @@ one folder and print what to do next.
 
 **Who the downloads are from:** `The tinker-archive authors`, as the installer's publisher and the `.deb`'s maintainer.
 The maintainer also needs an address, which `release-linux.sh` takes from `TKA_MAINTAINER`, as `Name <address>`. A
-release stops without it, so that the placeholder of a dry run, `noreply@tinker-archive.invalid`, never goes out. The
-owner has not chosen an address yet.
+release stops without it, so that the placeholder of a dry run, `noreply@tinker-archive.invalid`, never goes out. 0.1.0
+names the owner's no-reply address at GitHub, `8334960+mrgeoffrich@users.noreply.github.com`: problems go to the
+repository's issues.
 
 Each script:
 
