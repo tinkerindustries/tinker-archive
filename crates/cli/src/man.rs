@@ -138,6 +138,55 @@ fn examples(help: &str) -> impl Iterator<Item = &str> {
         .map(str::trim)
 }
 
+/// What the page says of an example about which its help text says nothing.
+const UNSAID: &[(&str, &str)] = &[
+    (
+        "tka x backup.tar.gz -o restore --strip-components 1",
+        "Extract into restore, dropping the first folder of every path",
+    ),
+    (
+        r#"tka x photos.zip -i "2024" -e "*.raw""#,
+        "Extract what is in the folder 2024, except the .raw files",
+    ),
+    (
+        r#"tka x logs.zip -O -i "/app.log" | grep error"#,
+        "Search one file without writing it to disk",
+    ),
+    (
+        "curl -L https://example.com/a.tar.gz | tka x - -o a",
+        "Extract a download as it arrives",
+    ),
+    (r#"tka l photos.zip -i "*.jpg""#, "List only the .jpg files"),
+    (
+        "tka l -1 backup.tar.gz | grep conf",
+        "Search the names in an archive",
+    ),
+];
+
+/// The examples of the help texts, each command once, with what it does.
+fn every_example() -> Vec<(&'static str, &'static str)> {
+    let mut all: Vec<(&str, &str)> = Vec::new();
+    for line in [help::TOP, help::EXTRACT, help::LIST]
+        .into_iter()
+        .flat_map(examples)
+    {
+        let (command, said) = line.split_once("  ").unwrap_or((line, ""));
+        if all.iter().any(|&(there, _)| there == command) {
+            continue;
+        }
+        let said = match said.trim() {
+            "" => UNSAID
+                .iter()
+                .find(|(unsaid, _)| *unsaid == command)
+                .map(|(_, said)| *said)
+                .expect("every example says what it does"),
+            said => said,
+        };
+        all.push((command, said));
+    }
+    all
+}
+
 fn opening() -> String {
     let mut out = Vec::new();
     let command = Command::new("tka")
@@ -213,14 +262,16 @@ fn every_option() -> String {
         // `Passwords` reads as `PASSWORD OPTIONS`, and `Limits` as `LIMIT OPTIONS`.
         let heading = group.heading.trim_end_matches('s');
         out += &options(subcommand("x"), &listed, format!("{heading} options"));
-        if let Some(remark) = &group.remark {
+        // When a password is asked for is said once, under DESCRIPTION.
+        if let Some(remark) = group
+            .remark
+            .as_ref()
+            .filter(|_| group.heading != "Passwords")
+        {
             let mut roff = Roff::new();
             roff.control("PP", []);
             let mut remark = remark.clone();
-            // The program's name keeps its small letter.
-            if !remark.starts_with("tka ")
-                && let Some(first) = remark.get_mut(..1)
-            {
+            if let Some(first) = remark.get_mut(..1) {
                 first.make_ascii_uppercase();
             }
             text(&mut roff, &format!("{remark}."));
@@ -338,12 +389,7 @@ fn closing() -> String {
     powershell(&mut roff);
 
     section(&mut roff, "EXAMPLES");
-    literal(
-        &mut roff,
-        [help::TOP, help::EXTRACT, help::LIST]
-            .into_iter()
-            .flat_map(examples),
-    );
+    terms(&mut roff, &every_example());
     roff.render()
 }
 
@@ -483,6 +529,22 @@ mod tests {
         assert_eq!(folder.long, "folder");
         assert!(folder.description.ends_with("With -o the default is never"));
         assert!(read().contains("Read passwords from stdin, one per line"));
+    }
+
+    #[test]
+    fn nothing_is_said_twice_and_every_example_says_what_it_does() {
+        let page = read();
+        assert_eq!(page.matches("asks for one").count(), 0);
+        assert_eq!(page.matches("A password is asked for").count(), 1);
+        let examples = every_example();
+        assert!(examples.iter().all(|(_, said)| !said.is_empty()));
+        // None is left over in the list of what the help texts do not say.
+        for (unsaid, _) in UNSAID {
+            assert!(
+                examples.iter().any(|(command, _)| command == unsaid),
+                "{unsaid}"
+            );
+        }
     }
 
     #[test]

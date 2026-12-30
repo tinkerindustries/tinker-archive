@@ -52,17 +52,11 @@ pub(super) fn without(file: &str, id: &str) -> String {
     file
 }
 
-/// The file with the action `id` at the end of the list. `None` if the list has no end. `command` is as XML holds it.
+/// The file with the action `id`: where it is already, so that writing it again changes nothing, and otherwise at the
+/// end of the list. `None` if the list has no end. `command` is as XML holds it.
 pub(super) fn with(file: &str, name: &str, id: &str, command: &str) -> Option<String> {
     let end = file.rfind(END)?;
-    // Above the line of `</actions>`, so that taking the block out again leaves that line as it was.
-    let line = file[..end].rfind('\n').map_or(0, |at| at + 1);
-    let at = if file[line..end].chars().all(|c| c == ' ' || c == '\t') {
-        line
-    } else {
-        end
-    };
-    let block = format!(
+    let ours = format!(
         "<action>\n\
          \t<icon>tinker-archive</icon>\n\
          \t<name>{name}</name>\n\
@@ -73,7 +67,19 @@ pub(super) fn with(file: &str, name: &str, id: &str, command: &str) -> Option<St
          \t<other-files/>\n\
          </action>\n"
     );
+    if let Some(there) = block(file, id) {
+        // A second one of the same action, as a copy made by hand would be, goes.
+        let rest = without(&file[there.end..], id);
+        return Some(format!("{}{ours}{rest}", &file[..there.start]));
+    }
+    // Above the line of `</actions>`, so that taking the block out again leaves that line as it was.
+    let line = file[..end].rfind('\n').map_or(0, |at| at + 1);
+    let at = if file[line..end].chars().all(|c| c == ' ' || c == '\t') {
+        line
+    } else {
+        end
+    };
     let mut new = file.to_owned();
-    new.insert_str(at, &block);
+    new.insert_str(at, &ours);
     Some(new)
 }

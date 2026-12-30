@@ -422,13 +422,16 @@ and an AppImage has nothing that runs at install. For each file manager found on
 - **Nautilus has no entry of its own for this.** Its extension interface needs a package (`python3-nautilus`) that is
   not there by default, and it changed between versions. Scripts are built in and have been stable. GNOME also has an
   `Extract` of its own.
-- **Thunar's file belongs to the user.** Change it as text: insert before the last `</actions>`, remove only blocks with
-  our two `unique-id`s, and leave every other byte alone. If there is no user file, start from the system's
-  `/etc/xdg/Thunar/uca.xml`, which a user file replaces. If neither has a closing `</actions>`, change nothing and say
-  so. Write a second file and rename it. Thunar reads it at its next start.
+- **Thunar's file belongs to the user.** Change it as text: insert before the last `</actions>`, or write a block of ours
+  again where it is, remove only blocks with our two `unique-id`s, and leave every other byte alone. If there is no user
+  file, start from the system's `/etc/xdg/Thunar/uca.xml`, which a user file replaces. If there is neither, or the list
+  has no closing `</actions>`, change nothing and say which. Write a second file and rename it. Thunar reads it at its
+  next start.
 - KDE's page names `%U` for several files, which gives addresses and not paths; `%F` is in the desktop entry standard
   but not on that page (check 24).
 - Check the MIME names on the Linux machine with `xdg-mime query filetype`.
+- **A known limit:** from a folder whose name holds `%`, GLib does not start a program that a desktop file names, however
+  the `%` is written.
 - After a deb is removed, the entries of each user stay. Nemo hides its own, because of `Dependencies`. The README says
   to turn the switches off first.
 

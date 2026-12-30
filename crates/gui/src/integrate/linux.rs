@@ -513,12 +513,15 @@ impl Linux {
             Some(text) => text.clone(),
             // Without a file of the user's there is nothing to take out of.
             None if !adding => return Ok(()),
-            None => read(&self.system_thunar)?.unwrap_or_default(),
+            None => read(&self.system_thunar)?.ok_or_else(|| {
+                io::Error::other("Thunar has no list of actions yet: there is no uca.xml to add to")
+            })?,
         };
         let mut after = before.clone();
         for (verb, on) in changes {
-            after = thunar::without(&after, verb.id);
-            if on {
+            if !on {
+                after = thunar::without(&after, verb.id);
+            } else {
                 let command = format!(
                     "{} {} -- %F",
                     shell_quoted(self.named()?).replace('%', "%%"),

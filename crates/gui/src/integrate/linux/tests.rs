@@ -259,9 +259,11 @@ fn what_is_in_thunars_file_stays_byte_for_byte() {
         let with = desktop.read(THUNAR);
         assert!(with.contains("tinker-archive-extract-here"));
         assert!(with.contains("tinker-archive-extract-to"));
-        // Written again, it is the same.
-        on(&entries, &order);
-        assert_eq!(desktop.read(THUNAR).len(), with.len());
+        // Written again, one command at a time, it is the same to the byte: nothing changes places.
+        for switch in order {
+            on(&entries, &[switch]);
+            assert_eq!(desktop.read(THUNAR), with);
+        }
         entries.set(order[0], false).expect("off");
         entries.set(order[1], false).expect("off");
         assert_eq!(desktop.read(THUNAR), OWN);
@@ -278,7 +280,13 @@ fn thunar_starts_from_the_systems_list_and_a_list_without_an_end_is_left_alone()
     let desktop = Desktop::new(&["thunar"]);
     let entries = desktop.entries(PROGRAM);
     // Neither file.
-    assert!(entries.set(Switch::Here, true).is_err());
+    let why = entries
+        .set(Switch::Here, true)
+        .expect_err("nothing to add to");
+    assert_eq!(
+        why.to_string(),
+        "Thunar has no list of actions yet: there is no uca.xml to add to"
+    );
     assert!(!desktop.there(THUNAR));
     // Turning off what is not there makes no file either.
     desktop.put("etc/uca.xml", OWN);
