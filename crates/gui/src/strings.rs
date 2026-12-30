@@ -263,6 +263,7 @@ pub fn new_name_because(name: &str) -> String {
 // Rows.
 pub const LEFT_OUT: &str = "Left out unless you select it";
 pub const HIDDEN_CHARACTERS: &str = "Name has hidden characters";
+pub const UNUSUAL_CHARACTERS: &str = "Name has unusual characters";
 
 pub fn link_to(target: &str) -> String {
     format!("link to {target}")
