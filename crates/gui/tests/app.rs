@@ -12,7 +12,7 @@ use common::{
     Gate, Harness, claiming_opener, gated_opener, press, real_opener, shortcut, slow_list_opener,
     type_text,
 };
-use i_slint_backend_testing::ElementHandle;
+use i_slint_backend_testing::{ElementHandle, ElementQuery};
 use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
 use tinker_archive_core::Limit;
@@ -1298,4 +1298,37 @@ fn closing_while_a_drag_asks_for_a_password_leaves_nothing_behind() {
     assert!(h.app.close(0));
     h.wait_until_gone();
     assert_eq!(h.app.leaving(), 0);
+}
+
+fn marks(window: &ui::AppWindow) -> Vec<String> {
+    ElementQuery::from_root(window)
+        .match_predicate(|element| element.accessible_id().is_some_and(|id| !id.is_empty()))
+        .find_all()
+        .iter()
+        .filter_map(|element| element.accessible_id())
+        .map(|id| id.to_string())
+        .collect()
+}
+
+// What `spoken.rs` makes roles of.
+#[test]
+fn a_sheet_and_what_it_covers_are_marked_for_screen_readers() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    h.settle();
+    let before = marks(&window);
+    for mark in ["heading 1", "tree", "tree-item 1", "tree-item 2", "plain"] {
+        assert!(before.iter().any(|m| m == mark), "{mark}: {before:?}");
+    }
+    assert!(!before.iter().any(|m| m == "behind" || m == "dialog"));
+
+    window.invoke_open_settings();
+    h.settle();
+    let during = marks(&window);
+    for mark in ["dialog", "heading 2", "behind"] {
+        assert!(during.iter().any(|m| m == mark), "{mark}: {during:?}");
+    }
+    assert!(!during.iter().any(|m| m == "plain"), "{during:?}");
 }

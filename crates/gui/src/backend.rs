@@ -26,6 +26,7 @@ fn default() -> &'static str {
 
 /// Selects the winit backend with that renderer. Call before the first window.
 pub fn select() -> Result<(), slint::PlatformError> {
+    crate::spoken::start();
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name(renderer().into())

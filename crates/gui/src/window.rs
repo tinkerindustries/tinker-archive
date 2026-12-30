@@ -1397,7 +1397,6 @@ impl Controller {
             Content::Many(many) => many.password_given(&mut self.shell, password, for_all),
             Content::Empty => {}
         }
-        // The sheet has emptied its field. What Slint keeps of the text is out of reach (gui.md, section 15).
     }
 
     fn archive_skipped(&mut self) {
@@ -1544,6 +1543,9 @@ impl Controller {
                 ui.set_sheet_other(sheet.other.as_str().into());
                 ui.set_sheet_cancel(sheet.cancel.as_str().into());
                 ui.set_sheet_several(sheet.several);
+                if sheet.kind == ui::SheetKind::Password {
+                    crate::wipe::start();
+                }
                 ui.set_sheet(sheet.kind);
             }
             None => ui.set_sheet(self.overlay.unwrap_or(ui::SheetKind::None)),

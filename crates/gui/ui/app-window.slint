@@ -62,6 +62,7 @@ component EmptyMat inherits Rectangle {
         padding: 32px;
         Text {
             text: root.dropping ? root.drop-text : root.can-drop ? Words.drop-here : Words.open-an-archive-heading;
+            accessible-id: "heading 1";
             font-size: 28px;
             font-weight: 600;
             color: Theme.on-mat;
@@ -111,7 +112,7 @@ component MessagePane inherits Rectangle {
         padding-top: 24px;
         spacing: 8px;
         alignment: start;
-        Text { text: root.heading; font-size: Theme.heading-size; font-weight: 600; color: Theme.ink; wrap: word-wrap; }
+        Text { accessible-id: "heading 2"; text: root.heading; font-size: Theme.heading-size; font-weight: 600; color: Theme.ink; wrap: word-wrap; }
         Text { text: root.body; font-size: Theme.body-size; color: Theme.ink; wrap: word-wrap; max-width: 520px; }
         if root.hint != "": Text { text: root.hint; font-size: Theme.body-size; color: Theme.ink-muted; wrap: word-wrap; max-width: 520px; }
     }
@@ -262,6 +263,9 @@ export component AppWindow inherits Window {
     preferred-height: 540px;
     forward-focus: keys;
 
+    // What a sheet covers, as `spoken.rs` is told of it: a screen reader does not see it while the sheet is open.
+    property <string> behind: root.asking ? "behind" : "plain";
+
     // For the pictures, which must not depend on how the machine that takes them is set. The widgets that are not ours,
     // as in About, follow this and not `Theme`.
     public function show-scheme(dark: bool) {
@@ -380,6 +384,8 @@ export component AppWindow inherits Window {
         }
 
         if root.view == View.empty: EmptyMat {
+            accessible-role: groupbox;
+            accessible-id: root.behind;
             dropping: root.dropping;
             drop-text: root.drop-text;
             can-drop: root.can-drop;
@@ -466,6 +472,8 @@ export component AppWindow inherits Window {
             Rectangle {
                 vertical-stretch: 1;
                 if root.view == View.archive: Contents {
+                    accessible-role: groupbox;
+                    accessible-id: root.behind;
                     rows: root.rows;
                     current: root.current;
                     ticks-on: root.ticks-on;
@@ -509,6 +517,8 @@ export component AppWindow inherits Window {
                     }
                 }
                 if root.view == View.batch: ArchiveList {
+                    accessible-role: groupbox;
+                    accessible-id: root.behind;
                     rows: root.archives;
                     inert: root.asking;
                     list-request: root.list-request;
@@ -517,6 +527,8 @@ export component AppWindow inherits Window {
                     removed(id) => { root.archive-removed(id); }
                 }
                 if root.view == View.message: MessagePane {
+                    accessible-role: groupbox;
+                    accessible-id: root.behind;
                     heading: root.message-heading;
                     body: root.message-body;
                     hint: root.message-hint;

@@ -135,6 +135,7 @@ export component Label inherits Rectangle {
         x: root.width - self.width - 12px;
         y: 14px;
         enabled: !root.inert;
+        accessible-id: root.inert ? "behind" : "";
         label: Words.menu;
         icon: @image-url("icons/dots-three.svg");
         tint: Theme.on-mat;
@@ -151,10 +152,13 @@ export component Label inherits Rectangle {
             padding-top: 14px;
             spacing: 8px;
             VerticalLayout {
+                accessible-role: groupbox;
+                accessible-id: root.inert ? "behind" : "plain";
                 spacing: 3px;
                 horizontal-stretch: 1;
                 HorizontalLayout {
                     accessible-role: text;
+                    accessible-id: "heading 1";
                     accessible-label: root.title-stem + root.title-ext;
                     alignment: start;
                     Text {
@@ -211,6 +215,8 @@ export component Label inherits Rectangle {
             padding-bottom: 14px;
             spacing: 16px;
             VerticalLayout {
+                accessible-role: groupbox;
+                accessible-id: root.inert ? "behind" : "plain";
                 horizontal-stretch: 1;
                 alignment: center;
                 spacing: 1px;

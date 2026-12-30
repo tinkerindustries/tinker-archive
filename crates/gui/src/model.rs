@@ -776,12 +776,11 @@ fn row_of(state: &State, row: usize) -> Option<EntryRow> {
         if !detail.is_empty() {
             spoken.push(detail.clone());
         }
-        // Slint has no working tree role, so the level is in the words.
         if searching {
             if !location.is_empty() {
                 spoken.push(location.clone());
             }
-        } else {
+        } else if crate::spoken::LEVEL_IN_WORDS {
             spoken.push(s::spoken_level(u64::from(node.depth) + 1));
         }
     }

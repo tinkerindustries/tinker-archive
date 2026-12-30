@@ -28,6 +28,10 @@ unicode-normalization = "0.1"
 windows-sys = "0.101"
 zeroize = "1"
 
+# Slint's own use of it as well: see crates/accesskit_winit/README.md.
+[patch.crates-io]
+accesskit_winit = { path = "crates/accesskit_winit" }
+
 [workspace.lints.rust]
 unsafe_code = "warn"
 

@@ -5,6 +5,7 @@ import { PushButton, ButtonKind, CheckRow, RadioRow, TextField, Icon, FocusRing 
 import { Words } from "words.slint";
 
 component SheetHeading inherits Text {
+    accessible-id: "heading 2";
     font-size: Theme.heading-size;
     font-weight: 600;
     color: Theme.ink;
@@ -94,6 +95,7 @@ export component Sheet inherits Rectangle {
     TouchArea {}
     FocusScope {
         accessible-role: region;
+        accessible-id: "dialog";
         accessible-label: root.label;
         // Handles `Esc` for what is inside. The keyboard stays with the field or button that has it.
         focus-on-tab-navigation: false;
@@ -276,6 +278,7 @@ export component NoticeSheet inherits Sheet {
 }
 
 component Section inherits Text {
+    accessible-id: "heading 3";
     font-size: Theme.body-size;
     font-weight: 600;
     color: Theme.ink;

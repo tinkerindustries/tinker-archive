@@ -39,6 +39,11 @@ slint = { version = "=1.19.1", default-features = false, features = [
 ] }
 # Slint has no file or folder pickers. MIT.
 rfd = "0.18"
+# The roles that Slint does not have: see src/spoken.rs. Apache-2.0, and accesskit MIT or Apache-2.0.
+accesskit = "0.25.2"
+accesskit_winit = "0.34.3"
+# Wipes what Slint frees after a password has been typed. MIT or Apache-2.0.
+zeroize.workspace = true
 # The settings file. MIT or Apache-2.0.
 serde_json = "1"
 # The picture under the pointer while files are dragged out. MIT or Apache-2.0.
@@ -84,6 +89,8 @@ winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"
+# What a screen reader finds in a tree. Already brought by accesskit_winit. MIT or Apache-2.0.
+accesskit_consumer = "0.39.3"
 tempfile.workspace = true
 tinker-archive-testkit.workspace = true
 # Draws the icons, in examples/icons.rs. The version Slint already brings. MIT or Apache-2.0.

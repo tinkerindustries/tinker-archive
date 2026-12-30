@@ -27,6 +27,7 @@ pub mod model;
 pub mod platform;
 pub mod settings;
 pub mod single;
+mod spoken;
 pub mod state;
 pub mod strings;
 pub mod text;
@@ -39,6 +40,7 @@ mod errors;
 mod estimate;
 mod switcher;
 mod window;
+mod wipe;
 mod work;
 
 pub use work::Opener;

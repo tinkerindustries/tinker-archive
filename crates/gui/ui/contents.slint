@@ -137,6 +137,7 @@ component EntryLine inherits Rectangle {
     background: entry.tick == 2 ? Theme.row-selected : t.has-hover ? Theme.row-hover : transparent;
 
     accessible-role: list-item;
+    accessible-id: root.searching ? "" : "tree-item " + (entry.depth + 1);
     accessible-label: entry.spoken;
     // Without it a screen reader has no position to give.
     accessible-item-index: root.index;
@@ -444,11 +445,16 @@ export component Contents inherits Rectangle {
             enabled: !root.inert;
             vertical-stretch: 1;
             accessible-role: AccessibleRole.list;
+            accessible-id: root.searching ? "" : "tree";
             accessible-label: root.list-label;
             accessible-item-count: root.rows.length;
+            // The row that the arrows are on is what a screen reader reads.
+            accessible-delegate-focus: root.current;
             focus-changed-event(reason) => { if self.has-focus { root.list-focused(); } }
             key-pressed(e) => { root.key(e) }
             list := ListView {
+                // A list already: what is around it, which has the keyboard.
+                accessible-role: none;
                 opacity: root.dimmed ? 0.5 : 1;
                 for row[i] in root.rows: EntryLine {
                     entry: row;
@@ -509,6 +515,7 @@ export component ArchiveList inherits Rectangle {
         focus-on-click: false;
         accessible-role: AccessibleRole.list;
         accessible-item-count: root.rows.length;
+        accessible-delegate-focus: root.current;
         focus-changed-event(reason) => { if self.has-focus { root.list-focused(); } }
         key-pressed(e) => {
             if e.text == Key.UpArrow { root.move(root.current - 1); return accept; }
@@ -527,6 +534,7 @@ export component ArchiveList inherits Rectangle {
             return reject;
         }
     list := ListView {
+        accessible-role: none;
         for row[i] in root.rows: Rectangle {
             height: 54px;
             background: t.has-hover ? Theme.row-hover : transparent;
