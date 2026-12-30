@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Tinker Archive
+GenericName=Archive extractor
+Comment=Open and extract ZIP, 7z, RAR, tar and gzip archives
+Exec=tinker-archive -- %F
+TryExec=tinker-archive
+Icon=tinker-archive
+Terminal=false
+Categories=Utility;Archiving;Compression;
+MimeType=application/zip;application/x-7z-compressed;application/vnd.rar;application/x-tar;application/gzip;application/x-compressed-tar;
+StartupWMClass=tinker-archive
