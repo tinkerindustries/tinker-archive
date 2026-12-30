@@ -315,6 +315,10 @@ block. On the Windows PC with `--threads 20`, 21 rounds:
 The gain under `--max-memory` is as it was: 400 MB in one block extracts in 3.25 s before the estimate and 2.16 s now
 with `--max-memory 400M`, 2.14 and 1.45 s with `600M`.
 
+Linux confirms it, with its own 20 threads. Before the estimate, with it and now: 661, 696 and 663 ms to extract the 40
+files, 660, 700 and 664 ms to test them, in 174, 266 and 173 MB. The mixed tree in many blocks went from 551 to 542 ms
+and from 174 to 114 MB, and `--max-memory 400M` stayed at 2.32 s.
+
 ### Less memory for 7z
 
 The thread that reads the archive now decodes the first part itself, as it goes, instead of holding it whole, and packed
@@ -353,14 +357,8 @@ one run of 30 rounds and 1.02 times in another, slower than with 256 in 23 round
 
 A ZIP entry decoded in one step, with libdeflate, takes about five sixths of the processor time of a streamed one. It
 takes the memory for both sides of it, and `main` let every thread hold up to 256 MB a side. With a 4 MB limit the memory
-went, and so did the speed wherever few large entries are decoded at a time: a lone 48 MB entry, or any of them on one
-thread, took 1.2 times as long.
-
-Now large deflate entries are decoded whole while all of those being decoded so hold **no more than 192 MB, packed and
-unpacked, and are no more than four**. Any other is streamed. Testing, as multiples of the time `main` took with as many
-threads; the Windows PC, a paired script and not the harness, 15 rounds in turn, on ZIPs of the corpus's text:
-
-**On Linux** the 4 MB limit cost more. Three ZIPs of 232 MB of text, 15 rounds in turn:
+went, and so did the speed wherever few large entries are decoded at a time. On Linux, three ZIPs of 232 MB of text, 15
+rounds in turn:
 
 | ZIP, 4 MB limit against the build before | 20 threads: test / extract | 4 threads: test / extract | Peak at 4 threads |
 |---|---|---|---|
@@ -368,35 +366,63 @@ threads; the Windows PC, a paired script and not the harness, 15 rounds in turn,
 | 20 of 24 MB | 140 → 155 / 169 → 170 ms | 252 → 370 / 302 → 403 ms | 151 → 13 MB |
 | 8 of 60 MB | 205 → 226 / 232 → 257 ms | 313 → 362 / 359 → 410 ms | 361 → 13 MB |
 
-**The shared limit on the Windows PC:**
+Now large deflate entries are decoded whole while all of those being decoded so hold **no more than 384 MB, packed and
+unpacked, and are no more than four, eight on macOS**. Any other is streamed.
 
-| ZIP | `main`, 16 threads | 4 MB: 16 / 4 / 1 threads | Shared: 16 / 4 / 1 | Peak at 16: `main` / 4 MB / shared |
+**How the two numbers were found.** Both were measured, not reasoned. The size, on Linux with 4 threads, 25 alternated
+rounds, test / extract in ms and the peak in MiB, four entries at once:
+
+| ZIP | `main` | 128 MB | 192 MB | 384 MB |
 |---|---|---|---|---|
-| 60 entries of 8 MB | 154 ms | 0.81 / 1.14 / 1.19 | 0.82 / 0.99 / 0.99 | 209 / 30 / 76 MiB |
-| 20 of 24 MB | 172 ms | 0.86 / 1.10 / 1.23 | 0.82 / 1.01 / 1.02 | 580 / 30 / 168 MiB |
-| 8 of 60 MB | 193 ms | 0.90 / 1.07 / 1.25 | 0.91 / 1.08 / 0.99 | 711 / 18 / 191 MiB |
-| 1 of 48 MB | 98 ms | 1.20 / 1.19 / 1.26 | 1.01 / 1.00 / 1.02 | 77 / 8 / 77 MiB |
-| 2 of 60 MB | 136 ms | 1.18 / 1.16 / 1.20 | 1.00 / 0.99 / 1.01 | 183 / 9 / 183 MiB |
-| 1 of 200 MB | 385 ms | 1.22 / 1.20 / 1.21 | 1.24 / 1.20 / 1.29 | 297 / 8 / 8 MiB |
+| 60 entries of 8 MB | 240 / 278 (57) | 245 / 279 (57) | 245 / 280 (57) | 246 / 279 (57) |
+| 20 of 24 MB | 269 / 303 (151) | 310 / 340 (116) | 269 / 305 (151) | 271 / 305 (151) |
+| 8 of 60 MB | 322 / 369 (361) | 399 / 418 (100) | 389 / 409 (187) | 328 / 360 (361) |
 
-Extracting the first three with 16 threads, the 4 MB limit took 0.92, 0.77 and 0.39 times as long as `main`, and the
-shared one 0.94, 0.80 and 0.45. With the harness (`--full --only medium/ --only mixed/zip --no-others --runs 25`), busy:
+What four threads work on at once has to fit, and that is about 350 MB for entries of 60 MB.
 
-| Case | `main` | 4 MB | Shared | Peak: `main` / 4 MB / shared |
+The number of entries matters the other way on two of the three systems:
+
+| Case | 4 entries | 8 entries |
+|---|---|---|
+| Linux, 20 threads, mixed tree, extract | 173 ms, 218 MB | 190 ms, 377 MB (`main`: 192 ms, 376 MB) |
+| Windows, 16 threads, 60 of 8 MB, extract, times `main`'s | 0.75 | 0.82 (16 entries: 0.99) |
+| the same: test | 0.74 | 0.79 (16 entries: 0.99) |
+| Mac, 18 entries of 2 to 48 MB, test (`main`: 92 ms) | 108 to 113 ms | 94 ms, with 384 MB |
+
+On the Mac neither a larger size nor a larger number did it alone: 192 MB with eight entries took 110 ms. Why more
+entries cost time on Windows and Linux was not looked into.
+
+**What it gives.** Linux, against `main`, 20 threads, 25 and 40 runs:
+
+| Case | `main` | Now | Peak, `main` / now |
+|---|---|---|---|
+| 60 of 8 MB: test / extract | 161 / 192 ms | 145 / 168 ms | 260 / 81 MiB |
+| 20 of 24 MB | 168 / 229 ms | 154 / 175 ms | 728 / 174 MiB |
+| 8 of 60 MB | 225 / 249 ms | 245 / 266 ms | 716 / 367 MiB |
+| mixed tree, extract | 192 ms | 173 ms | 376 / 218 MB |
+| 18 of 2 to 48 MB: extract | 160 ms | 158 ms | 398 / 166 MB |
+| the same: test | 145 ms | 147 ms | 397 / 182 MB |
+
+The final build on the Windows PC, as multiples of `main`'s time, a paired script, 17 rounds, while something else was
+building on it (so the same case differs from the session above: 60 of 8 MB extracted in 0.93 here and 0.75 there):
+
+| ZIP | Threads | Test | Extract | Peak, `main` / now |
 |---|---|---|---|---|
-| 18 entries of 2 to 48 MB: extract | 192 ms | 160 ms | 165 ms | 396 / 43 / 158 MB |
-| the same: test | 145 ms | 144 ms | 142 ms | 383 / 42 / 180 MB |
-| mixed tree, ZIP (noisy) | 854 ms | 723 ms | 806 ms | 379 / 37 / 219 MB |
+| 60 of 8 MB | 16 | 0.83 | 0.93 | 209 / 76 MiB |
+| 20 of 24 MB | 16 | 0.96 | 0.83 | 580 / 168 MiB |
+| 8 of 60 MB | 16 | 1.00 | 0.74 | 711 / 365 MiB |
+| 8 of 60 MB | 4 | 1.01 | 0.99 | 359 / 359 MiB |
+| 2 of 60 MB | 16 | 1.02 | | 183 / 183 MiB |
+| 1 of 200 MB | 16 | 1.00 | | 297 / 298 MiB |
+| mixed tree | 16 | | 0.99 | 376 / 218 MiB |
+| 18 of 2 to 48 MB | 16 | 1.00 | 0.94 | 392 / 204 MiB |
 
-- **What is still slower than `main`:** an entry over 192 MB by itself, packed and unpacked together, which is streamed
-  (the 200 MB one), and several that do not all fit (8 of 60 MB on 4 threads).
-- **Why four:** with no limit on the number, 60 entries of 8 MB took 0.92 to 0.95 times `main`'s time to extract on 16
-  threads, and with four 0.81 to 0.86.
-- **Why 192 MB:** the four 32 MB files of the mixed tree take 186 MB together. Under 128 MB two of them were streamed,
-  and so was one of two entries of 60 MB.
+On the Mac, with four entries and either 192 or 384 MB, the mixed tree took 236 ms where `main` took 239, in 220 MB for
+380.
 
-**192 MB is provisional.** The shared limit has been timed on Windows only, not yet on Linux or the Mac. The 8 of
-60 MB on 4 threads need about 350 MB to be decoded whole, and under 192 MB only two at a time are.
+**What is still slower than `main`:** 8 entries of 60 MB on Linux's 20 threads, by 1 to 12% in half the memory, and an
+entry over 384 MB by itself, packed and unpacked together, which is streamed. Extraction of the medium entries with the
+final values has not been timed on the Mac.
 
 ### Writer threads started when there is work
 
@@ -425,7 +451,8 @@ at times. Confirmed:
 Writer threads started when there is work took small RAR samples from 23, 19 and 43 ms to 20, 17 and 39, inside the
 spread, and from 26 and 34 threads to 11 and 19. Everything else was within the noise, apart from two losses:
 [whole ZIP entries](#whole-zip-entries) and [7z with many blocks](#7z-with-many-blocks). It also showed that a RAR sample
-of 1.1 MB took 17 ms by default, 12 to 13 ms with `--threads 1`, and `7zz` 10 ms: see [UnRAR's threads](rar.md#8-speed).
+of 1.1 MB took 17 ms by default, 12 to 13 ms with `--threads 1`, and `7zz` 10 ms. Since [UnRAR is given one
+thread](rar.md#8-speed) for so little, it takes 13 ms, 13 of processor time instead of 23, on 3 threads instead of 19.
 
 ### On the Mac
 
@@ -445,8 +472,9 @@ other work). The testkit wrote its 7z archives, so its one-block cases are the 8
 
 Peaks also fell from 73 to 41 MB (mixed tree, tar), 62 to 41 MB (tar.gz) and 17 to 13 MB (many small files, tar and
 tar.gz), and rose from 15 to 22 MB to extract the large `.tar.gz`. Every other time was within the noise. **The mixed ZIP
-was slower**, again in 21 runs that were not marked busy (289 → 320 ms, 1.11×). The likely cause is that large ZIP entries
-were no longer decoded whole, though that has not been isolated: see [whole ZIP entries](#whole-zip-entries).
+was slower**, again in 21 runs that were not marked busy (289 → 320 ms, 1.11×). The cause was that large ZIP entries were
+no longer decoded whole: a later build took 276 ms with all of them streamed, 236 with [the shared
+limit](#whole-zip-entries) and 244 with every one whole, where `main` took 239.
 
 Allowing a 7z part to be larger than planned for, on its own: extract 3.72 s → 845 ms, test 3.16 s → 539 ms; with
 `--max-memory 400M`, 3.74 → 1.20 s (346 MB) and 3.16 s → 852 ms (323 MB).
@@ -465,15 +493,38 @@ decode and those that write alike:
 | mixed tree, tar | 318 | 255 | 265 | 286 |
 | mixed tree, ZIP | 335 | 315 | 341 | 409 |
 
-The rows of small files and the mixed tar were noisy. Four threads took 40 to 60% of the processor time of ten. Whether
-it is the decoding or the writing that does better with fewer has not been separated, and nothing has been changed for it.
+The rows of small files and the mixed tar were noisy. Four threads took 40 to 60% of the processor time of ten. Which of
+the two it was is the next section.
+
+### Files written at once on a Mac
+
+The same M5, one build in which the number of threads writing could be set, decoding left as it was; in ZIP the same
+threads do both. Medians in milliseconds, 50 runs where marked `*`, else 15, each through a wrapper that adds 3.3 ms:
+
+| Case | 10 writing | 6 | 4 | 2 | `--threads 4` |
+|---|---|---|---|---|---|
+| many small files, tar `*` | 309 | 261 | 225 | 247 | 230 |
+| many small files, tar.gz `*` | 316 | 285 | 247 | 256 | 250 |
+| many small files, ZIP | 298 | 267 | 219 | 259 | 221 |
+| many small files, ZIP stored | 312 | 268 | 221 | 247 | 229 |
+| many small files, 7z, one block | 309 | 270 | 225 | 235 | 226 |
+| many small files, 7z, many blocks | 301 | 280 | 233 | 238 | 228 |
+| mixed tree, tar `*` | 243 | 226 | 210 | 228 | 213 |
+| mixed tree, tar.gz `*` | 441 | 421 | 409 | 408 | 408 |
+| mixed tree, ZIP `*` | 266 | 256 | 259 | 314 | 260 |
+| mixed tree, ZIP stored `*` | 265 | 256 | 228 | 244 | 218 |
+
+Four threads writing did all that `--threads 4` did: every case of many small files took 22 to 29% less time than with
+ten. So on macOS there are at most **4 writer threads**, and a file of 1 MiB or less that a worker writes itself, as in
+ZIP, waits for one of **4 places** before it is created and gives it back once it is closed (`sink/gate.rs`). The ZIP
+workers are not fewer, because they decode as well, and large entries want every core. An entry that asks about a
+conflict gives its place up first. Windows and Linux are as before. This has not yet been timed on a Mac as it was built.
 
 ### Tried and left alone
 
 - **Fewer writer threads.** With 2, 4, 8 and 16 threads, many small files and a mixed tar took the same time within the
   noise, with about a quarter less processor time at 2 and 4. A mixed ZIP was 17% slower at 2. Left at up to 16 on
-  Windows and Linux, where nothing was measured in favour of fewer; [the Mac](#on-the-mac) is another matter, not yet
-  settled.
+  Windows and Linux, where nothing was measured in favour of fewer; [a Mac](#files-written-at-once-on-a-mac) has 4.
 - **`-fno-strict-aliasing` for UnRAR** was added: it costs nothing ([`rar.md`](rar.md)).
 
 ## What could still be done

@@ -105,7 +105,8 @@ schedule::run_ordered(job.threads(), items, |(entry, ticket)| {
 The rule that prevents deadlock: **each item holds a consecutive run of tickets, items are in ticket order, and a thread
 opens its tickets in order, finishing one before the next.** `open` may block until an earlier entry with a clashing name
 is done. Do not use rayon or your own queue that could reorder items. `Sink::open` and `Pipeline::open` are both safe
-from several threads under the same rule. A decoder that uses threads of its own (multithreaded LZMA2) takes them out of
+from several threads under the same rule. On macOS `open` also holds a small file back until fewer than 4 are being
+written (`sink/gate.rs`), so there the rule matters whatever the names are. A decoder that uses threads of its own (multithreaded LZMA2) takes them out of
 `job.threads()`.
 
 ## Memory
