@@ -673,10 +673,11 @@ Ubuntu 26.04 would not start on anything older, and nothing has to be installed 
 - **`/home/build` is a named volume, `tinker-archive-build`.** It keeps the crates and the target folder for the next
   run, and nothing of the build lies in a Windows folder, so none of it on F:. The script ends by printing what the image
   and the volume take, and the command that deletes the volume.
-- **The debug build of the checks is deleted once they pass.** Measured on the owner's PC on 2026-12-30: the image is
-  1.17 GB. With that build kept, the volume of a full run was 9.09 GB, which with the image is more than the 10 GB
-  allowed. A run without the checks leaves 4.4 GB. What a full run takes at the most since then is not measured; the
-  script prints what the volume held before the deletion and what it holds at the end.
+- **A run with checks holds one build at a time:** it deletes the last release build before them, and their debug build
+  once they pass. Measured on the owner's PC on 2026-12-30: the image is 1.17 GB. With the checks' build kept, the volume
+  of a full run was 9.09 GB, which with the image is more than the 10 GB allowed. A run without the checks leaves 4.4 GB.
+  What a full run takes at the most since the deletions is not measured; the script prints what the volume held after
+  the checks and what it holds at the end.
 - With `--dry-run` a changed tree is packed as it is: fill a temporary index (`GIT_INDEX_FILE`) with
   `git read-tree HEAD` and `git add -A`, and archive what `git write-tree` returns. The real index and the stash are not
   touched.

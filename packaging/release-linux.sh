@@ -51,12 +51,14 @@ inside() {
 
     if [ "$SKIP" = no ]; then
         echo "== checks"
+        # One build at a time in the volume. The last release build goes first, so this run's is made from nothing.
+        rm -rf "$target/release-linux"
         cargo fmt --all --check
         cargo clippy --workspace --all-targets --locked -- -D warnings
         cargo test --workspace --locked
         cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings
         cargo test --workspace --locked --no-default-features
-        # More than half of the volume, and nothing below uses it. Kept, it and the build together pass 9 GB.
+        # More than half of the volume, and nothing below uses it. Kept, it and the release build together pass 9 GB.
         checked="; after the checks, before their build was deleted, $(held)"
         rm -rf "$target/debug"
     fi
