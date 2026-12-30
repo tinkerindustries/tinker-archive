@@ -4,7 +4,10 @@
 /// Adds them to `binary` alone, not to the tests or examples beside it. Each icon is its resource id and its file in
 /// `packaging/icons`. Nothing for another system.
 fn windows_resources(binary: &str, description: &str, icons: &[(&str, &str)]) {
-    println!("cargo:rerun-if-changed=../../packaging/windows");
+    // Not the whole folder: the installer's script beside these is no part of the programs.
+    for file in ["app.manifest", "resources.rs"] {
+        println!("cargo:rerun-if-changed=../../packaging/windows/{file}");
+    }
     for (_, file) in icons {
         println!("cargo:rerun-if-changed=../../packaging/icons/{file}");
     }

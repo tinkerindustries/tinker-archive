@@ -26,13 +26,13 @@ primary source or test settled; each has a check in [section 9](#9-acceptance-ch
 | `tinker-archive-0.1.0-windows-x64.zip` | The same files, nothing installed | 12.3 MB |
 | `tinker-archive-0.1.0-macos-arm64.dmg` | `Tinker Archive.app`, with `tka` inside | 12 to 18 MB |
 | `tinker-archive-0.1.0-linux-x86_64.AppImage` | App and `tka` in one file | 14 to 20 MB |
-| `tinker-archive_0.1.0-1_amd64.deb` | App and `tka` | 12 to 18 MB |
+| `tinker-archive_0.1.0-1_amd64.deb` | App and `tka` | 11.4 MB |
 | `tinker-archive-0.1.0-linux-x86_64.tar.gz` | App and `tka`, for any other distribution | 14 to 20 MB |
 | `SHA256SUMS` | One line for each file above | |
 
 The Windows figures come from real release builds of the two programs (23.4 and 4.8 MB unpacked, 28.9 MB with the
-notices), packed with Deflate (12.3 MB) and LZMA2 (8.2 MB, to which the installer adds its own program). The others are
-estimates.
+notices), packed with Deflate (12.3 MB) and LZMA2 (8.2 MB, to which the installer adds its own program). The `.deb`'s is
+that of a dry run on the Linux machine. The others are estimates.
 
 **The app and `tka` always come together.** *Why:* `tka` adds about 2 MB, and separate downloads would double what has
 to be tested and explained.
@@ -542,10 +542,15 @@ one folder and print what to do next.
 | Option (`-Name` in PowerShell) | Does |
 |---|---|
 | `--out DIR` | Where results go. Default: `dist` in cargo's target folder; on Linux `target/dist`, as cargo may not be there |
-| `--dry-run` | Allows a changed work tree or a missing tag, and adds `-dev.<commit>` to file names |
+| `--dry-run` | Allows a changed work tree or a missing tag, and adds `-dev.<commit>` to file names. The `.deb`'s version is then `<version>~dev.<commit>-1`, which sorts below the release |
 | `--skip-tests` | Leaves out the checks of `CLAUDE.md`. Refused without `--dry-run` |
 | `--sign` | Signs, and stops if it cannot. Without it the script says `NOT SIGNED` at the end |
 | `--only LIST` | Windows: `setup,zip`. Linux: `appimage,deb,tarball` |
+
+**Who the downloads are from:** `The tinker-archive authors`, as the installer's publisher and the `.deb`'s maintainer.
+The maintainer also needs an address, which `release-linux.sh` takes from `TKA_MAINTAINER`, as `Name <address>`. A
+release stops without it, so that the placeholder of a dry run, `noreply@tinker-archive.invalid`, never goes out. The
+owner has not chosen an address yet.
 
 Each script:
 
@@ -558,7 +563,9 @@ Each script:
 6. Checks the programs: `tka --version` is the version, RAR is in, and the platform's checks below.
 7. Puts the files in place once, then makes every package from that one folder.
 8. Lists each package's contents and stops if `UnRAR-LICENSE.md` or `THIRD-PARTY-NOTICES.txt` is missing.
-9. Writes `SHA256SUMS-<platform>`, keeps the debug symbols in `symbols/`, and prints sizes and what is unsigned.
+9. Writes `SHA256SUMS-<platform>`, keeps the debug symbols in `symbols/`, and prints sizes and what is unsigned. The
+   sums are of every download of this version that the folder holds, so that a run with `--only` leaves the others
+   listed.
 
 On the owner's PC the target folder is on F:, which is nearly full. For Windows use `-Out` and `CARGO_TARGET_DIR` on D:;
 for Linux `--out` is enough.
@@ -583,6 +590,11 @@ Windows' four-part version is `0.1.0.0`.
   the same exit codes on 40 RAR samples. Rust's standard library is prebuilt and has no such checks of its own. Whether
   UnRAR's objects have them (`dumpbin /loadconfig`) is for the build phase to check. So is the cost in speed, with
   `tka-bench` (check 30). Over 3% on any case, report it before deciding.
+  Measured 2026-12-30 on a Ryzen 7 5800X with Windows 11, with other programs using the PC: `tka-bench run <folder>
+  --full --no-others --tka plain=... --tka cfg=...`, 39 cases. The middle of the ratios, with the checks against
+  without, was 1.008 of wall time and 1.000 of CPU time. Five cases were over 3% by both the median and the fastest
+  run. In 15 more runs of each (`--only`) none was: the most by the median was 1.046, on a case of 17 ms whose fastest
+  runs gave 1.002.
 - Give the Windows flags with cargo's `--config`, not `RUSTFLAGS`, so that builds for daily work are not redone.
 - Today's programs contain paths such as `F:/tools/cargo/registry`. On another machine that would be someone's name.
 
@@ -671,8 +683,13 @@ Ubuntu 26.04 would not start on anything older, and nothing has to be installed 
 - *Why not mount the repository:* on Windows a mounted folder is slow and has no Unix file modes, and the `.git` of a
   worktree points to a place that does not exist inside. An archive has the modes and line endings that git recorded.
 - **`/home/build` is a named volume, `tinker-archive-build`.** It keeps the crates and the target folder for the next
-  run, and nothing of the build lies in a Windows folder, so none of it on F:. The script ends by printing the command
-  that deletes the volume.
+  run, and nothing of the build lies in a Windows folder, so none of it on F:. The script ends by printing what the image
+  and the volume take, and the command that deletes the volume.
+- **A run with checks holds one build at a time:** it deletes the last release build before them, and their debug build
+  once they pass. Measured on the owner's PC on 2026-12-30: the image is 1.17 GB. With the checks' build kept, the volume
+  of a full run was 9.09 GB, which with the image is more than the 10 GB allowed. A run without the checks leaves 4.4 GB.
+  What a full run takes at the most since the deletions is not measured; the script prints what the volume held after
+  the checks and what it holds at the end.
 - With `--dry-run` a changed tree is packed as it is: fill a temporary index (`GIT_INDEX_FILE`) with
   `git read-tree HEAD` and `git add -A`, and archive what `git write-tree` returns. The real index and the stash are not
   touched.
@@ -691,18 +708,19 @@ Ubuntu 26.04 would not start on anything older, and nothing has to be installed 
 - The scripts keep LF, because `.gitattributes` says so for every text file, whatever `core.autocrlf` is.
 - A file copied to Windows loses its executable mark. That changes nothing: a downloaded AppImage has none either, and
   the deb and the tarball keep theirs inside.
-- Docker Desktop keeps images and volumes in one file on C:, 22.5 GB today. It grows, and does not shrink by itself when
-  the volume is deleted.
+- Docker Desktop keeps images and volumes in one file on C:. It grows, and does not shrink by itself when the volume is
+  deleted: it was 22.6 GB before the first build and 35.6 GB after the full runs, not all of which may be this build's.
+  Removing the image also leaves about 1 GB in the build cache, which only `docker builder prune` takes away.
 
-**Tried on the owner's PC**, from Git Bash with an image that was there: the source piped in, its modes and line
-endings, a volume owned by an ordinary user, `docker cp` out, and packing a changed tree. **Not tried:** building this
-image or the programs in it, `podman`, and whether `cargo test` passes without a display. If some tests need one, say
-which in the PR and run them on the Linux machine, as `crates/gui/scripts/check.sh` already is.
+**Tried on the owner's PC**, from Git Bash: building the image, the checks and the packages in it, and packing a
+changed tree. `cargo test` passes there without a display; the tests for 7-Zip, zsh and fish leave themselves out, as
+those are not in the image. **Not tried:** `podman`, and a run on a Linux machine.
 
 - **deb:** `dpkg-deb --build --root-owner-group` on the shared tree. `Depends` comes from `dpkg-shlibdeps`; add the
   libraries that are only loaded while running (`libxkbcommon0`, and the X11, Wayland and OpenGL ones the build phase
-  finds with `LD_DEBUG=libs`). `Recommends: xdg-desktop-portal`, for the file pickers. `Section: utils`. RAR support is
-  not free software in Debian's sense, so this is a package to download, not one for Debian.
+  finds with `LD_DEBUG=libs`). It found no OpenGL ones, as the app draws in software on Linux, so those are under
+  `Recommends`, for `TKA_RENDERER=femtovg`. `Recommends: xdg-desktop-portal`, for the file pickers. `Section: utils`. RAR
+  support is not free software in Debian's sense, so this is a package to download, not one for Debian.
 - **AppImage:** `appimagetool` with the image's runtime file, `--runtime-file`. *Why:* otherwise the tool downloads
   whatever the runtime is that day.
 - **Checks of the packages:** `lintian`, `appstreamcli validate --no-net` and `desktop-file-validate`, in the container.
@@ -768,6 +786,8 @@ app's name, not under this.
 W, M and L are the three systems. **Auto** runs from a script or `cargo test`. **Person** needs someone to look or
 click. **Install** needs something from [section 10](#10-what-each-machine-needs) first.
 
+What a person still has to try, with exact steps, is in [hand-checks.md](../hand-checks.md).
+
 | # | Check | On | How |
 |---|---|---|---|
 | 1 | A dry run makes every file of section 1, with those names, and `SHA256SUMS` matches | W M L | Auto, install |
@@ -797,7 +817,7 @@ click. **Install** needs something from [section 10](#10-what-each-machine-needs
 | 25 | Files written for each file manager are as in section 4. Thunar's other actions are byte for byte the same | L | Auto |
 | 26 | The deb installs and removes cleanly in containers of Ubuntu 22.04 and 26.04. `lintian` has no errors that are not explained | L | Auto |
 | 27 | Icons at 100, 125, 150 and 200%, in Explorer, the taskbar, Finder, the Dock and Linux menus | W M L | Person |
-| 28 | In containers of Ubuntu 22.04 and Debian 12, from the AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`) and the tarball: `tka --version`, also by the link, and `--integrate none`. The window opens on the Linux machine | L | Auto, then person |
+| 28 | In containers of Ubuntu 22.04 and Debian 12, with `libfontconfig1` installed, which a bare one has not, from the AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`) and the tarball: `tka --version`, also by the link, and `--integrate none`. The window opens on the Linux machine | L | Auto, then person |
 | 29 | `man tka`, and `tka <Tab>` in bash, zsh and fish, after installing the deb | L | Person, install |
 | 30 | `tka-bench` with and without Control Flow Guard, on a quiet machine | W | Auto |
 | 31 | The Settings section: each box, a failure, and the smallest window | W L | Person, partly auto |
@@ -846,7 +866,7 @@ of the work: `winresource`, `clap_mangen` and `resvg`, all MIT or MIT and Apache
 | Windows | Windows Sandbox (a Windows feature; administrator and restart) | Checks 5, 13 to 21 | Part of Windows, size not found | Windows' |
 | Windows | Already there: Rust, Visual C++, the Windows SDK with `rc` and `signtool` | | | |
 | Mac | Nothing expected: Rust and Xcode's command line tools are there | | | |
-| Linux build, on the Windows PC | Nothing: Docker Desktop is there and runs Linux containers (29.10.2) | `release-linux.sh` | The image and volume on C:, 5 to 10 GB, estimate | |
+| Linux build, on the Windows PC | Nothing: Docker Desktop is there and runs Linux containers (29.10.2) | `release-linux.sh` | Image 1.17 GB. Volume, measured: 9.09 GB at the most while the checks' build was kept, 4.4 GB without the checks ([section 7](#linux-release-linuxsh)) | |
 | Linux build, on the Linux machine | Nothing, if `docker` or `podman` is there. Otherwise build on the Windows PC | The same | The same | |
 | In the image, not on a machine | The table in [section 7](#linux-release-linuxsh) | The same | In the figure above | Various free ones, some GPL. Only `appimagetool`'s runtime (MIT) and the linked parts of glibc and gcc are shipped |
 | Linux | Dolphin, Nemo and Thunar, best in a virtual machine or a container with a display | Check 24 | Several hundred MB, estimate | GPL, not shipped |

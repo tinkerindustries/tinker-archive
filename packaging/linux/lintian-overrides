@@ -1,0 +1,3 @@
+# lintian takes "fdeflate 0.3.7", the name and version of a Rust crate in the licence notices that the app holds, for
+# the mark of a copy of zlib. There is none: what compresses is written in Rust.
+tinker-archive: embedded-library zlib usr/bin/tinker-archive

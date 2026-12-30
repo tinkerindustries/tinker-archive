@@ -6,6 +6,61 @@ It opens **ZIP, tar, gzip, 7z and RAR**. It only extracts: it does not create ar
 
 > Early development. See [docs/PLAN.md](docs/PLAN.md) for what is built and what is next.
 
+## Download
+
+No release has been made yet. A release will be these files, each holding the desktop app and the command line, `tka`,
+with `SHA256SUMS` beside them:
+
+| File | For |
+|---|---|
+| `tinker-archive-<version>-windows-x64-setup.exe` | Windows: installs for you alone, without administrator rights |
+| `tinker-archive-<version>-windows-x64.zip` | Windows: the same files, nothing installed |
+| `tinker-archive-<version>-macos-arm64.dmg` | macOS 11 or later, on Apple silicon |
+| `tinker-archive_<version>-1_amd64.deb` | Ubuntu 22.04, Debian 12, or later |
+| `tinker-archive-<version>-linux-x86_64.AppImage` | Other Linux with glibc 2.35 or later, in one file |
+| `tinker-archive-<version>-linux-x86_64.tar.gz` | The same, unpacked |
+
+> **These downloads are not signed yet**, so your system will warn you.
+>
+> - Windows: choose **More info**, then **Run anyway**. If Smart App Control is on, Windows blocks the app and offers no
+>   way round it. Please don't turn Smart App Control off for this.
+> - macOS 15 or later: open the app once and choose **Done**. Then open System Settings, Privacy & Security, scroll down
+>   and choose **Open Anyway**.
+> - Check a download: `certutil -hashfile FILE SHA256`, `shasum -a 256 FILE` or `sha256sum FILE`, against `SHA256SUMS`.
+
+### What Linux needs
+
+The app in the AppImage and in the tarball uses the system's `libfontconfig1`: without it the app does not start, though
+`tka` does. The `.deb` brings it in. The AppImage also needs FUSE (`fusermount3`), or `--appimage-extract-and-run`.
+
+### `tka` in a terminal
+
+- Windows installer: tick `Make the tka command available` in Setup.
+- Windows zip: add the folder's `bin` to your `Path`. For completion in PowerShell, add to your profile the line
+  `. 'C:\where\you\put\it\completions\tka.ps1'`.
+- macOS:
+  `sudo mkdir -p /usr/local/bin && sudo ln -s "/Applications/Tinker Archive.app/Contents/Helpers/tka" /usr/local/bin/tka`
+- deb: it is there already.
+- tarball: link `bin/tka` into `~/.local/bin`.
+- AppImage: make a link named `tka` to the file.
+
+### In the file manager
+
+`Extract here` and `Extract to folder` are added by you: on Windows by Setup or the app's Settings, and on Linux by the
+app's Settings. Windows 11 shows them under **Show more options**. On macOS they come with the app, in the Finder's menu
+under **Services**.
+
+### Removing it
+
+- Windows installer: Settings, Apps, Installed apps. Windows zip: turn the switches off in the app's Settings, then
+  delete the folder.
+- macOS: move the app to the Bin.
+- Linux: turn the switches off in the app's Settings first, then remove the package or the files.
+
+Your settings stay, so that installing again finds them. To delete them too, remove the folder
+`%APPDATA%\Tinker Archive` on Windows, `~/Library/Application Support/Tinker Archive` on macOS, or
+`~/.config/tinker-archive` on Linux.
+
 ## The desktop app
 
     cargo build --release -p tinker-archive-gui
@@ -15,7 +70,8 @@ It needs Rust 1.95, and on Linux `pkg-config` and `libfontconfig-dev`. The progr
 
 On Windows and Linux, the app's Settings can add `Extract here` and `Extract to folder` to the file manager's menu, and
 offer the app for opening archives. All are off until you turn them on. On macOS the two commands are under `Services`
-in the Finder's menu, once the app is bundled. Installers and downloads are not built yet.
+in the Finder's menu, once the app is bundled. The downloads are made by the scripts in [`packaging`](packaging), run by
+hand on each system.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 

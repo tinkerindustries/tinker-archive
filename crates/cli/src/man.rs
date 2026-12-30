@@ -483,7 +483,21 @@ fn powershell(roff: &mut Roff) {
 
 /// The whole page.
 pub fn page() -> String {
-    opening() + &every_option() + &closing()
+    let page = opening() + &every_option() + &closing();
+    // A section starts a paragraph of its own, so one asked for right after its heading is one too many, as
+    // `mandoc -Tlint` says. The quoting requests that may stand between the two print nothing.
+    let mut heading = false;
+    page.split_inclusive('\n')
+        .filter(|line| {
+            if heading && line.trim_end() == ".PP" {
+                return false;
+            }
+            if !line.starts_with(".ie ") && !line.starts_with(".el ") {
+                heading = line.starts_with(".SH ");
+            }
+            true
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -545,6 +559,20 @@ mod tests {
                 "{unsaid}"
             );
         }
+    }
+
+    #[test]
+    fn no_paragraph_is_asked_for_right_after_a_heading() {
+        let page = read();
+        let lines: Vec<&str> = page
+            .lines()
+            .filter(|l| !l.starts_with(".ie ") && !l.starts_with(".el "))
+            .collect();
+        assert!(
+            lines
+                .windows(2)
+                .all(|two| !(two[0].starts_with(".SH ") && two[1] == ".PP"))
+        );
     }
 
     #[test]

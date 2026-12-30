@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- release-linux.sh puts in the id, from packaging/app-id, and the version and its date. -->
+<component type="desktop-application">
+  <id>@ID@</id>
+  <metadata_license>MIT</metadata_license>
+  <project_license>MIT AND LicenseRef-UnRAR AND LicenseRef-Slint-Royalty-free-2.0</project_license>
+  <name>Tinker Archive</name>
+  <summary>Open and extract archives</summary>
+  <developer_name>The tinker-archive authors</developer_name>
+  <description>
+    <p>Tinker Archive opens ZIP, 7z, RAR, tar and gzip archives and extracts what you choose from them. It only
+      extracts: it does not create archives.</p>
+    <p>It comes with tka, the same for the command line.</p>
+  </description>
+  <launchable type="desktop-id">tinker-archive.desktop</launchable>
+  <url type="homepage">https://github.com/tinkerindustries/tinker-archive</url>
+  <provides>
+    <binary>tinker-archive</binary>
+    <binary>tka</binary>
+  </provides>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="@VERSION@" date="@DATE@"/>
+  </releases>
+</component>
