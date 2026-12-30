@@ -163,9 +163,14 @@ export component CheckRow inherits HorizontalLayout {
         }
         TickBox { state: root.checked ? 2 : 0; }
         FocusRing { shown: fs.has-focus; }
-        TouchArea { clicked => { root.toggle(); } }
+        // Over the box and, past it, the words: not the empty rest of a wide row.
+        TouchArea {
+            x: 0px;
+            width: parent.width + root.spacing + min(words.width, words.preferred-width);
+            clicked => { root.toggle(); }
+        }
     }
-    Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
+    words := Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
 }
 
 export component RadioRow inherits HorizontalLayout {
@@ -195,9 +200,14 @@ export component RadioRow inherits HorizontalLayout {
             background: Theme.surface;
         }
         FocusRing { shown: fs.has-focus; }
-        TouchArea { clicked => { root.chosen(); } }
+        // As in CheckRow.
+        TouchArea {
+            x: 0px;
+            width: parent.width + root.spacing + min(words.width, words.preferred-width);
+            clicked => { root.chosen(); }
+        }
     }
-    Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
+    words := Text { accessible-role: none; text: root.text; wrap: word-wrap; font-size: Theme.body-size; color: Theme.ink; vertical-alignment: center; }
 }
 
 export enum EditCommand { cut, copy, paste }
