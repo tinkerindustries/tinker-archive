@@ -74,7 +74,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 4 | RAR | 1 | done (#12) |
 | 5a | Engine support for the app | 1 | done (#11) |
 | 5 | Desktop app | 1 to 4, 5a | done (#15, #17), apart from what needs a person: dragging with a real mouse, a screen reader, the [spike](design/gui-spike.md)'s hand tests and checks on real screens |
-| 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | done but for parallel gzip, [measured](benchmarks.md) and to be decided |
+| 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | done (#14, #16); parallel gzip [measured and not adopted](benchmarks.md#parallel-decoding-of-one-large-gzip-stream) |
 | 7 | Packaging and shell integration | 5, 6 | the app's side is built ([design](design/packaging.md)): menu entries, icons, notices, man page. The release scripts are not |
 
 Phases 2 to 4 and 5a run side by side, then 5 and 6, then 7. The spike that opens phase 5 needs no engine, so it may also
