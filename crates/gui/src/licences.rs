@@ -48,6 +48,17 @@ mod tests {
         assert!(!NOTICES.contains("GNU GENERAL PUBLIC LICENSE"));
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_linux_notices_carry_the_lgpl_for_kde_blur() {
+        for wanted in [
+            "SPDX-FileCopyrightText: 2015 Martin Gräßlin",
+            "GNU LESSER GENERAL PUBLIC LICENSE",
+        ] {
+            assert!(NOTICES.contains(wanted), "{wanted}");
+        }
+    }
+
     #[test]
     fn the_notices_name_what_must_be_named() {
         for wanted in [

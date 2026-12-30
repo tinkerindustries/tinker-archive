@@ -19,6 +19,18 @@ const SLINT: &str = "LicenseRef-Slint-Royalty-free-2.0";
 /// offers a choice, the first of these that it offers is taken.
 const STANDARD: [&str; 4] = ["MIT", "Apache-2.0", "BSD-3-Clause", "BSL-1.0"];
 
+/// What the notices say of KDE's blur protocol, on Linux.
+const KDE_BLUR: &str = "\
+The app for Linux contains code generated from KDE's blur protocol for Wayland (blur.xml, in the crate
+wayland-protocols-plasma, by way of winit).
+
+SPDX-FileCopyrightText: 2015 Martin Gräßlin
+SPDX-FileCopyrightText: 2015 Marco Martin
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+The GNU Lesser General Public License, version 2.1, is given below with that crate's licence texts. The source of this
+program is complete and available, so that it can be changed and linked again.";
+
 pub fn write() {
     let manifest_dir = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").expect("set by cargo"));
     let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("set by cargo"));
@@ -115,7 +127,7 @@ fn crates(notices: &mut String, manifest_dir: &Path, rar: bool) {
     let mut list = Vec::new();
     let mut texts: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut without: BTreeMap<&str, Vec<String>> = BTreeMap::new();
-    for key in linked {
+    for &key in &linked {
         let package = packages
             .get(&key)
             .unwrap_or_else(|| panic!("cargo metadata does not know {key:?}"));
@@ -141,6 +153,20 @@ fn crates(notices: &mut String, manifest_dir: &Path, rar: bool) {
         }
     }
 
+    // The one file of another licence that a crate brings in without saying so: the crate calls itself MIT. winit
+    // builds its bindings into every Wayland program. CLAUDE.md names it as an exception.
+    if linked
+        .iter()
+        .any(|(name, _)| *name == "wayland-protocols-plasma")
+    {
+        assert!(
+            texts
+                .keys()
+                .any(|text| text.contains("GNU LESSER GENERAL PUBLIC LICENSE")),
+            "wayland-protocols-plasma no longer brings the LGPL's text, which the notices must have"
+        );
+        let _ = write!(notices, "{RULE}{KDE_BLUR}");
+    }
     let _ = write!(
         notices,
         "{RULE}Rust crates in these programs\n\n{}",
