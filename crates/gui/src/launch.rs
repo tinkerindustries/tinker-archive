@@ -73,15 +73,16 @@ pub(crate) struct StartEvent {
     pub(crate) data: Option<u32>,
 }
 
-/// Whether a Mac app was started only to be opened, so that its empty window can be shown at once. That is so for no
-/// event at all, and for `kAEOpenApplication` unless it says `keyAELaunchedAsServiceItem`. A start for documents
-/// (`kAEOpenDocuments`) or for a service is followed by what it is for, and so may any event be that is not known here.
+/// Whether a Mac app was started only to be opened, so that its empty window can be shown at once. That is so for
+/// `kAEOpenApplication`, which `open`, the Finder, the Dock and a terminal send, unless it says
+/// `keyAELaunchedAsServiceItem`. Anything else is followed by what the app was started for, and no event at all is too:
+/// that is how a file from `open -a` and most starts for a service arrive.
 #[cfg(any(target_os = "macos", test))]
 pub(crate) fn plain_start(event: Option<StartEvent>) -> bool {
     const CORE: u32 = u32::from_be_bytes(*b"aevt");
     const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp");
     const AS_SERVICE: u32 = u32::from_be_bytes(*b"svit");
-    event.is_none_or(|event| {
+    event.is_some_and(|event| {
         (event.class, event.id) == (CORE, OPEN_APPLICATION) && event.data != Some(AS_SERVICE)
     })
 }
@@ -100,12 +101,11 @@ mod tests {
                 data: data.map(code),
             })
         };
-        // Started from a terminal.
-        assert!(plain_start(None));
-        // Opened from the Finder, the Dock or `open`, and at login.
+        // Opened from the Finder, the Dock, `open` or a terminal, and at login.
         assert!(plain_start(event(b"aevt", b"oapp", None)));
         assert!(plain_start(event(b"aevt", b"oapp", Some(b"lgit"))));
-        // For a service, for files, and for anything else.
+        // For files or a service, which mostly have no event, and for anything else.
+        assert!(!plain_start(None));
         assert!(!plain_start(event(b"aevt", b"oapp", Some(b"svit"))));
         assert!(!plain_start(event(b"aevt", b"odoc", None)));
         assert!(!plain_start(event(b"aevt", b"pdoc", None)));

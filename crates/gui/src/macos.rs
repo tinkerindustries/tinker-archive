@@ -83,11 +83,11 @@ fn service(command: Command, pasteboard: &NSPasteboard) {
     }
 }
 
-/// What the Apple event that started the app says, or `None` if no event did, as from a terminal. Only in
-/// `didFinishLaunching` is that event still the current one.
+/// What the current Apple event says of this start, or `None` if there is none, as in most starts for files or for a
+/// service (macOS 26.5.1). Only in `didFinishLaunching` is it the event of the start.
 ///
-/// `NSApplicationLaunchIsDefaultLaunchKey` would be the obvious thing to ask instead. It was 0 for every start of this
-/// app, a plain `open` included (macOS 26.5.1), for no reason that is known.
+/// `NSApplicationLaunchIsDefaultLaunchKey` would be the obvious thing to ask instead. But it is 0 for a plain `open`
+/// too when a kill or a crash left saved window state behind, and the empty window would then be three seconds late.
 fn start_event() -> Option<StartEvent> {
     let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent()?;
     // SAFETY: NSAppleEventDescriptor's `eventClass` and `eventID` take nothing and return a four-character code, which
