@@ -15,6 +15,7 @@ use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use super::gate;
 use super::plan::Action;
 use super::{EntryWriter, Sink, Ticket};
 use crate::error::{Error, IoOp, Result};
@@ -26,7 +27,11 @@ const BUFFER_SIZE: usize = 256 * 1024;
 /// as many were measured to gain nothing, and half as many to cost a few percent
 /// on many small files from 7z (docs/benchmarks.md).
 const MAX_BUFFERS: u64 = 128;
-const MAX_WRITERS: usize = 16;
+/// Fewer on a Mac, where more of them make small files slower: see the gate.
+const MAX_WRITERS: usize = match gate::AT_ONCE {
+    Some(limit) => limit,
+    None => 16,
+};
 /// Messages a writer may have waiting. Bounds the memory that empty files use.
 const QUEUE_DEPTH: usize = 64;
 
@@ -162,7 +167,7 @@ impl Pipeline<'_> {
         self.sink.wait_for_turn(&ticket)?;
         // Directories and links are quick, and are handled here.
         if self.writers.slots.is_empty() || !matches!(ticket.item.action, Action::File(_)) {
-            return Ok(EntryWriter::start(self.sink, ticket));
+            return Ok(EntryWriter::start(self.sink, ticket, None));
         }
         let index = ticket.item.index;
         let name = ticket.item.name.clone();
@@ -307,14 +312,14 @@ fn write_files(sink: &Sink, messages: Receiver<Message>, waiting: &AtomicUsize) 
     for message in messages {
         match message {
             Message::Whole { ticket, data } => {
-                let mut writer = EntryWriter::start(sink, ticket);
+                let mut writer = EntryWriter::start(sink, ticket, None);
                 if data.is_none_or(|data| writer.put(data.filled()).is_ok()) {
                     // The job's own error reaches the producer by other means.
                     let _ = writer.finish();
                 }
             }
             Message::Begin { file, ticket } => {
-                open.insert(file, EntryWriter::start(sink, ticket));
+                open.insert(file, EntryWriter::start(sink, ticket, None));
             }
             Message::Data { file, data } => {
                 if let Some(writer) = open.get_mut(&file) {

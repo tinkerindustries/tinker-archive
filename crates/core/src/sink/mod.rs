@@ -7,6 +7,7 @@
 //! returns what happened. `docs/architecture.md` has the rules in full.
 
 mod disk;
+mod gate;
 mod identity;
 mod journal;
 mod links;
@@ -36,6 +37,7 @@ use crate::pool::Seat;
 use crate::util::lock;
 
 use disk::{Disk, Nest};
+use gate::Gate;
 use journal::Writing;
 use links::Link;
 use options::MAX_FAILURES;
@@ -63,6 +65,14 @@ pub struct Ticket {
     item: Item,
     turn: Turn,
     must_wait: bool,
+}
+
+impl Ticket {
+    /// A file, and by what the archive says a small one.
+    fn is_small_file(&self) -> bool {
+        matches!(self.item.action, Action::File(_))
+            && self.item.size.is_some_and(|size| size <= gate::SMALL_FILE)
+    }
 }
 
 struct Item {
@@ -143,6 +153,9 @@ pub struct Sink {
     abandoned: Mutex<Vec<Failure>>,
     /// Held while asking about a conflict.
     asking: Mutex<()>,
+    /// Limits the small files written at once by [`Sink::open`], where that
+    /// helps.
+    gate: Option<Gate>,
 }
 
 impl Sink {
@@ -200,6 +213,7 @@ impl Sink {
             restart: AtomicBool::new(false),
             abandoned: Mutex::default(),
             asking: Mutex::default(),
+            gate: gate::AT_ONCE.map(Gate::new),
         }
     }
 
@@ -590,7 +604,18 @@ impl Sink {
     /// gives a writer that discards.
     pub fn open(&self, ticket: Ticket) -> Result<EntryWriter<'_>> {
         self.wait_for_turn(&ticket)?;
-        Ok(EntryWriter::start(self, ticket))
+        // After the turn, so that no holder of a place waits for one without.
+        let place = match (&self.gate, &self.output) {
+            (Some(gate), Output::Disk(_)) if ticket.is_small_file() => {
+                let place = gate.enter(|| self.is_stopped());
+                if place.is_none() {
+                    self.check()?;
+                }
+                place
+            }
+            _ => None,
+        };
+        Ok(EntryWriter::start(self, ticket, place))
     }
 
     /// Fails a claimed entry that cannot be decoded at all, because of its

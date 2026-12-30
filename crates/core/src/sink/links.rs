@@ -196,7 +196,7 @@ fn hard_link(sink: &Sink, link: &Link, target: &Path) {
             return Err(missing());
         }
         let target = disk.path(&target)?;
-        let decide = sink.decider(&link.name, None, None);
+        let decide = sink.decider(&link.name, None, None, None);
         replacing = sink.replacing(&link.at, link.spelled);
         let made = disk.place_link(&link.at, skip, &decide, |at| fs::hard_link(&target, at))?;
         if let Made::Done(linked) = &made
@@ -245,7 +245,7 @@ fn symbolic_link(sink: &Sink, disk: &Disk, link: &Link, target: &OsStr) -> Resul
     // Windows has two kinds of link and has to be told which.
     let directory =
         cfg!(windows) && resolve(&disk.root()?, &disk.at(&link.at), target).unwrap_or(false);
-    let decide = sink.decider(&link.name, None, None);
+    let decide = sink.decider(&link.name, None, None, None);
     disk.place_link(&link.at, skip, &decide, |path| {
         platform::symlink(target, path, directory)
     })
