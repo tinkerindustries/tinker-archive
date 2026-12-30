@@ -588,6 +588,11 @@ Windows' four-part version is `0.1.0.0`.
   the same exit codes on 40 RAR samples. Rust's standard library is prebuilt and has no such checks of its own. Whether
   UnRAR's objects have them (`dumpbin /loadconfig`) is for the build phase to check. So is the cost in speed, with
   `tka-bench` (check 30). Over 3% on any case, report it before deciding.
+  Measured 2026-12-30 on a Ryzen 7 5800X with Windows 11, with other programs using the PC: `tka-bench run <folder>
+  --full --no-others --tka plain=... --tka cfg=...`, 39 cases. The middle of the ratios, with the checks against
+  without, was 1.008 of wall time and 1.000 of CPU time. Five cases were over 3% by both the median and the fastest
+  run. In 15 more runs of each (`--only`) none was: the most by the median was 1.046, on a case of 17 ms whose fastest
+  runs gave 1.002.
 - Give the Windows flags with cargo's `--config`, not `RUSTFLAGS`, so that builds for daily work are not redone.
 - Today's programs contain paths such as `F:/tools/cargo/registry`. On another machine that would be someone's name.
 
