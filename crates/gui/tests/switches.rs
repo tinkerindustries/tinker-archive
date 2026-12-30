@@ -276,14 +276,17 @@ fn the_smallest_window_can_still_reach_every_box() {
     // What is out of sight is not found.
     assert!(element(&window, FOLDER).is_none());
     // From the first radio button to the first box, past `Default apps…` once that is there, and on to the last.
-    for (label, tabs) in [(OPEN, 6), (HERE, 2), (FOLDER, 1)] {
+    for (done, (label, tabs)) in [(OPEN, 6), (HERE, 2), (FOLDER, 1)].into_iter().enumerate() {
         for _ in 0..tabs {
             press(&window, Key::Tab);
         }
         h.settle();
         assert!(element(&window, label).is_some(), "{label} is out of sight");
         press(&window, Key::Space);
-        h.wait("the change", |_| ticked(&window, label));
+        // The box shows its tick at once; the change is made on a thread of its own.
+        h.wait("the change", |_| {
+            entries.changes().len() > done && ticked(&window, label)
+        });
     }
     assert_eq!(
         entries.changes(),
