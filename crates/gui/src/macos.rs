@@ -17,23 +17,26 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyClass, AnyObject, Imp, NSObject, ProtocolObject, Sel};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSApplication, NSApplicationDidFinishLaunchingNotification,
-    NSApplicationLaunchIsDefaultLaunchKey, NSColorSpace, NSPasteboard, NSPasteboardTypeFileURL,
-    NSView,
+    NSApplication, NSApplicationDidFinishLaunchingNotification, NSColorSpace, NSPasteboard,
+    NSPasteboardTypeFileURL, NSView,
 };
-use objc2_foundation::{NSArray, NSNotification, NSNotificationCenter, NSNumber, NSString, NSURL};
+use objc2_foundation::{
+    NSAppleEventDescriptor, NSAppleEventManager, NSArray, NSNotification, NSNotificationCenter,
+    NSString, NSURL,
+};
 use slint::winit_030::WinitWindowAccessor;
 use slint::winit_030::winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+use crate::launch::{self, StartEvent};
 use crate::single::{Command, Request};
 
 /// What the system tells the app.
 pub(crate) enum Heard {
     /// Files to open, or one of the two services with its files.
     Asked(Request),
-    /// The app has finished starting. `default` is false if it was started for files or for a service, among other
+    /// The app has finished starting. `plain` is false if it was started for files or for a service, among other
     /// things.
-    Launched { default: bool },
+    Launched { plain: bool },
 }
 
 type Callback = Box<dyn Fn(Heard)>;
@@ -80,6 +83,27 @@ fn service(command: Command, pasteboard: &NSPasteboard) {
     }
 }
 
+/// What the Apple event that started the app says, or `None` if no event did, as from a terminal. Only in
+/// `didFinishLaunching` is that event still the current one.
+///
+/// `NSApplicationLaunchIsDefaultLaunchKey` would be the obvious thing to ask instead. It was 0 for every start of this
+/// app, a plain `open` included (macOS 26.5.1), for no reason that is known.
+fn start_event() -> Option<StartEvent> {
+    let event = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent()?;
+    // SAFETY: NSAppleEventDescriptor's `eventClass` and `eventID` take nothing and return a four-character code, which
+    // is a `u32`.
+    let (class, id): (u32, u32) =
+        unsafe { (msg_send![&event, eventClass], msg_send![&event, eventID]) };
+    // SAFETY: `paramDescriptorForKeyword:` takes a four-character code and returns a descriptor or nil.
+    let data: Option<Retained<NSAppleEventDescriptor>> =
+        unsafe { msg_send![&event, paramDescriptorForKeyword: launch::PROPERTY_DATA] };
+    Some(StartEvent {
+        class,
+        id,
+        data: data.map(|data| data.enumCodeValue()),
+    })
+}
+
 define_class!(
     // SAFETY: NSObject asks nothing of its subclasses, and this one has no `Drop`.
     #[unsafe(super(NSObject))]
@@ -111,16 +135,9 @@ define_class!(
         }
 
         #[unsafe(method(didFinishLaunching:))]
-        fn did_finish_launching(&self, notification: &NSNotification) {
-            // SAFETY: a constant of AppKit's.
-            let key = unsafe { NSApplicationLaunchIsDefaultLaunchKey };
-            let default = notification
-                .userInfo()
-                .and_then(|info| info.objectForKey(key))
-                .and_then(|value| value.downcast::<NSNumber>().ok())
-                // Without the key, an ordinary start.
-                .is_none_or(|number| number.boolValue());
-            hand_on(Heard::Launched { default });
+        fn did_finish_launching(&self, _notification: &NSNotification) {
+            let plain = launch::plain_start(start_event());
+            hand_on(Heard::Launched { plain });
         }
     }
 );

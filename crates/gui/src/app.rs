@@ -298,8 +298,8 @@ impl Inner {
             .cloned()
     }
 
-    fn launched(self: &Rc<Self>, default: bool) {
-        if default {
+    fn launched(self: &Rc<Self>, plain: bool) {
+        if plain {
             self.show_first();
         }
     }
@@ -624,10 +624,10 @@ impl App {
         later(LAUNCH_SAID_WITHIN, Inner::show_first);
     }
 
-    /// The system has started the app. `default` is whether it was started only to be opened, not for files or for a
+    /// The system has started the app. `plain` is whether it was started only to be opened, not for files or for a
     /// service.
-    pub fn launched(&self, default: bool) {
-        self.0.launched(default);
+    pub fn launched(&self, plain: bool) {
+        self.0.launched(plain);
     }
 
     /// Opens a window on `paths`: an empty one for none, a list for several.
@@ -721,7 +721,7 @@ impl App {
                         heard(&request);
                         inner.request(request);
                     }
-                    crate::macos::Heard::Launched { default } => inner.launched(default),
+                    crate::macos::Heard::Launched { plain } => inner.launched(plain),
                 }
             });
             if let Err(why) = watching {

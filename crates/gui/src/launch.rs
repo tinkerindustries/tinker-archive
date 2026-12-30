@@ -59,9 +59,58 @@ pub fn read(arguments: impl IntoIterator<Item = OsString>, macos: bool) -> Launc
     Launch::Request(Request { command, paths })
 }
 
+/// `keyAEPropData`: the parameter of an opening event that says what kind of start it was.
+#[cfg(target_os = "macos")]
+pub(crate) const PROPERTY_DATA: u32 = u32::from_be_bytes(*b"prdt");
+
+/// What the Apple event that started a Mac app carries, as four-character codes.
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy)]
+pub(crate) struct StartEvent {
+    pub(crate) class: u32,
+    pub(crate) id: u32,
+    /// The value of [`PROPERTY_DATA`], if the event has that parameter.
+    pub(crate) data: Option<u32>,
+}
+
+/// Whether a Mac app was started only to be opened, so that its empty window can be shown at once. That is so for no
+/// event at all, and for `kAEOpenApplication` unless it says `keyAELaunchedAsServiceItem`. A start for documents
+/// (`kAEOpenDocuments`) or for a service is followed by what it is for, and so may any event be that is not known here.
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn plain_start(event: Option<StartEvent>) -> bool {
+    const CORE: u32 = u32::from_be_bytes(*b"aevt");
+    const OPEN_APPLICATION: u32 = u32::from_be_bytes(*b"oapp");
+    const AS_SERVICE: u32 = u32::from_be_bytes(*b"svit");
+    event.is_none_or(|event| {
+        (event.class, event.id) == (CORE, OPEN_APPLICATION) && event.data != Some(AS_SERVICE)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mac_start_is_plain_unless_something_is_to_follow() {
+        let code = |name: &[u8; 4]| u32::from_be_bytes(*name);
+        let event = |class, id, data: Option<&[u8; 4]>| {
+            Some(StartEvent {
+                class: code(class),
+                id: code(id),
+                data: data.map(code),
+            })
+        };
+        // Started from a terminal.
+        assert!(plain_start(None));
+        // Opened from the Finder, the Dock or `open`, and at login.
+        assert!(plain_start(event(b"aevt", b"oapp", None)));
+        assert!(plain_start(event(b"aevt", b"oapp", Some(b"lgit"))));
+        // For a service, for files, and for anything else.
+        assert!(!plain_start(event(b"aevt", b"oapp", Some(b"svit"))));
+        assert!(!plain_start(event(b"aevt", b"odoc", None)));
+        assert!(!plain_start(event(b"aevt", b"pdoc", None)));
+        assert!(!plain_start(event(b"GURL", b"oapp", None)));
+    }
 
     /// Names that look like options (check 33).
     const NAMES: [&str; 7] = [
