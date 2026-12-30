@@ -536,6 +536,11 @@ fn a_destination_says_whether_it_will_do() {
     assert!(info.writable);
     assert!(info.free.unwrap() > 0);
     assert!(!info.volume.unwrap().is_empty());
+    assert!(info.file_system.is_some());
+    assert_eq!(
+        info.file_system,
+        engine::check_destination(root.path()).file_system
+    );
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 
     let file = root.path().join("file");

@@ -27,7 +27,9 @@ use crate::state::{
 use crate::strings as s;
 use crate::text::{clean, clean_os, folder_text, path_text, split_name};
 use crate::tree::Kind;
-use crate::work::{About, Check, Checks, Done, Existing, Extract, SideCommand, selection_of};
+use crate::work::{
+    About, Check, Checks, Done, Existing, Extract, Shortage, SideCommand, selection_of,
+};
 use crate::{errors, estimate, model, ui};
 
 /// Listing that takes longer than this is said to be going on.
@@ -1263,7 +1265,7 @@ impl One {
     pub fn confirmed(&mut self, shell: &mut Shell) {
         match &mut self.job {
             Job::Running(run) if run.close_asked => run.close_asked = false,
-            Job::Asking(spec, Check::LowSpace { .. }) => {
+            Job::Asking(spec, Check::LowSpace(_)) => {
                 let start = Some(spec.base.clone());
                 self.job = Job::Idle;
                 shell.act(Action::PickFolder(PickFor::Elsewhere, start));
@@ -1297,7 +1299,7 @@ impl One {
                 run.cancel();
             }
             Job::Asking(..) => {
-                if let Job::Asking(mut spec, Check::LowSpace { .. }) =
+                if let Job::Asking(mut spec, Check::LowSpace(_)) =
                     std::mem::replace(&mut self.job, Job::Idle)
                 {
                     // `Try anyway`.
@@ -1412,14 +1414,18 @@ impl One {
     }
 }
 
+pub(super) fn low_space(short: &Shortage) -> Preflight {
+    Preflight::LowSpace {
+        disk: clean(&short.disk).0,
+        needed: short.needed,
+        free: short.free,
+    }
+}
+
 /// The question before writing, as the sheet puts it.
 fn preflight(shell: &Shell, check: &Check) -> Option<Preflight> {
     match check {
-        Check::LowSpace { disk, needed, free } => Some(Preflight::LowSpace {
-            disk: clean(disk).0,
-            needed: *needed,
-            free: *free,
-        }),
+        Check::LowSpace(short) => Some(low_space(short)),
         Check::Clash {
             files,
             others,

@@ -111,6 +111,9 @@ pub struct DestinationInfo {
     /// A name for the disk it is on, such as `Data (D:)`, `Macintosh HD` or the
     /// folder a Linux file system is mounted on.
     pub volume: Option<String>,
+    /// The same for two folders on one file system. It means nothing else, and
+    /// is not the same from one start of the computer to the next.
+    pub file_system: Option<u64>,
 }
 
 /// Looks at a folder to extract into. It makes and removes an empty file to see
@@ -125,10 +128,12 @@ pub fn check_destination(folder: &Path) -> DestinationInfo {
     if !existing.is_dir() {
         return DestinationInfo::default();
     }
+    let (volume, file_system) = volume_of(existing);
     DestinationInfo {
         writable: probe(existing).is_ok(),
         free: free_space(existing),
-        volume: volume_name(existing),
+        volume,
+        file_system,
     }
 }
 
@@ -154,7 +159,7 @@ fn probe(folder: &Path) -> io::Result<()> {
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
-fn volume_name(folder: &Path) -> Option<String> {
+fn volume_of(folder: &Path) -> (Option<String>, Option<u64>) {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
 
@@ -164,17 +169,19 @@ fn volume_name(folder: &Path) -> Option<String> {
     // standard library has nothing about volumes.
     let done = unsafe { GetVolumePathNameW(name.as_ptr(), root.as_mut_ptr(), root.len() as u32) };
     if done == 0 {
-        return None;
+        return (None, None);
     }
     let mut label = [0u16; 261];
+    let mut serial = 0u32;
     // SAFETY: `root` now holds a NUL-terminated path, `label` is as long as it
-    // is said to be, and what is not asked for may be null.
+    // is said to be, `serial` is a valid place for the answer, and what is not
+    // asked for may be null.
     let labelled = unsafe {
         GetVolumeInformationW(
             root.as_ptr(),
             label.as_mut_ptr(),
             label.len() as u32,
-            std::ptr::null_mut(),
+            &mut serial,
             std::ptr::null_mut(),
             std::ptr::null_mut(),
             std::ptr::null_mut(),
@@ -192,11 +199,20 @@ fn volume_name(folder: &Path) -> Option<String> {
     } else {
         String::new()
     };
-    Some(if label.is_empty() {
+    let name = if label.is_empty() {
         root.to_owned()
     } else {
         format!("{label} ({root})")
-    })
+    };
+    (Some(name), (labelled != 0).then_some(u64::from(serial)))
+}
+
+#[cfg(unix)]
+fn volume_of(folder: &Path) -> (Option<String>, Option<u64>) {
+    use std::os::unix::fs::MetadataExt;
+
+    let device = fs::metadata(folder).ok().map(|metadata| metadata.dev());
+    (volume_name(folder), device)
 }
 
 /// External and network disks are mounted in `/Volumes` under their names. The
@@ -230,6 +246,6 @@ fn volume_name(folder: &Path) -> Option<String> {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn volume_name(_: &Path) -> Option<String> {
-    None
+fn volume_of(_: &Path) -> (Option<String>, Option<u64>) {
+    (None, None)
 }

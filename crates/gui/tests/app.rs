@@ -9,15 +9,16 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Gate, Harness, gated_opener, press, real_opener, shortcut, slow_list_opener, type_text,
+    Gate, Harness, claiming_opener, gated_opener, press, real_opener, shortcut, slow_list_opener,
+    type_text,
 };
 use i_slint_backend_testing::ElementHandle;
-use slint::platform::Key;
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
 use tinker_archive_core::Limit;
 use tinker_archive_gui::dragout::DragEnd;
 use tinker_archive_gui::settings::Settings;
-use tinker_archive_gui::state::{BatchStage, JobQuestion, Stage, WindowState};
+use tinker_archive_gui::state::{BatchStage, JobQuestion, Preflight, Stage, WindowState};
 use tinker_archive_gui::ui;
 use tinker_archive_testkit::sevenz::{Coding, SevenZ};
 use tinker_archive_testkit::tar::Tar;
@@ -166,6 +167,20 @@ fn the_password_sheet_takes_the_keyboard_and_says_when_it_was_wrong() {
     h.settle();
     assert_eq!(asked.get(), 1);
 
+    // A click beside the field leaves the keyboard where it is.
+    let sheet = ElementHandle::find_by_element_id(&window, "Sheet::panel")
+        .next()
+        .expect("the sheet");
+    let corner = sheet.absolute_position();
+    let position = slint::LogicalPosition::new(corner.x + 6.0, corner.y + 6.0);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        window.window().dispatch_event(event);
+    }
+
     type_text(&window, "pw");
     press(&window, Key::Return);
     h.finished();
@@ -254,6 +269,67 @@ fn several_archives_are_extracted_one_after_another() {
     assert_eq!(window.get_label().facts, "Extracted 2 of 2 archives");
     assert_eq!(h.read("trip/a.txt"), "alpha");
     assert_eq!(h.read("only.txt"), "x");
+}
+
+/// Two archives that say they unpack to far more than any disk has, after `Extract all`.
+fn without_room() -> (Harness, ui::AppWindow) {
+    let h = Harness::with_opener(claiming_opener(u64::MAX / 8));
+    let first = h.file("trip.zip", trip());
+    let second = h.file("one.zip", Zip::new().file("only.txt", "x").finish());
+    let window = h.open(&[&first, &second]);
+    h.wait_batch("both listings", |stage| {
+        matches!(stage, BatchStage::Ready { files: 3, .. })
+    });
+    h.settle();
+    window.invoke_primary();
+    h.wait_batch("the question", asks_about_room);
+    h.settle();
+    assert_eq!(window.get_sheet(), ui::SheetKind::Notice);
+    (h, window)
+}
+
+fn asks_about_room(stage: &BatchStage) -> bool {
+    matches!(
+        stage,
+        BatchStage::Ready {
+            question: Some(Preflight::LowSpace { .. }),
+            ..
+        }
+    )
+}
+
+#[test]
+fn several_archives_without_room_are_asked_about_before_any_is_written() {
+    let (h, window) = without_room();
+    assert!(!h.exists("trip") && !h.exists("only.txt"));
+
+    window.invoke_sheet_dismissed();
+    h.wait_batch("no question", |stage| !asks_about_room(stage));
+    h.settle();
+    assert_eq!(window.get_sheet(), ui::SheetKind::None);
+    assert!(!h.exists("trip") && !h.exists("only.txt"));
+
+    // It asks again, and `Try anyway` believes the reader.
+    window.invoke_primary();
+    h.wait_batch("the question", asks_about_room);
+    window.invoke_sheet_other_clicked();
+    h.wait_batch("the job", |stage| matches!(stage, BatchStage::Done { .. }));
+    assert_eq!(h.read("trip/a.txt"), "alpha");
+    assert_eq!(h.read("only.txt"), "x");
+}
+
+#[test]
+fn another_folder_is_chosen_for_several_archives_without_room() {
+    let (h, window) = without_room();
+    let other = h.folder.path().join("other");
+    fs::create_dir(&other).expect("made");
+    *h.answers.folder.borrow_mut() = Some(other.clone());
+    window.invoke_sheet_confirmed();
+    h.wait_batch(
+        "the other folder",
+        |stage| matches!(stage, BatchStage::Ready { to: Some(to), question: None, .. } if to.path.parent.ends_with("other")),
+    );
+    assert!(!h.exists("trip") && !h.exists("other/trip"));
 }
 
 #[test]

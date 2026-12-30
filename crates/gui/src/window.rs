@@ -593,6 +593,11 @@ impl Controller {
                 Content::Many(many) => many.base_found(&mut self.shell, archive, folder),
                 Content::Empty => {}
             },
+            Message::Space { asked, short } => {
+                if let Content::Many(many) = &mut self.content {
+                    many.space_checked(&mut self.shell, asked, short);
+                }
+            }
             Message::Switched(done) => self.switched(done),
             Message::Discarded(discarded) => match &mut self.content {
                 Content::One(one) => one.discarded(&mut self.shell, discarded),

@@ -95,8 +95,9 @@ export component Sheet inherits Rectangle {
     FocusScope {
         accessible-role: region;
         accessible-label: root.label;
-        // Handles `Esc` for what is inside, without being a tab stop of its own.
+        // Handles `Esc` for what is inside. The keyboard stays with the field or button that has it.
         focus-on-tab-navigation: false;
+        focus-on-click: false;
         key-pressed(e) => {
             if e.text == Key.Escape { root.dismissed(); return accept; }
             return reject;

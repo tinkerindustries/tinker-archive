@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{Gate, Harness, gated_opener, press, type_text};
+use common::{Gate, Harness, claiming_opener, gated_opener, press, type_text};
 use i_slint_backend_testing::mock_elapsed_time;
 use slint::ComponentHandle;
 use slint::platform::Key;
@@ -201,6 +201,26 @@ fn a_clash_keeps_the_small_window_until_it_is_answered() {
     after(&h, 800);
     assert!(h.app.windows().is_empty());
     assert_eq!(h.read("a.txt"), "alpha");
+}
+
+#[test]
+fn several_archives_without_room_keep_the_small_window_until_it_is_answered() {
+    let h = Harness::with_opener(claiming_opener(u64::MAX / 8));
+    let first = h.file("first.zip", pair("alpha"));
+    let second = h.file("second.zip", pair("beta"));
+    ask(&h, Command::ExtractTo, &[&first, &second]);
+    gather();
+    let window = h.window(0);
+    until(&h, "the question", || {
+        window.get_sheet() == ui::SheetKind::Notice
+    });
+    assert!(window.window().is_visible());
+    assert!(!h.exists("first") && !h.exists("second"));
+
+    window.invoke_sheet_dismissed();
+    after(&h, 2000);
+    until(&h, "the window to go", || h.app.windows().is_empty());
+    assert!(!h.exists("first") && !h.exists("second"));
 }
 
 #[test]
