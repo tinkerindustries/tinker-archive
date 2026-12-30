@@ -3,15 +3,16 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use common::{Harness, press};
 use i_slint_backend_testing::ElementHandle;
-use slint::platform::Key;
-use slint::{ComponentHandle, LogicalSize};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
+use slint::{ComponentHandle, LogicalPosition, LogicalSize};
 use tinker_archive_gui::integrate::{FileManager, Integration, Note, Status, Switch};
 use tinker_archive_gui::ui;
 
@@ -184,6 +185,68 @@ fn each_box_applies_at_once_and_says_what_it_should() {
     assert!(!ticked(&window, HERE) && ticked(&window, FOLDER));
 }
 
+/// A press and a release of the pointer, `along` from the left of the row of that name and half way down it. A negative
+/// `along` is from its right.
+fn point(window: &ui::AppWindow, label: &str, along: f32) {
+    let row = element(window, label).unwrap_or_else(|| panic!("no {label}"));
+    let (at, size) = (row.absolute_position(), row.size());
+    let along = if along < 0.0 {
+        size.width + along
+    } else {
+        along
+    };
+    let position = LogicalPosition::new(at.x + along, at.y + size.height / 2.0);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerMoved { position },
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        window.window().dispatch_event(event);
+    }
+}
+
+/// A row is a box or a button, 16 wide, then 9 of space, then its words.
+#[test]
+fn the_words_beside_a_box_or_a_button_work_as_it_does() {
+    let h = Harness::new();
+    let entries = Entries::with(explorer());
+    let window = settings(&h, Some(&entries));
+    let changed = |count: usize| {
+        h.wait("the change", |_| entries.changes().len() >= count);
+        h.settle();
+        assert_eq!(entries.changes().len(), count);
+    };
+
+    // The words, the box itself, and the space between them: once each.
+    for (done, along) in [60.0, 8.0, 20.0].into_iter().enumerate() {
+        point(&window, HERE, along);
+        changed(done + 1);
+        assert_eq!(ticked(&window, HERE), done % 2 == 0, "at {along}");
+    }
+    // Far to the right of the words there is nothing.
+    point(&window, HERE, -4.0);
+    h.settle();
+    assert_eq!(entries.changes().len(), 3);
+    assert!(ticked(&window, HERE));
+
+    const ASK: &str = "Ask me each time";
+    point(&window, ASK, -4.0);
+    h.settle();
+    assert!(!ticked(&window, ASK), "far to the right");
+    point(&window, ASK, 60.0);
+    h.settle();
+    assert!(ticked(&window, ASK), "on the words");
+
+    // In a window this small the sheet scrolls, and a press is held back to see whether it starts a scroll.
+    window.window().set_size(LogicalSize::new(400.0, 300.0));
+    h.turn();
+    const BESIDE: &str = "The folder the archive is in";
+    assert!(!ticked(&window, BESIDE));
+    point(&window, BESIDE, 60.0);
+    h.wait("the words in a scrolled sheet", |_| ticked(&window, BESIDE));
+}
+
 #[test]
 fn a_box_is_ticked_with_the_keyboard() {
     let h = Harness::new();
@@ -267,27 +330,64 @@ fn with_no_file_manager_and_a_package_there_is_no_section() {
     assert_eq!(window.get_shell_heading(), "");
 }
 
-/// The note under the boxes comes and goes, and each time the sheet says its height once. It once went on saying it
-/// for ever: the window could not be made shorter, and the app was never idle.
+/// The note under the boxes comes and goes, and each time the sheet says once what height it needs with what it then
+/// holds. It once went on saying it for ever, so that the window could not be made shorter; and then said the height it
+/// had needed before.
 #[test]
-fn a_note_that_comes_or_goes_asks_for_the_height_once() {
+fn a_note_that_comes_or_goes_asks_for_the_new_height_once() {
     let h = Harness::new();
     let entries = Entries::with(explorer());
     let window = settings(&h, Some(&entries));
-    let asked = Rc::new(Cell::new(0));
-    let count = asked.clone();
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let heard = said.clone();
     // In place of what makes the window taller.
-    window.on_sheet_wants(move |_| count.set(count.get() + 1));
+    window.on_sheet_wants(move |height| heard.borrow_mut().push(height));
+    // What the sheet needs as it stands: it says so when it opens.
+    let needs = || {
+        window.invoke_sheet_dismissed();
+        h.settle();
+        said.borrow_mut().clear();
+        window.invoke_open_settings();
+        h.settle();
+        let heights = said.borrow().clone();
+        assert_eq!(heights.len(), 1, "as it opens");
+        heights[0]
+    };
+    let without = needs();
 
     let shown = "Windows 11 shows these under Show more options.";
+    let mut heights = Vec::new();
     for (note, what) in [(shown, "the note"), ("", "the note to go")] {
-        let before = asked.get();
+        said.borrow_mut().clear();
         click(&window, HERE);
-        h.wait(what, |_| window.get_shell_note() == note);
+        // As between two frames of a real window: the app's own messages are taken, and Slint's timers and change
+        // handlers run, but nothing that is under an `if` gets built before the timer has fired.
+        let started = Instant::now();
+        while window.get_shell_note() != note {
+            h.app.pump();
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "waited for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        slint::platform::update_timers_and_animations();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(2));
         h.settle();
         h.settle();
-        assert_eq!(asked.get() - before, 1, "waiting for {what}");
+        let asked = said.borrow().clone();
+        assert_eq!(asked.len(), 1, "waiting for {what}: {asked:?}");
+        heights.push((asked[0], needs()));
     }
+    let [(said_with, with), (said_after, after)] = heights[..] else {
+        unreachable!("two turns of the loop");
+    };
+    assert_eq!(said_with, with, "with the note, against {without} without");
+    assert_eq!(said_after, after, "without the note, against {with} with");
+    assert!(
+        with > without && after == without,
+        "{without} {with} {after}"
+    );
 }
 
 /// The window grows to fit the sheet. One the user has made smaller scrolls, and follows the keyboard.

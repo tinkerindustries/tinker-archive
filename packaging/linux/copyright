@@ -1,0 +1,12 @@
+Format: https://www.debian.org/doc/packaging-manuals/copyright-format/1.0/
+Upstream-Name: tinker-archive
+Source: https://github.com/tinkerindustries/tinker-archive
+Comment: The programs are tinker-archive's own code, under the MIT licence, with others' code built in. Every part's
+ licence is in THIRD-PARTY-NOTICES.txt beside this file, and UnRAR's also in UnRAR-LICENSE.md. Reading RAR uses the
+ UnRAR source, which is not free software: among other things it may not be used to make a RAR compressor. Slint is
+ used under the Slint Royalty-free Licence 2.0.
+
+Files: *
+Copyright: 2026 the tinker-archive authors
+License: Expat
+ See THIRD-PARTY-NOTICES.txt, whose first text is the licence of this program with its copyright line.

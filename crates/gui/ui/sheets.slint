@@ -330,20 +330,34 @@ export component SettingsSheet inherits Sheet {
         RadioRow { text: Words.show-and-close; checked: root.after == 1; chosen => { root.after = 1; root.changed-settings(); } }
     }
     if root.shell-heading != "": VerticalLayout {
-        spacing: 9px;
         padding-top: 6px;
-        Section { text: root.shell-heading; }
-        if root.shell-offer: HorizontalLayout {
-            spacing: 10px;
-            CheckRow { horizontal-stretch: 1; text: Words.offer-opening; checked <=> root.shell-open; toggled => { root.shell-changed(); } }
-            if root.shell-defaults && root.shell-open: PushButton { height: 28px; text: Words.default-apps; clicked => { root.open-default-apps(); } }
-        }
-        if root.shell-commands: VerticalLayout {
+        VerticalLayout {
             spacing: 9px;
-            CheckRow { text: Words.here-in-menu; checked <=> root.shell-here; toggled => { root.shell-changed(); } }
-            CheckRow { text: Words.folder-in-menu; checked <=> root.shell-folder; toggled => { root.shell-changed(); } }
+            Section { text: root.shell-heading; }
+            if root.shell-offer: HorizontalLayout {
+                spacing: 10px;
+                CheckRow { horizontal-stretch: 1; text: Words.offer-opening; checked <=> root.shell-open; toggled => { root.shell-changed(); } }
+                if root.shell-defaults && root.shell-open: PushButton { height: 28px; text: Words.default-apps; clicked => { root.open-default-apps(); } }
+            }
+            if root.shell-commands: VerticalLayout {
+                spacing: 9px;
+                CheckRow { text: Words.here-in-menu; checked <=> root.shell-here; toggled => { root.shell-changed(); } }
+                CheckRow { text: Words.folder-in-menu; checked <=> root.shell-folder; toggled => { root.shell-changed(); } }
+            }
         }
-        if root.shell-note != "": Text { text: root.shell-note; font-size: Theme.small-size; color: Theme.ink-muted; wrap: word-wrap; }
+        // Always there, and of no height without a note. Under an `if` it would be built only when the window next
+        // draws, after the sheet has been asked for its height: that would be the height with the note before.
+        VerticalLayout {
+            padding-top: root.shell-note != "" ? 9px : 0px;
+            Text {
+                visible: root.shell-note != "";
+                height: root.shell-note != "" ? self.preferred-height : 0px;
+                text: root.shell-note;
+                font-size: Theme.small-size;
+                color: Theme.ink-muted;
+                wrap: word-wrap;
+            }
+        }
     }
     cancel: Words.close;
     cancelled => { root.dismissed(); }
