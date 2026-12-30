@@ -78,7 +78,9 @@ export component Sheet inherits Rectangle {
     // Says that height once the sheet has been laid out: before that, wrapped text is not measured. Not said again
     // when the window changes, so that a window the user makes smaller stays smaller and the sheet scrolls.
     callback wants(length);
-    public function ask-again() { measure.restart(); }
+    // Not `restart()`: that runs the timer and leaves `running` false, so that `stop()` changes nothing and the height
+    // is said for ever.
+    public function ask-again() { measure.start(); }
     measure := Timer {
         interval: 1ms;
         triggered => {

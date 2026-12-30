@@ -3,7 +3,9 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::io;
+use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use common::{Harness, press};
@@ -263,6 +265,29 @@ fn with_no_file_manager_and_a_package_there_is_no_section() {
     let entries = Entries::with(Status::default());
     let window = settings(&h, Some(&entries));
     assert_eq!(window.get_shell_heading(), "");
+}
+
+/// The note under the boxes comes and goes, and each time the sheet says its height once. It once went on saying it
+/// for ever: the window could not be made shorter, and the app was never idle.
+#[test]
+fn a_note_that_comes_or_goes_asks_for_the_height_once() {
+    let h = Harness::new();
+    let entries = Entries::with(explorer());
+    let window = settings(&h, Some(&entries));
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    // In place of what makes the window taller.
+    window.on_sheet_wants(move |_| count.set(count.get() + 1));
+
+    let shown = "Windows 11 shows these under Show more options.";
+    for (note, what) in [(shown, "the note"), ("", "the note to go")] {
+        let before = asked.get();
+        click(&window, HERE);
+        h.wait(what, |_| window.get_shell_note() == note);
+        h.settle();
+        h.settle();
+        assert_eq!(asked.get() - before, 1, "waiting for {what}");
+    }
 }
 
 /// The window grows to fit the sheet. One the user has made smaller scrolls, and follows the keyboard.
