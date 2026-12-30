@@ -119,8 +119,12 @@ While files are held over a window, the whole window becomes the target
 ([picture](gui/png/02-drop-light.png)): `Open Iceland trip.zip`, or `Open 4 archives`. There is no smaller drop zone,
 because the drop event has no position. The extension is not checked: detection is by content, after the drop.
 
-On Wayland there is no drop ([section 21](#21-what-slint-can-do)). The empty window then says `Open an archive` instead
-of `Drop an archive here`. Never invite a drop that cannot work.
+Drops work on Windows, macOS, X11 and Wayland ([section 21](#21-what-slint-can-do)). A Wayland compositor may have no
+drag and drop. The empty window then says `Open an archive` instead of `Drop an archive here`. Never invite a drop that
+cannot work.
+
+On Linux the other program may give its list of files only at the drop. The window then shows nothing while they are held
+over it.
 
 **Listing that needs the whole file** ([picture](gui/png/06-reading-light.png)). A tar.gz has no index.
 
@@ -381,7 +385,7 @@ Dragging is a shortcut. **It is never the only way to do something**: the main b
 |---|---|
 | Windows | Yes, with the `drag` crate |
 | macOS | Yes, with the `drag` crate |
-| Linux | No |
+| Linux | Yes, with code of our own: [`dnd.rs`](../../crates/gui/src/dnd.rs) |
 
 On a Mac the drag starts and the app carries on. No real drag has been tried there by hand.
 
@@ -401,6 +405,20 @@ On a Mac the drag starts and the app carries on. No real drag has been tried the
   drag ends.
 - **macOS: no detour.** Call `drag::start_drag` from Slint: timers and drawing carry on. Start it only while the button
   is down. A session started without it did not end by itself, and quitting waits for the drag to end ([report](gui-spike.md#2-and-4-dragging-out)).
+- **Every system: start from a timer of no length.** Slint is then done with the move that began the drag. The system keeps
+  the button's release to itself, so the app tells Slint that the pointer has left. Slint forgets the press only if it is
+  not in the middle of a move.
+- **Linux offers `text/uri-list` and nothing else.** File managers take that. A target in a sandbox that cannot see the
+  temporary folder cannot read the files: that needs the document portal, which the app does not use.
+- **X11:** the app is an XDND source on a connection and a thread of its own. winit's connection holds the pointer while
+  the button is down, so the thread asks the server where the pointer is. `Escape` cancels. The list must fit in one
+  request to the server, and a longer one fails the drag. The pointer keeps its shape.
+- **Wayland:** the drag starts on winit's connection, from an event queue of our own, because the compositor wants the
+  serial of the press. The compositor draws the picture and decides whether `Escape` cancels.
+- **Wayland has one data device for the clipboard and for drags.** With two, GNOME's compositor tells the newest about a
+  drag and KDE's the oldest. Slint's clipboard makes one of its own, so
+  [`crates/smithay-clipboard`](../../crates/smithay-clipboard/src/lib.rs) takes the place of the crate that Slint uses.
+  After an update of Slint, check that it still uses that crate.
 - A button held through staging into a real drag has not been tried by hand
   ([report](gui-spike.md#hand-tests)). If it does not work, use the `Drag again` path every time.
 - Over 1 GB unpacked, or unknown: do not stage. Facts: `Too large to drag. Press Extract instead.`
@@ -762,8 +780,8 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 | Settings | `Settings…` | `Settings…`, in the app menu | `Settings…` |
 | Last window closed | Exits | Exits | Exits |
 | Case of buttons and menus | Sentence case | Sentence case | Sentence case |
-| Drop in | Yes | Yes | X11 only |
-| Drag out | Yes | Yes, not tried by hand | No |
+| Drop in | Yes | Yes | Yes. On Wayland, if the compositor has drag and drop |
+| Drag out | Yes | Yes, not tried by hand | As drop in |
 | Shell commands | Explorer menu | Finder, under `Services` | Nautilus, Dolphin, Nemo, Thunar |
 
 - **The title bar is always the system's.** No custom one: it costs snapping, accessibility and window-menu behaviour,
@@ -993,7 +1011,8 @@ screen. The spike's script and its timings have run on macOS.
 | Need | Finding | Status |
 |---|---|---|
 | Files dropped in | Slint's `DropArea` does **not** receive system drops on the winit backend, only on Qt. But `winit` reports `HoveredFile` and `DroppedFile`, and Slint passes them on through `Window::on_winit_window_event`, behind the `unstable-winit-030` feature. One event per file, no position. A zero-length timer started at the first one runs after the last | Ran on Windows and macOS: 1 and 20 files, from a program |
-| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing | Ran on Linux under Xwayland: 1 and 20 files from a second X11 client. Not tried from a file manager |
+| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing, so the app does it ([section 8](#8-dragging-out)) | Ran on X11 with openbox, and on sway 1.9, Mutter 46 and KWin 5.27 without a screen: 1 and 20 files from GTK 3, GTK 4, Qt 5 and Qt 6, and from file managers. No full GNOME or KDE session was tried, nor KWin 6 |
+| Dragging out on Linux | Neither Slint's winit backend nor the `drag` crate can, so the app does it ([section 8](#8-dragging-out)) | Ran on the same four, to the same programs. PCManFM on Wayland copies the files of its first drag again at each later one, whichever program they come from |
 | Files dragged out | Slint: Qt backend only. The winit backend needs winit 0.31, which is in beta | Confirmed in source and in Slint issue 1967 |
 | `drag` crate 2.2.0 | MIT or Apache-2.0. Windows and macOS from a winit window. Linux needs a GTK window, so it cannot be used. **The files must exist before the drag starts.** On Windows it must be started outside winit's handler, and only a cancelled result means nothing was taken ([section 8](#8-dragging-out)) | Ran on Windows and macOS without a button held |
 | Virtual list | `ListView` creates only visible rows | Ran: the last of 100,000 and of 1,000,000 rows of 30px were placed correctly at 1.5x, in 0.19s including start. Scrolling 100,000 was measured in the [spike](gui-spike.md#5-scrolling-100000-rows). One inserted range above the view can move it ([section 7](#7-browsing-and-picking)) |
@@ -1091,15 +1110,15 @@ W, M and L are Windows, macOS and Linux. "Auto" can be a test without a screen.
 | 4 | One top-level item lands directly. Several land in a folder named after the archive. The label said so before | W | yes |
 | 5 | Extracting the same archive twice gives `name` and `name (1)` with no question. `Use that one` asks once | W | yes |
 | 6 | An archive in a read-only folder, or in the temporary folder, goes to Downloads | W M L | yes |
-| 7 | Drop one, then four archives. Drop a folder. Drop while a job runs | W M, L on X11 | |
-| 8 | On Wayland, no text mentions dropping | L | |
+| 7 | Drop one, then four archives. Drop a folder. Drop while a job runs | W M, L on X11 and Wayland | |
+| 8 | On a Wayland compositor without drag and drop, no text mentions dropping | L | |
 | 9 | A 10 GB tar.gz: the first rows within 1 second, and the window never freezes | W | |
 | 10 | `Extract all` during that listing starts within 1 second, and the archive is read once | W | |
 | 11 | 100,000 entries meet the targets in section 7 | W | partly |
 | 12 | Select in two folders, search, select more, extract: exactly those, with the paths of section 4 | W | yes |
 | 13 | A folder with some items deselected shows a dash, and extracts the right files | W | yes |
 | 14 | Double-clicking a file extracts it and starts nothing | W | yes |
-| 15 | Drag 1 file and 3 items to Explorer or Finder. They have the download mark | W M | |
+| 15 | Drag 1 file and 3 items to Explorer, Finder or a Linux file manager. On Windows and macOS they have the download mark | W M L | |
 | 16 | With dragging turned off in a build, every other check still passes | W | |
 | 17 | Clash: each answer gives the right files. `Keep both` has focus | W | yes |
 | 18 | Cancel leaves no unfinished file. `Delete those files` leaves the folder as it was, including files that were there before | W M L | yes |

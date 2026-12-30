@@ -1,0 +1,23 @@
+[package]
+name = "smithay-clipboard"
+description = "Tinker Archive's clipboard and drag and drop on Wayland, in place of the crate of this name that Slint uses."
+# What Slint asks for: see the `patch` in the workspace's Cargo.toml.
+version = "0.7.3"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+# All are versions that winit already brings.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# MIT.
+wayland-client = { version = "0.31", features = ["system"] }
+# Only for `dlopen`: a program that also runs on X11 cannot be linked to libwayland.
+wayland-backend = { version = "0.3", features = ["dlopen"] }
+wayland-protocols = { version = "0.32", features = ["client", "unstable"] }
+# MIT or Apache-2.0.
+rustix = { version = "1", features = ["event", "fs"] }
+
+[lints]
+workspace = true

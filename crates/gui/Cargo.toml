@@ -83,11 +83,24 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Dragging in and out where winit cannot (docs/design/gui.md, sections 3 and 8). MIT or Apache-2.0, in the versions that
+# winit already brings.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Ours: see the workspace's Cargo.toml.
+smithay-clipboard = { version = "0.7", path = "../smithay-clipboard" }
+x11rb = { version = "0.13", features = ["shape"] }
+rustix = { version = "1", features = ["event", "system"] }
+percent-encoding = "2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 drag = "=2.2.0"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
+
+# The tests of the Linux code that needs no Linux.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+percent-encoding = "2"
 
 [build-dependencies]
 slint-build = "=1.19.1"

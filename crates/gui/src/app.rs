@@ -584,6 +584,21 @@ fn to_front(window: &Window) {
     });
 }
 
+/// Files over or on the window that has the Wayland `surface`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn dropped_on(surface: usize, event: DropEvent) {
+    let Some(app) = CURRENT.with(|current| current.borrow().upgrade()) else {
+        return;
+    };
+    let windows = app.windows.borrow().clone();
+    let window = windows
+        .iter()
+        .find(|window| crate::dnd::has_surface(window.ui.window(), surface));
+    if let Some(window) = window {
+        window.dropped(event);
+    }
+}
+
 impl App {
     pub fn new(config: Config) -> Self {
         Self::with_mailbox(config, Mailbox::default())

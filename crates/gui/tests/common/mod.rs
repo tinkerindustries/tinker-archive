@@ -43,13 +43,15 @@ struct Drags(Rc<Answers>);
 impl DragOut for Drags {
     fn start(
         &self,
-        _: &slint::Window,
+        window: &slint::Window,
         files: Vec<PathBuf>,
         picture: Vec<u8>,
         done: Box<dyn FnOnce(DragEnd)>,
     ) {
         assert!(picture.starts_with(b"\x89PNG"), "no picture");
         self.0.dragged.borrow_mut().push(files);
+        // The system keeps the release to itself.
+        window.dispatch_event(WindowEvent::PointerExited);
         // As the system does, not before this returns.
         let end = self.0.drag_end.get().unwrap_or(DragEnd::Dropped);
         slint::Timer::single_shot(Duration::ZERO, move || done(end));

@@ -159,7 +159,8 @@ component EntryLine inherits Rectangle {
             }
         }
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) && e.button == PointerEventButton.left {
+            // A cancel names no button. The system's drag ends the press with one.
+            if e.kind == PointerEventKind.cancel || (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
                 root.released(root.moved-away);
                 root.moved-away = false;
             }

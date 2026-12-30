@@ -36,6 +36,8 @@ pub mod text;
 mod textsize;
 pub mod tree;
 
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
+mod dnd;
 pub mod dragout;
 mod drop;
 mod errors;

@@ -378,7 +378,16 @@ impl Window {
                 files,
                 name,
                 folder,
-            } => self.start_drag(&app, files, &name, folder),
+            } => {
+                // Slint may be in the middle of the move that this began with. A press that ends before it has done
+                // with that is not over for it.
+                let window = Rc::downgrade(self);
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(window) = window.upgrade() {
+                        window.start_drag(&app, files, &name, folder);
+                    }
+                });
+            }
         }
     }
 
@@ -1084,7 +1093,8 @@ impl Controller {
     fn row_dragged(&mut self, row: i32) {
         let Some(row) = Self::row(row) else { return };
         self.click = None;
-        if self.shell.app.config.dragger.is_none() || !self.may_select() {
+        let dragger = self.shell.app.config.dragger.as_ref();
+        if dragger.is_none_or(|dragger| !dragger.available()) || !self.may_select() {
             return;
         }
         if !self.shell.model.ticked(row) {

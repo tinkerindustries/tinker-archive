@@ -1182,6 +1182,42 @@ fn dragged_rows_are_extracted_to_a_folder_of_their_own_and_carried_from_there() 
 }
 
 #[test]
+fn one_drag_after_another_starts_although_no_release_is_heard() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    let spoken = window.get_rows().row_data(2).unwrap().spoken;
+    let row = ElementHandle::find_by_accessible_label(&window, &spoken)
+        .next()
+        .expect("the row is on screen");
+    let (at, size) = (row.absolute_position(), row.size());
+    let place = |along: f32| {
+        slint::LogicalPosition::new(at.x + size.width * along, at.y + size.height / 2.0)
+    };
+    // The first is staged and starts later. The others start with the move.
+    for count in 1..=3 {
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved {
+                position: place(0.3),
+            },
+            WindowEvent::PointerPressed {
+                position: place(0.3),
+                button,
+            },
+            WindowEvent::PointerMoved {
+                position: place(0.6),
+            },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        h.wait("the drag", |_| h.answers.dragged.borrow().len() == count);
+        h.settle();
+    }
+}
+
+#[test]
 fn a_staging_folder_that_nothing_took_from_goes_with_the_window() {
     let h = Harness::new();
     let archive = h.file("trip.zip", trip());

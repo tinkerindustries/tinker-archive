@@ -114,8 +114,10 @@ pub fn largest_screen_pixels() -> Option<u64> {
     system::largest_screen_pixels()
 }
 
-/// Whether files can be dropped on the window at all: not on Wayland.
+/// Whether files can be dropped on a window: not on Wayland if the compositor has no drag and drop.
 pub fn can_drop() -> bool {
-    !(cfg!(all(unix, not(target_os = "macos")))
-        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()))
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::dnd::can_drop();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    true
 }
