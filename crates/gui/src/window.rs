@@ -23,6 +23,7 @@ use tinker_archive_core::Resolution;
 use crate::app::Inner;
 use crate::dragout::DragEnd;
 use crate::drop::DropEvent;
+use crate::integrate::Switch;
 use crate::model::{Move, RowsModel};
 use crate::settings::{After, ExtractTo};
 use crate::single::Command;
@@ -34,7 +35,7 @@ use crate::work::{
     About, Inbox, Message, Outbox, Remembered, SideCommand, TreeCommand, mailbox, side_thread,
     tree_thread,
 };
-use crate::{label, ui};
+use crate::{errors, label, ui};
 
 use self::many::Many;
 use self::one::One;
@@ -215,6 +216,12 @@ pub(crate) struct Controller {
     inbox: Inbox,
     /// Settings or About, over whatever else there is.
     overlay: Option<ui::SheetKind>,
+    /// The file manager's boxes as last set: Open, Here, Folder.
+    boxes: [bool; 3],
+    /// Changes to them that have not come back yet.
+    switching: u32,
+    /// Why the last of them failed, until the sheet is opened again.
+    switch_failure: Option<String>,
     dropping: Option<String>,
     folder_dropped: bool,
     sort: Sort,
@@ -286,6 +293,9 @@ impl Window {
                     content: Content::Empty,
                     inbox,
                     overlay: None,
+                    boxes: [false; 3],
+                    switching: 0,
+                    switch_failure: None,
                     dropping: None,
                     folder_dropped: false,
                     sort: Sort::default(),
@@ -513,6 +523,8 @@ impl Window {
         on!(on_show_licences, |c| c.shell.act(Action::ShowLicences));
         on!(on_setting_changed, |c, extract_to, after| c
             .setting_changed(extract_to, after));
+        on!(on_shell_changed, |c| c.shell_changed());
+        on!(on_open_default_apps, |c| c.open_default_apps());
 
         // Sent while a sheet is being made, so it does not touch the controller at once.
         let window = Rc::downgrade(self);
@@ -581,6 +593,7 @@ impl Controller {
                 Content::Many(many) => many.base_found(&mut self.shell, archive, folder),
                 Content::Empty => {}
             },
+            Message::Switched(done) => self.switched(done),
             Message::Discarded(discarded) => match &mut self.content {
                 Content::One(one) => one.discarded(&mut self.shell, discarded),
                 Content::Many(many) => many.discarded(&mut self.shell, discarded),
@@ -779,8 +792,88 @@ impl Controller {
                 self.shell
                     .ui
                     .set_setting_after(i32::from(settings.after == After::ShowAndClose));
+                self.switch_failure = None;
+                self.show_switches();
             }
             self.overlay = Some(kind);
+        }
+    }
+
+    /// Sets the file manager's part of Settings from what is on the system now.
+    fn show_switches(&mut self) {
+        let ui = &self.shell.ui;
+        let status = self
+            .shell
+            .app
+            .switches
+            .borrow()
+            .as_ref()
+            .map(|switches| switches.entries.status());
+        let Some(status) = status else {
+            ui.set_shell_heading(SharedString::new());
+            return;
+        };
+        let commands = status.here.is_some() || status.folder.is_some();
+        let heading = match (status.open.is_some() || commands, status.explorer) {
+            (false, _) => "",
+            (true, true) => s::IN_EXPLORER,
+            (true, false) => s::IN_FILE_MANAGER,
+        };
+        self.boxes = [status.open, status.here, status.folder].map(|on| on == Some(true));
+        let [open, here, folder] = self.boxes;
+        ui.set_shell_offer(status.open.is_some());
+        ui.set_shell_commands(commands);
+        ui.set_shell_open(open);
+        ui.set_shell_here(here);
+        ui.set_shell_folder(folder);
+        ui.set_shell_defaults(status.default_apps);
+        let note = match &self.switch_failure {
+            Some(failure) => s::could_not_change(failure),
+            None => s::shell_note(&status.note),
+        };
+        ui.set_shell_note(note.into());
+        ui.set_shell_heading(heading.into());
+    }
+
+    /// A box was ticked or unticked: it is changed on the switches' thread.
+    fn shell_changed(&mut self) {
+        let ui = &self.shell.ui;
+        let now = [
+            ui.get_shell_open(),
+            ui.get_shell_here(),
+            ui.get_shell_folder(),
+        ];
+        let switches = self.shell.app.switches.borrow();
+        let Some(switches) = switches.as_ref() else {
+            return;
+        };
+        let asked = [Switch::Open, Switch::Here, Switch::Folder]
+            .into_iter()
+            .zip(now)
+            .zip(self.boxes);
+        for ((switch, on), before) in asked {
+            if on != before {
+                self.switching += 1;
+                switches.change(switch, on, self.shell.outbox.clone());
+            }
+        }
+        self.boxes = now;
+    }
+
+    fn switched(&mut self, done: std::io::Result<()>) {
+        self.switching = self.switching.saturating_sub(1);
+        if let Err(error) = done {
+            self.switch_failure = Some(errors::system_message(&error));
+        }
+        // The boxes go back to what the system has once nothing more is on its way.
+        if self.switching == 0 {
+            self.show_switches();
+        }
+    }
+
+    fn open_default_apps(&self) {
+        if let Some(switches) = self.shell.app.switches.borrow().as_ref() {
+            switches.entries.open_default_apps();
         }
     }
 

@@ -1,16 +1,16 @@
-//! Tinker Archive. Arguments are the archives to open.
+//! Tinker Archive. Arguments are the archives to open: see [`launch`].
 
 // A window program: no console window on Windows.
 #![windows_subsystem = "windows"]
 
 use std::ffi::OsString;
-use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::Instant;
 
 use tinker_archive_gui::app::{App, Config, Mailbox};
-use tinker_archive_gui::single::{self, Claim, Command, Request};
-use tinker_archive_gui::{backend, dragout, platform, text};
+use tinker_archive_gui::launch::{self, Launch};
+use tinker_archive_gui::single::{self, Claim, Request};
+use tinker_archive_gui::{backend, dragout, integrate, platform, text};
 
 /// The app's identifier on Linux: phase 7's desktop file is to be `tinker-archive.desktop`.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -20,26 +20,6 @@ const APP_ID: &str = "tinker-archive";
 /// measurements do not hand their files to an app that is running. Not shown to users.
 fn instance() -> String {
     std::env::var("TKA_INSTANCE").unwrap_or_else(|_| "tinker-archive".to_owned())
-}
-
-/// `[--extract-here | --extract-to] [archive]...`, the commands of the file manager's menu.
-fn request(arguments: impl Iterator<Item = OsString>) -> Request {
-    let mut command = Command::Open;
-    let mut paths = Vec::new();
-    for argument in arguments {
-        match argument.to_str() {
-            Some("--extract-here") => command = Command::ExtractHere,
-            Some("--extract-to") => command = Command::ExtractTo,
-            // macOS passes a process serial number to a program it starts from the Finder.
-            Some(text) if text.starts_with("-psn_") => {}
-            _ => {
-                let path = PathBuf::from(argument);
-                // The instance that gets this may be running in another folder.
-                paths.push(std::path::absolute(&path).unwrap_or(path));
-            }
-        }
-    }
-    Request { command, paths }
 }
 
 /// Says what was asked for, for the script that checks that one instance hears the others.
@@ -59,9 +39,23 @@ fn trace(request: &Request) {
     let _ = out.flush();
 }
 
+/// `--integrate`: no window and no other instance, only the entries, and an exit code for the installer.
+fn switch(word: Option<OsString>) -> ExitCode {
+    match integrate::command(integrate::system().as_deref(), word.as_deref()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(why) => {
+            eprintln!("tinker-archive: {why}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let started = Instant::now();
-    let request = request(std::env::args_os().skip(1));
+    let request = match launch::read(std::env::args_os().skip(1), cfg!(target_os = "macos")) {
+        Launch::Request(request) => request,
+        Launch::Integrate(word) => return switch(word),
+    };
     match run(request, started) {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
@@ -103,10 +97,17 @@ fn run(request: Request, started: Instant) -> Result<(), slint::PlatformError> {
     if let Some(primary) = primary {
         app.stay(primary);
     }
+    if let Some(entries) = integrate::system() {
+        app.offer_switches(entries.clone());
+        // A zip's folder or an AppImage may have been moved. Off this thread: it reads the system.
+        let _ = std::thread::Builder::new()
+            .name("repair".to_owned())
+            .spawn(move || integrate::repair(&*entries));
+    }
     app.watch_motion();
     app.watch_opened_files(trace);
     trace(&request);
-    app.request(request);
+    app.start(request);
     // For `examples/measure.rs`: say when the first frame has been drawn, and end.
     if std::env::var_os("TKA_MEASURE_START").is_some() {
         app.on_first_frame(move || {

@@ -9,7 +9,7 @@ use crate::strings as s;
 use crate::text::{clean, clean_os, part_number};
 
 /// The system's own words for what went wrong.
-fn system_message(error: &std::io::Error) -> String {
+pub(crate) fn system_message(error: &std::io::Error) -> String {
     let text = error.to_string();
     // Rust adds the number, which says nothing to a reader.
     let text = text.split(" (os error").next().unwrap_or_default();

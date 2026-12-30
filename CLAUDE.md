@@ -10,8 +10,11 @@ Read `docs/PLAN.md` before changing anything: it holds the architecture, the saf
 - Archive contents are untrusted: no panics, no unbounded allocation from a header field, no trusted lengths.
 - `unsafe` needs a `// SAFETY:` comment and a reason it is worth having. C++ is in `crates/unrar` only.
 - Shipped dependencies must be MIT-compatible (MIT, Apache-2.0, BSD, Zlib, and similar). No GPL code in shipped crates.
-  There are two exceptions, each under its own licence: Slint (its royalty-free licence) and the official UnRAR source
-  (`crates/unrar`, behind the `rar` feature, without which everything else still builds).
+  There are three exceptions, each under its own licence: Slint (its royalty-free licence), the official UnRAR source
+  (`crates/unrar`, behind the `rar` feature, without which everything else still builds), and KDE's `blur.xml`
+  (LGPL-2.1-or-later). winit generates bindings from that file into every program that can run on Wayland, through
+  `wayland-protocols-plasma`, a crate that calls itself MIT. It is not GPL, and our complete source is available, which is
+  what the LGPL asks for so that people can relink. Its text stays in the licence notices.
 - UnRAR has two conditions. Never use it to build a RAR compressor or to re-create the compression algorithm. Keep its
   licence paragraph in `crates/unrar/LICENSE.md` and in the comments of the code around it, and ship that file with any
   binary that has RAR support. Do not change the files in `crates/unrar/vendor` unless there is no other way, and then say

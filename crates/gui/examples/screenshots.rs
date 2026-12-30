@@ -1,7 +1,8 @@
 //! Draws the app's main states, in light and dark, and saves each as a PNG.
 //!
-//!     cargo run --release -p tinker-archive-gui --example screenshots -- <folder>
+//!     cargo run --release -p tinker-archive-gui --example screenshots -- <folder> [name...]
 //!
+//! With names, only those pictures are taken.
 //! The real app with the real engine, on the software renderer, which draws into memory: no screen or pointer is
 //! needed. The pickers are never opened. Exits with an error, and names them, if any of the pictures was not taken.
 
@@ -9,10 +10,12 @@ use std::cell::RefCell;
 use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
+use std::io;
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -20,6 +23,7 @@ use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use tinker_archive_core::{Archive, Entry, Format, JobContext, Selection, Sink};
 use tinker_archive_gui::app::{App, Config, Pickers};
+use tinker_archive_gui::integrate::{FileManager, Integration, Note, Status, Switch};
 use tinker_archive_gui::single::{Command, Request};
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
 use tinker_archive_gui::text::Places;
@@ -115,6 +119,49 @@ impl Pickers for Nothing {
     }
 }
 
+/// The file manager's part of Settings, as a system like this one might have it. Nothing of the system's is read or
+/// written. macOS has no such part.
+struct Shown;
+
+impl Integration for Shown {
+    fn has(&self, _: Switch) -> bool {
+        true
+    }
+
+    fn status(&self) -> Status {
+        if cfg!(windows) {
+            Status {
+                open: Some(true),
+                here: Some(true),
+                folder: Some(false),
+                default_apps: true,
+                explorer: true,
+                note: Note::Windows11,
+            }
+        } else {
+            Status {
+                open: Some(false),
+                here: Some(true),
+                folder: Some(true),
+                note: Note::Added(vec![FileManager::Files, FileManager::Dolphin]),
+                ..Status::default()
+            }
+        }
+    }
+
+    fn set(&self, _: Switch, _: bool) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn refresh(&self) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn stale(&self) -> bool {
+        false
+    }
+}
+
 /// What a scene waits for, then does.
 type Step = Box<dyn Fn(&ui::AppWindow, &WindowState) -> bool>;
 
@@ -176,15 +223,63 @@ fn after(time: Duration) -> Step {
     })
 }
 
+/// Asks for a size until the window has it: asked for once, it is sometimes lost.
+fn sized(width: f32, height: f32) -> Step {
+    Box::new(move |window, _| {
+        let (is_width, is_height) = size_of(window);
+        let is = near(is_width, width) && near(is_height, height);
+        if !is {
+            resize(window, width, height);
+        }
+        is
+    })
+}
+
 /// The size an archive opens at. The size the last window left may be the small one.
-fn normal(window: &ui::AppWindow) {
-    resize(window, 720.0, 540.0);
+fn normal() -> Step {
+    sized(720.0, 540.0)
+}
+
+/// In the app's own units.
+fn size_of(window: &ui::AppWindow) -> (f32, f32) {
+    let window = window.window();
+    let size = window.size().to_logical(window.scale_factor());
+    (size.width, size.height)
+}
+
+/// A scale that is not a whole number rounds.
+fn near(is: f32, wanted: f32) -> bool {
+    (is - wanted).abs() < 1.0
+}
+
+/// The size the window of a picture has. `grows` where it takes the height that what it shows asks for, which depends
+/// on the system's fonts, so that it may be taller.
+struct Size {
+    width: f32,
+    height: f32,
+    grows: bool,
+}
+
+fn expected(scene: &str) -> Size {
+    let (width, height, grows) = match scene {
+        "empty" => (560.0, 400.0, false),
+        "job" => (440.0, 150.0, true),
+        "job-conflict" => (440.0, 505.0, false),
+        "settings" => (720.0, 720.0, false),
+        "small-grown" => (400.0, 300.0, true),
+        name if name.starts_with("small") => (400.0, 300.0, false),
+        _ => (720.0, 540.0, false),
+    };
+    Size {
+        width,
+        height,
+        grows,
+    }
 }
 
 fn is_small(window: &ui::AppWindow) -> bool {
-    let size = window.window().size();
-    let size = size.to_logical(window.window().scale_factor());
-    size.width <= 400.0 && size.height <= 300.0
+    let (width, height) = size_of(window);
+    width <= 400.0 && height <= 300.0
 }
 
 fn asking() -> impl Fn(&WindowState) -> bool {
@@ -421,11 +516,9 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
             "small-password",
             &[&samples.locked],
             vec![
-                when(browsing(), |w| {
-                    // The size the last window left may be the small one.
-                    normal(w);
-                    w.invoke_primary();
-                }),
+                when(browsing(), |_| {}),
+                normal(),
+                when(browsing(), |w| w.invoke_primary()),
                 // The sheet has said what it needs by then, and is not asked again.
                 after(Duration::from_millis(500)),
                 when(asking(), |_| {}),
@@ -485,22 +578,27 @@ fn scenes(samples: &Samples) -> Vec<Scene> {
                 after(Duration::from_millis(500)),
                 // A session that is not connected has a screen of 640x480, which stops the window short. This is
                 // the height the sheet asks for on a real one.
-                when(|_| true, |w| resize(w, 440.0, 505.0)),
+                sized(440.0, 505.0),
             ],
         ),
         scene(
             "settings",
             &[&samples.trip],
             vec![
-                when(browsing(), normal),
+                when(browsing(), |_| {}),
+                normal(),
                 when(browsing(), |w| w.invoke_open_settings()),
+                after(Duration::from_millis(500)),
+                // As above: the height the window grows to where the screen allows it.
+                sized(720.0, 720.0),
             ],
         ),
         scene(
             "about",
             &[&samples.trip],
             vec![
-                when(browsing(), normal),
+                when(browsing(), |_| {}),
+                normal(),
                 when(browsing(), |w| w.invoke_open_about()),
             ],
         ),
@@ -590,8 +688,9 @@ fn turn(app: &App, shoot: &mut Shoot) -> bool {
             shoot.step += 1;
             shoot.since = Instant::now();
         } else if shoot.since.elapsed() > PATIENCE {
+            let (width, height) = size_of(&window);
             shoot.failed.push(format!(
-                "{}: stuck at step {} showing {state:?}",
+                "{}: stuck at step {}, {width}x{height}, showing {state:?}",
                 scene.name, shoot.step
             ));
             next = true;
@@ -601,7 +700,20 @@ fn turn(app: &App, shoot: &mut Shoot) -> bool {
         window.invoke_show_scheme(shoot.dark);
         if shoot.since.elapsed() >= SETTLE {
             let name = file_name(scene.name, shoot.dark);
-            match save(&window, &shoot.out.join(&name)) {
+            let wanted = expected(scene.name);
+            let (width, height) = size_of(&window);
+            let fits = near(width, wanted.width)
+                && (near(height, wanted.height) || wanted.grows && height > wanted.height);
+            let saved = if fits {
+                save(&window, &shoot.out.join(&name))
+            } else {
+                Err(format!(
+                    "the window is {width}x{height}, not {}x{}",
+                    wanted.width, wanted.height
+                )
+                .into())
+            };
+            match saved {
                 Ok(()) => {
                     shoot.taken.insert(name);
                 }
@@ -641,6 +753,7 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
             .ok_or("give the folder to write the pictures to")?,
     );
     fs::create_dir_all(&out)?;
+    let only: Vec<String> = std::env::args().skip(2).collect();
     let work = tempfile::tempdir()?;
     let samples = samples(work.path())?;
 
@@ -649,7 +762,7 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         .renderer_name("software".into())
         .select()?;
     let app = Rc::new(App::new(Config {
-        opener: std::sync::Arc::new(open),
+        opener: Arc::new(open),
         pickers: Rc::new(Nothing),
         reveal: Box::new(|_| {}),
         places: Places {
@@ -667,8 +780,17 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         temporary: std::env::temp_dir(),
     }));
 
+    if !cfg!(target_os = "macos") {
+        app.offer_switches(Arc::new(Shown));
+    }
+    let mut scenes = scenes(&samples);
+    if let Some(unknown) = only.iter().find(|n| !scenes.iter().any(|s| s.name == **n)) {
+        return Err(format!("there is no picture called {unknown}").into());
+    }
+    scenes.retain(|s| only.is_empty() || only.iter().any(|n| n == s.name));
+
     let shoot = Rc::new(RefCell::new(Shoot {
-        scenes: scenes(&samples),
+        scenes,
         out,
         scene: 0,
         step: 0,

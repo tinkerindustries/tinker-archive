@@ -8,6 +8,9 @@ mod help;
 mod input;
 mod json;
 mod list;
+// Packaging writes the man page with the example of the same name. Here it is only for its tests.
+#[cfg(test)]
+mod man;
 mod password;
 mod pattern;
 mod progress;

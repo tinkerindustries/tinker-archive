@@ -5,6 +5,7 @@
 
 use tinker_archive_core::UnsafeReason;
 
+use crate::integrate::{FileManager, Note};
 use crate::text::{count, number, size};
 
 pub const APP: &str = "Tinker Archive";
@@ -524,6 +525,47 @@ pub fn part_missing_body(file: &str) -> String {
     format!("Put {file} in the same folder as the others, then try again.")
 }
 
+/// The headings of the file manager's part of Settings.
+pub const IN_EXPLORER: &str = "In Explorer";
+pub const IN_FILE_MANAGER: &str = "In the file manager";
+
+/// The note below its boxes, or nothing.
+pub fn shell_note(note: &Note) -> String {
+    match note {
+        Note::Nothing => String::new(),
+        Note::Windows11 => "Windows 11 shows these under Show more options.".to_owned(),
+        Note::Added(managers) => {
+            let names: Vec<&str> = managers
+                .iter()
+                .map(|manager| match manager {
+                    FileManager::Files => "Files",
+                    FileManager::Dolphin => "Dolphin",
+                    FileManager::Nemo => "Nemo",
+                    FileManager::Thunar => "Thunar",
+                })
+                .collect();
+            let list = match names.split_last() {
+                None => return String::new(),
+                Some((only, [])) => (*only).to_owned(),
+                Some((last, others)) => format!("{} and {last}", others.join(", ")),
+            };
+            let mut note = format!("Added to {list}.");
+            if managers.contains(&FileManager::Files) {
+                note.push_str(" In Files they are under Scripts.");
+            }
+            if managers.contains(&FileManager::Thunar) {
+                note.push_str(" Thunar shows them after it restarts.");
+            }
+            note
+        }
+    }
+}
+
+/// The note when a box could not be ticked or unticked, with the system's message.
+pub fn could_not_change(message: &str) -> String {
+    format!("That couldn’t be changed. {message}")
+}
+
 /// An engine message as a sentence: a capital first, a full stop last.
 pub fn sentence(text: &str) -> String {
     let mut chars = text.trim().chars();
@@ -632,6 +674,10 @@ pub fn fill(words: crate::ui::Words<'_>) {
     words.set_when_finished("When extraction finishes".into());
     words.set_keep_open("Keep the window open".into());
     words.set_show_and_close(format!("Show the files in {EXPLORER} and close").into());
+    words.set_offer_opening("Offer this app for opening archives".into());
+    words.set_here_in_menu("“Extract here” in the right-click menu".into());
+    words.set_folder_in_menu("“Extract to folder” in the right-click menu".into());
+    words.set_default_apps("Default apps…".into());
     words.set_close("Close".into());
     words.set_licences("Licences".into());
     words.set_version_line(
