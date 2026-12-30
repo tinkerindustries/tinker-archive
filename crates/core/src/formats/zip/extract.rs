@@ -75,11 +75,7 @@ impl<'a> Whole<'a> {
     fn take(held: &'a Mutex<Held>, bytes: u64) -> Option<Self> {
         let mut now = lock(held);
         let total = now.bytes.checked_add(bytes)?;
-        let at_once = crate::util::test_setting("TKA_WHOLE_CAP");
-        let at_once = at_once.map_or(WHOLE_AT_ONCE, |mib| mib.saturating_mul(1 << 20));
-        let most = crate::util::test_setting("TKA_WHOLE_COUNT");
-        let most = most.map_or(WHOLE_ENTRIES, |n| n.min(u64::from(u32::MAX)) as u32);
-        if total > at_once || now.entries >= most {
+        if total > WHOLE_AT_ONCE || now.entries >= WHOLE_ENTRIES {
             return None;
         }
         now.bytes = total;
@@ -962,9 +958,7 @@ pub(super) fn run(
     let context = Context::new(archive, job);
     // A question about one file must not hold up others.
     let most = if sink.asks() { 1 } else { RUN_ENTRIES };
-    let limit = crate::util::test_setting("TKA_ZIP_WORKERS");
-    let limit = limit.map_or(usize::MAX, |n| n.max(1) as usize);
-    let threads = job.threads().min(archive.members.len()).min(limit).max(1);
+    let threads = job.threads().min(archive.members.len()).max(1);
     let mut claimer = Claimer {
         context: &context,
         selection,
