@@ -561,20 +561,51 @@ would be C code reading untrusted input, and neither is taken up for now.
     where a stream has no end mark. `liblzma` refuses streams with `lc + lp` over 4, which 7-Zip can write, so
     `lzma-rust2` would stay for those;
   - a reader over its stream interface, its memory counted against the budget, and the damaged-archive tests run again.
-    About a day. No `unsafe` of our own.
-- **Profile-guided builds** of what there is: no change to the code. Not measured.
+    About a day. No `unsafe` of our own. Pin the version: XZ 5.6.0 and 5.6.1 carried a backdoor.
+
+Neither may be the first thing to try. On Windows 30 to 44% of the samples of an LZMA2 decode are memory copying in the
+C runtime, and 91 to 95% of those come from one function, `LzDecoder::repeat` in `lzma-rust2`, which calls `memmove`
+once for every match. Copying short matches in place would be a change upstream, in safe Rust, that helps every build
+that pays for the call. How much it would recover is not known: a far match misses the cache however it is copied, and
+the share was not measured on Linux or the Mac.
+
+### Profile-guided builds
+
+The same code, built with a record of where it spends its time. 30 December, the Windows PC, partly busy: `tka` built
+from `cc2d598` both ways, trained on a full corpus of another seed and 59 RAR samples that are not measured, then the
+harness in full mode, the two alternated, 15 runs, the uneven cases again at 31 and as pairs. Only the Rust is covered:
+UnRAR, libdeflate, zstd and the C runtime are compiled by MSVC and get no profile. "In Rust" is the share of samples of
+running threads.
+
+| Case | Time, profile-guided / ordinary | In Rust |
+|---|---|---|
+| large `.tar.gz`: extract, test | 0.89, 0.89 | 80 to 95% |
+| large ZIP: extract, test | 0.91, 0.90 | 80 to 92% |
+| medium ZIPs: extract, test | 0.93, 0.93 to 0.98 | 62 to 71% |
+| 7z of 40 files in blocks: extract, test | 0.94, 0.95 | 57 to 69% |
+| mixed tree, `.tar.gz` | 0.95 | 34% |
+| 7z, one block, dictionaries to 256 MB | 0.96 to 0.98 | 51 to 68% |
+| mixed tree, 7z | 0.95 to 1.00 | 52 to 60% |
+| PPMd | 0.96, then 1.01 | 98% |
+| many small files | 0.99 to 1.03 | 1 to 5% |
+| mixed tree, ZIP | 0.99 to 1.05 (test 1.00) | under 1% |
+| RAR samples | 0.95 to 1.01 | 3% or less |
+
+Peak memory did not change and the program was 10% smaller. No case was reliably more than 2% slower.
+
+**Worth adopting with the release scripts, on two conditions,** neither measured yet: Linux and the Mac show the same
+gains, and training on the quick corpus does as well as on the full one, which took 15 minutes. The measured archives
+come from the generator that made the training ones, which favours the profile. The app was not tried.
 
 ### Parallel decoding of one large gzip stream
 
-A `.tar.gz` is one gzip member, which `tka` decodes on one thread with `zlib-rs`. `rapidgzip-core` 0.3.2 (BSD-3-Clause
-and MIT, pure Rust) decodes such a stream on several. It was tried in a throwaway program outside the repository, against
-`zlib-rs` as `tka` uses it: 30 December, the Windows PC while busy, 7 rounds in turn, output thrown away.
+**Measured, not adopted.** A `.tar.gz` is one gzip member, which `tka` decodes on one thread with `zlib-rs`.
+`rapidgzip-core` 0.3.2 (BSD-3-Clause and MIT, pure Rust) decodes such a stream on several.
 
-**It is correct** on 27 files of good and damaged gzip: the same bytes and checksum, and every damaged one refused. The
-one difference is zeros after the last member, which it refuses and `tka` accepts, as `gzip` does.
-
-**It is faster on some data and slower on other data.** Time as a multiple of `zlib-rs`, and peak memory, where
-`zlib-rs` needs 4 MB:
+**The decoder by itself**, in [a throwaway program](experiments/parallel-gzip/README.md), against `zlib-rs` as `tka`
+uses it: 30 December, the Windows PC while busy, 7 rounds in turn, output thrown away. It gave the same bytes and
+checksum on 27 files of good and damaged gzip and refused every damaged one; unlike `tka` and `gzip` it also refuses
+zeros after the last member. Time as a multiple of `zlib-rs`, and peak memory, where `zlib-rs` needs 4 MB:
 
 | Data (compression) | 4 threads | 8 threads | 16 threads |
 |---|---|---|---|
@@ -586,36 +617,40 @@ one difference is zeros after the last member, which it refuses and `tka` accept
 | long runs of zeros (15 to 1) | 2.30, 198 MB | 2.15, 388 MB | 2.26, 896 MB |
 | longer runs of zeros (55 to 1) | 3.93, 211 MB | 5.06, 332 MB | 6.46, 442 MB |
 
-Memory is bounded (about 40 MB a chunk in flight at most), and files of zeros alone, at 1000 to 1, made it fall back to
-one thread at 14 MB.
+**In `tka`**, the same day and PC: a throwaway build that used it on 8 threads for a file of at least 16 MB whose stated
+size and first MiB expand at most six times, against `main` at `d7304cb`, alternated, 9 to 21 rounds (5 to extract the
+source tree), medians of the ratios pair by pair:
 
-**Not adopted here.** `.tar.gz` is common and this is the largest gain left anywhere, so it is to be decided on as a
-change of its own. It would be worth it for text and source code, and it needs more than a change of decoder.
+| Input (compression) | Extract | Test | Peak to extract, `main` / parallel |
+|---|---|---|---|
+| large text, `.tar.gz` (2.2 to 1) | 0.40 (753 → 302 ms) | 0.29 | 23 / 133 MiB |
+| the same text as a lone `.gz` | 0.40 | 0.29 | 23 / 134 MiB |
+| mixed tree, 2,088 files (1.6 to 1) | 0.86 | 0.42 | 41 / 154 MiB |
+| compiled programs, 1.2 GB in 179 files (3.2 to 1) | 0.94 | 0.88 | 34 / 198 MiB |
+| source code, 630 MB in 45,000 files (4.8 to 1) | 0.98 (29.5 → 29.2 s) | 0.66 | 49 / 269 MiB |
+| random bytes (1.0 to 1) | **1.57** (78 → 117 ms) | 1.58 | 23 / 37 MiB |
+| web server logs (9.1 to 1, left to `zlib-rs`) | 1.01 | 0.99 | 24 / 28 MiB |
+| 5,000 small files (under 16 MB, left to `zlib-rs`) | 0.99 | | 41 / 41 MiB |
 
-**Where the choice would be made.** Where `GzipStream` is built for a `.tar.gz` (`formats/tar/mod.rs`) and for a lone
-`.gz` (`formats/gzip.rs`), which would get a second kind of stream behind the same `Read`. Parallel decoding only if all
-of these hold, and `zlib-rs` otherwise, as now:
+The bar was extraction at least 25% faster on two kinds of real `.tar.gz`, none more than 2% slower, and memory within
+the budget. **One kind passes, the large file.** Elsewhere writing the files, which Windows also scans, takes the time,
+and decoding already ran beside it. Testing and listing, which write nothing, would gain more. Linux and macOS, where
+creating a file costs less, were not measured.
 
-- the source is a file, not a pipe, of at least 16 MB (below that the crate does not go parallel anyway);
-- at least four threads are to be had;
-- the size in the file's last four bytes is at most about 6 times the file's own. That is the ratio of a one-member file
-  unpacking to under 4 GB. Past 4 GB the figure wraps and reads low, so a very compressible large file would pass:
-  either files over 700 MB (4 GB at 6 to 1) stay with `zlib-rs`, or the decoder is dropped once the ratio seen so far
-  passes the gate;
-- the memory budget holds its chunks: `(threads + 2) × 40 MB`, reserved before it starts, with at most 8 threads, which
-  did as well as 16.
+**What another attempt has to solve**, besides that:
 
-**What would have to be true to adopt it:**
-
-- the same bytes, errors and warnings as now for every gzip test and sample. Falling back to `zlib-rs` on any error,
-  from the start and skipping what was already handed on, would do that, and would accept the zeros it refuses;
-- no panic, hang or memory beyond the reservation in a long run of the damaged-archive tests against files over 16 MB,
-  and a panic in one of its threads must end the job and not the process;
-- faster beyond the noise on text and source on the Linux and macOS machines as well, and no case within the gate slower;
-- someone has looked at the crate's `unsafe` (75 lines of 22,000, with its own account in its `SAFETY.md`) and is
-  content with a young crate reading untrusted input.
-
-The comparison and its 27 cases are in [experiments/parallel-gzip](experiments/parallel-gzip/README.md).
+- **A panic in one of the crate's threads hangs the decode.** The result that thread owed never comes, and the rest
+  waits for it: no error, and the blocked read cannot be cancelled. Shown with an input source that panics 60 MB into a
+  189 MB file: no worker left and still waiting after 10 s. A read *error* comes back as one. No file was found that
+  makes it panic, and none was looked for. Ending the job instead needs a change to the crate, so vendoring it.
+- **The bomb limit needs to know how far the input has been used.** It compares output with input read, and this
+  decoder reads the file itself: the first try refused a good archive of programs as a bomb. Counting its reads lets it
+  read ahead of what it has written, by some 10 MiB, which at 1000 to 1 is 10 GB more output before the limit trips. The
+  crate does not say where in the input each piece of output came from.
+- **The gate needs a floor as well:** data that does not compress was 57% slower, so under some 1.2 to 1 it should stay
+  with `zlib-rs`. Not tried. The memory to set aside is `(threads + 2) × 40 MB`.
+- A fallback to `zlib-rs` on any error, skipping what was already written and checking that it matches, would keep the
+  errors, warnings and partial files as they are. Not built.
 
 `gzippy` 1.1.2 does not compile on Windows and takes the whole compressed file as one slice. The C++ `rapidgzip` would
 put C++ outside `crates/unrar`.

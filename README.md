@@ -92,6 +92,7 @@ The app's interface is built with [Slint](https://slint.dev), under its Royalty-
 - Linux: files cannot be dragged out, and can be dragged in only under X11.
 - Characters that the app's own font lacks are drawn with a font that Slint picks without knowing the language: the
   Japanese comma can appear in its Chinese form, and a few accented letters have the accent too high.
+- A click on an empty part of the password sheet takes the keyboard from the field: click the field to go on typing.
 
 ## Licence
 
