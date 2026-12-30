@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 use super::{Item, Kind, RarArchive, Reader, Scanned, Scanner, allowance, entry};
 use crate::archive::Selection;
 use crate::error::{Damage, Error, Result};
-use crate::formats::rar::adapter::Failure;
+use crate::formats::rar::adapter::{Allowance, Failure};
 use crate::job::JobContext;
 use crate::password::{Password, Rejection, Trial};
 use crate::sink::{EntryWriter, Pipeline, Sink};
@@ -30,6 +30,10 @@ const TRIALS: usize = 3;
 /// Errors after which the decoder has to be started again, before giving up.
 const MAX_RESTARTS: u32 = 64;
 const CHUNK: usize = 256 * 1024;
+/// Less than this to decode, and UnRAR is given one thread. Each time an archive
+/// is opened it may start 16, which costs about 2 ms: more than they save on
+/// 2 MB, less on 20 MB (docs/rar.md).
+const THREADS_PAY: u64 = 8 << 20;
 
 /// What the plan knows about one entry.
 #[derive(Clone, Default)]
@@ -110,6 +114,22 @@ impl Plan {
         wanted.sort_by_key(|&index| (cost[index], index));
         wanted.truncate(TRIALS);
         wanted
+    }
+
+    /// What the decoder may take for what is planned.
+    fn allowance(&self, job: &JobContext) -> Allowance {
+        let decoded = self
+            .slots
+            .iter()
+            .filter(|slot| slot.decode)
+            .fold(0u64, |sum, slot| {
+                sum.saturating_add(slot.size.unwrap_or(u64::MAX))
+            });
+        let mut allowance = allowance(job);
+        if decoded < THREADS_PAY {
+            allowance.threads = 1;
+        }
+        allowance
     }
 
     /// For each entry, the bytes to be decoded to have it, as declared.
@@ -278,14 +298,13 @@ struct Cursor {
 impl Cursor {
     fn open(
         archive: &RarArchive,
-        job: &JobContext,
+        allowance: &Allowance,
         password: Option<&Password>,
     ) -> Result<Self, Failure> {
-        let reader =
-            Reader::decode(&archive.first, password, &allowance(job)).map_err(|f| Failure {
-                error: f.error,
-                position_kept: false,
-            })?;
+        let reader = Reader::decode(&archive.first, password, allowance).map_err(|f| Failure {
+            error: f.error,
+            position_kept: false,
+        })?;
         Ok(Self {
             reader,
             next: 0,
@@ -397,7 +416,8 @@ impl Run<'_> {
         password: Option<&Password>,
     ) -> Result<Result<(Cursor, Item), Failure>> {
         let start = self.plan.chain_start(index);
-        let mut cursor = match Cursor::open(self.archive, self.job, password) {
+        let mut cursor = match Cursor::open(self.archive, &self.plan.allowance(self.job), password)
+        {
             Ok(cursor) => cursor,
             Err(failure) => return Ok(Err(failure)),
         };
@@ -469,7 +489,8 @@ impl Run<'_> {
         }) else {
             return Ok(());
         };
-        let mut cursor = Cursor::open(self.archive, self.job, None).map_err(|f| f.error)?;
+        let mut cursor = Cursor::open(self.archive, &self.plan.allowance(self.job), None)
+            .map_err(|f| f.error)?;
         while let Some((index, item)) = cursor.next().map_err(|f| f.error)? {
             if index == wanted {
                 self.locked = self.unlock(&mut cursor.reader, &item)?;
@@ -558,8 +579,12 @@ impl Run<'_> {
         let Some(last) = self.plan.last() else {
             return Ok(());
         };
-        let mut cursor = Cursor::open(self.archive, self.job, self.password.as_ref())
-            .map_err(|failure| failure.error)?;
+        let mut cursor = Cursor::open(
+            self.archive,
+            &self.plan.allowance(self.job),
+            self.password.as_ref(),
+        )
+        .map_err(|failure| failure.error)?;
         let widest = self
             .plan
             .slots
@@ -723,7 +748,8 @@ impl Run<'_> {
         }
         // Start again and seek past the entry.
         let password = self.password.as_ref();
-        let mut fresh = Cursor::open(self.archive, self.job, password).map_err(|f| f.error)?;
+        let mut fresh = Cursor::open(self.archive, &self.plan.allowance(self.job), password)
+            .map_err(|f| f.error)?;
         while fresh.next <= index {
             if fresh.next().map_err(|f| f.error)?.is_none() {
                 break;
@@ -854,6 +880,21 @@ mod tests {
                 .collect(),
             ..Plan::default()
         }
+    }
+
+    #[test]
+    fn little_to_decode_takes_one_thread() {
+        let job = JobContext::new().with_threads(8);
+        let threads = |sizes: &[u64]| {
+            let mut plan = plan(sizes);
+            for slot in &mut plan.slots {
+                slot.decode = true;
+            }
+            plan.allowance(&job).threads
+        };
+        assert_eq!(threads(&[1 << 20, 1 << 20]), 1);
+        assert_eq!(threads(&[THREADS_PAY / 2, THREADS_PAY / 2]), 8);
+        assert_eq!(threads(&[u64::MAX, u64::MAX]), 8);
     }
 
     #[test]

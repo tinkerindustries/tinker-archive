@@ -24,7 +24,7 @@ use crate::archive::Selection;
 use crate::cp437;
 use crate::entry::{Entry, EntryKind, EntryPath};
 use crate::error::{Damage, Error, Result};
-use crate::job::JobContext;
+use crate::job::{JobContext, MemoryReservation};
 use crate::password::{Password, Rejection, Trial};
 use crate::schedule;
 use crate::sink::{EntryWriter, Sink, Ticket};
@@ -33,9 +33,14 @@ use crate::util::lock;
 /// Data up to this size, packed and unpacked, is decoded whole in buffers that a
 /// worker keeps.
 const SMALL: u64 = 1 << 20;
-/// Larger deflate data is decoded whole if the memory budget has room, up to
-/// this much on each side.
-const WHOLE: u64 = 256 << 20;
+/// Larger deflate data is decoded whole, which is faster for one core, while what
+/// all workers hold for that stays within this much, packed and unpacked, and the
+/// memory budget has room. Otherwise it is streamed.
+const WHOLE_AT_ONCE: u64 = 384 << 20;
+/// The most entries decoded whole at once, small ones aside. Measured, not
+/// reasoned: on Windows and Linux more than 4 lost part of the gain on many
+/// medium entries, and a Mac needed 8 (docs/benchmarks.md).
+const WHOLE_ENTRIES: u32 = if cfg!(target_os = "macos") { 8 } else { 4 };
 /// How much is read ahead for a run of small entries.
 const READ_AHEAD: u64 = 1 << 20;
 /// Read buffer of a streamed entry.
@@ -50,6 +55,47 @@ const RUN_BYTES: u64 = 1 << 20;
 const VERIFY: u64 = 16 << 20;
 /// The longest link target read.
 const MAX_TARGET: u64 = 32 * 1024;
+
+/// What the entries being decoded whole, other than small ones, hold.
+#[derive(Clone, Copy, Default)]
+struct Held {
+    bytes: u64,
+    entries: u32,
+}
+
+/// A share of [`WHOLE_AT_ONCE`] and of the memory budget, for one entry.
+struct Whole<'a> {
+    held: &'a Mutex<Held>,
+    bytes: u64,
+    reserved: Option<MemoryReservation>,
+}
+
+impl<'a> Whole<'a> {
+    /// A place for one more entry of `bytes`, if there is one. Dropping it gives
+    /// it back.
+    fn take(held: &'a Mutex<Held>, bytes: u64) -> Option<Self> {
+        let mut now = lock(held);
+        let total = now.bytes.checked_add(bytes)?;
+        if total > WHOLE_AT_ONCE || now.entries >= WHOLE_ENTRIES {
+            return None;
+        }
+        now.bytes = total;
+        now.entries += 1;
+        Some(Self {
+            held,
+            bytes,
+            reserved: None,
+        })
+    }
+}
+
+impl Drop for Whole<'_> {
+    fn drop(&mut self) {
+        let mut held = lock(self.held);
+        held.bytes -= self.bytes;
+        held.entries -= 1;
+    }
+}
 
 /// How far one entry's error reaches.
 enum Stop {
@@ -199,6 +245,8 @@ struct Context<'a> {
     job: &'a JobContext,
     /// Passwords of the old cipher that have decoded an entry, as keys.
     proven: Mutex<Vec<ZipCrypto>>,
+    /// Bytes held by entries larger than [`SMALL`] that are being decoded whole.
+    whole: Mutex<Held>,
 }
 
 impl<'a> Context<'a> {
@@ -207,6 +255,7 @@ impl<'a> Context<'a> {
             archive,
             job,
             proven: Mutex::default(),
+            whole: Mutex::default(),
         }
     }
 
@@ -439,7 +488,7 @@ impl<'a> Context<'a> {
     }
 
     /// Whether to decode in one step, and the budget it takes to.
-    fn whole_memory(&self, data: &Data) -> Option<Option<crate::job::MemoryReservation>> {
+    fn whole_memory(&self, data: &Data) -> Option<Option<Whole<'_>>> {
         if !matches!(data.method, Method::Stored | Method::Deflate) {
             return None;
         }
@@ -452,20 +501,18 @@ impl<'a> Context<'a> {
         }
         // Deflate cannot expand more than about 1032 times, so a larger size is
         // a lie, and not one to allocate for.
-        if data.method != Method::Deflate
-            || data.length > WHOLE
-            || data.size > WHOLE
-            || data.size > data.length.saturating_mul(1032) + 1024
-        {
+        if data.method != Method::Deflate || data.size > data.length.saturating_mul(1032) + 1024 {
             return None;
         }
         // Never wait: streaming needs next to nothing.
-        let wanted = data.length + data.size;
+        let wanted = data.length.saturating_add(data.size);
         let memory = self.job.memory();
         if wanted.saturating_add(self.archive.held) > memory.total() / 2 {
             return None;
         }
-        memory.try_reserve(wanted).map(Some)
+        let mut share = Whole::take(&self.whole, wanted)?;
+        share.reserved = Some(memory.try_reserve(wanted)?);
+        Some(Some(share))
     }
 
     fn decode_whole(
@@ -476,7 +523,7 @@ impl<'a> Context<'a> {
     ) -> Result<(), Stop> {
         let archive = self.archive;
         let small = data.length <= SMALL && data.size <= SMALL;
-        // Both no more than `WHOLE`.
+        // Together no more than `WHOLE_AT_ONCE`.
         let (length, size) = (data.length as usize, data.size as usize);
         let again = data.wraps.then_some(Data {
             cipher: Cipher::None,
@@ -936,4 +983,28 @@ pub(super) fn run(
             run.error.map_or(Ok(()), Err)
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shares_of_whole_decoding_are_limited_and_given_back() {
+        let held = Mutex::default();
+        let all = Whole::take(&held, WHOLE_AT_ONCE).expect("room for one");
+        assert!(Whole::take(&held, 1).is_none(), "the bytes are used up");
+        drop(all);
+
+        let few: Vec<_> = (0..WHOLE_ENTRIES)
+            .map(|_| Whole::take(&held, 1).expect("room"))
+            .collect();
+        assert!(Whole::take(&held, 1).is_none(), "the places are used up");
+        drop(few);
+
+        assert!(Whole::take(&held, WHOLE_AT_ONCE + 1).is_none());
+        assert!(Whole::take(&held, u64::MAX).is_none());
+        let held = lock(&held);
+        assert_eq!((held.bytes, held.entries), (0, 0));
+    }
 }

@@ -1,5 +1,8 @@
 //! One producer, or several, feeding a set of writer threads.
 //!
+//! A writer is started when those already running are all busy, so an archive
+//! of a few files does not pay for threads that would find nothing to do.
+//!
 //! Each file belongs to one writer from its first chunk to its last. A writer
 //! only ever waits for its queue, never for a particular file, a buffer or
 //! another entry, so it cannot be part of a deadlock. Producers wait for free
@@ -9,9 +12,10 @@ use std::collections::HashMap;
 use std::io::{self, Read};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::Duration;
 
+use super::gate;
 use super::plan::Action;
 use super::{EntryWriter, Sink, Ticket};
 use crate::error::{Error, IoOp, Result};
@@ -19,21 +23,64 @@ use crate::job::MemoryReservation;
 use crate::util::lock;
 
 const BUFFER_SIZE: usize = 256 * 1024;
-const MAX_BUFFERS: u64 = 256;
-const MAX_WRITERS: usize = 16;
+/// Every file waiting to be written holds a buffer however small it is. Twice
+/// as many were measured to gain nothing, and half as many to cost a few percent
+/// on many small files from 7z (docs/benchmarks.md).
+const MAX_BUFFERS: u64 = 128;
+/// Fewer on a Mac, where more of them make small files slower: see the gate.
+const MAX_WRITERS: usize = match gate::AT_ONCE {
+    Some(limit) => limit,
+    None => 16,
+};
 /// Messages a writer may have waiting. Bounds the memory that empty files use.
 const QUEUE_DEPTH: usize = 64;
 
 /// Writer threads fed through recycled buffers. See [`Sink::pipelined`].
 pub struct Pipeline<'s> {
     sink: &'s Sink,
-    writers: Vec<Writer>,
+    writers: Writers<'s>,
     buffers: Arc<Buffers>,
     next_file: AtomicU64,
 }
 
+struct Writers<'s> {
+    /// One for each writer there may be; the first `started` are running.
+    slots: Box<[OnceLock<Writer>]>,
+    started: AtomicUsize,
+    /// Starts the thread that serves a queue.
+    start: &'s (dyn Fn(Receiver<Message>, Arc<AtomicUsize>) + Sync),
+}
+
+impl Writers<'_> {
+    /// A writer for a new file: one with nothing to do if there is one, else
+    /// a new one, else the least busy. `from` is where the search starts.
+    fn choose(&self, from: u64) -> Option<&Writer> {
+        let started = self.started.load(Ordering::Acquire);
+        let from = from as usize % started.max(1);
+        let least = (0..started)
+            .filter_map(|i| self.slots[(from + i) % started].get())
+            .min_by_key(|writer| writer.waiting.load(Ordering::Relaxed));
+        if least.is_some_and(|writer| writer.waiting.load(Ordering::Relaxed) == 0) {
+            return least;
+        }
+        let Some(slot) = self.slots.get(started) else {
+            return least;
+        };
+        // Producers that get here together share the one that is started.
+        let writer = slot.get_or_init(|| {
+            let (queue, messages) = sync_channel(QUEUE_DEPTH);
+            let waiting = Arc::new(AtomicUsize::new(0));
+            (self.start)(messages, waiting.clone());
+            Writer { queue, waiting }
+        });
+        self.started.fetch_max(started + 1, Ordering::Release);
+        Some(writer)
+    }
+}
+
 struct Writer {
     queue: SyncSender<Message>,
+    /// Messages sent to it that it has not finished with.
     waiting: Arc<AtomicUsize>,
 }
 
@@ -91,18 +138,16 @@ impl Sink {
         });
 
         std::thread::scope(|scope| {
-            let writers = (0..count)
-                .map(|_| {
-                    let (queue, messages) = sync_channel(QUEUE_DEPTH);
-                    let waiting = Arc::new(AtomicUsize::new(0));
-                    let for_thread = waiting.clone();
-                    scope.spawn(move || write_files(self, messages, &for_thread));
-                    Writer { queue, waiting }
-                })
-                .collect();
+            let start = |messages: Receiver<Message>, waiting: Arc<AtomicUsize>| {
+                scope.spawn(move || write_files(self, messages, &waiting));
+            };
             let pipeline = Pipeline {
                 sink: self,
-                writers,
+                writers: Writers {
+                    slots: (0..count).map(|_| OnceLock::new()).collect(),
+                    started: AtomicUsize::new(0),
+                    start: &start,
+                },
                 buffers,
                 next_file: AtomicU64::new(0),
             };
@@ -119,8 +164,8 @@ impl Pipeline<'_> {
     pub fn open(&self, ticket: Ticket) -> Result<EntryWriter<'_>> {
         self.sink.wait_for_turn(&ticket)?;
         // Directories and links are quick, and are handled here.
-        if self.writers.is_empty() || !matches!(ticket.item.action, Action::File(_)) {
-            return Ok(EntryWriter::start(self.sink, ticket));
+        if self.writers.slots.is_empty() || !matches!(ticket.item.action, Action::File(_)) {
+            return Ok(EntryWriter::start(self.sink, ticket, None));
         }
         let index = ticket.item.index;
         let name = ticket.item.name.clone();
@@ -140,11 +185,11 @@ impl Pipeline<'_> {
 /// The producer's side of one file.
 pub(super) struct PipedFile<'p> {
     sink: &'p Sink,
-    writers: &'p [Writer],
+    writers: &'p Writers<'p>,
     buffers: &'p Arc<Buffers>,
     id: u64,
     /// Chosen when the first message is sent.
-    writer: Option<usize>,
+    writer: Option<&'p Writer>,
     /// Sent with the first message.
     ticket: Option<Ticket>,
     buffer: Option<Buffer>,
@@ -222,22 +267,18 @@ impl PipedFile<'_> {
     }
 
     fn send(&mut self, message: Message) -> Result<()> {
-        let writers = self.writers;
-        let chosen = *self.writer.get_or_insert_with(|| {
-            // The least busy, starting the search somewhere else each time.
-            let start = self.id as usize % writers.len();
-            (0..writers.len())
-                .map(|i| (start + i) % writers.len())
-                .min_by_key(|&i| writers[i].waiting.load(Ordering::Relaxed))
-                .unwrap_or(0)
-        });
-        let writer = &writers[chosen];
-        writer.waiting.fetch_add(1, Ordering::Relaxed);
-        // A writer only goes away by panicking, which the scope reports.
-        writer.queue.send(message).map_err(|_| {
+        let gone = || {
             let gone = io::Error::other("a writer thread stopped");
             Error::io(IoOp::Write, "the destination", gone)
-        })
+        };
+        if self.writer.is_none() {
+            self.writer = self.writers.choose(self.id);
+        }
+        // There is none only if there may be none, and then no file is piped.
+        let writer = self.writer.ok_or_else(gone)?;
+        writer.waiting.fetch_add(1, Ordering::Relaxed);
+        // A writer only goes away by panicking, which the scope reports.
+        writer.queue.send(message).map_err(|_| gone())
     }
 
     pub(super) fn finish(mut self) -> Result<()> {
@@ -267,20 +308,16 @@ impl PipedFile<'_> {
 fn write_files(sink: &Sink, messages: Receiver<Message>, waiting: &AtomicUsize) {
     let mut open: HashMap<u64, EntryWriter<'_>> = HashMap::new();
     for message in messages {
-        waiting.fetch_sub(1, Ordering::Relaxed);
         match message {
             Message::Whole { ticket, data } => {
-                let mut writer = EntryWriter::start(sink, ticket);
-                if let Some(data) = data
-                    && writer.put(data.filled()).is_err()
-                {
-                    continue;
+                let mut writer = EntryWriter::start(sink, ticket, None);
+                if data.is_none_or(|data| writer.put(data.filled()).is_ok()) {
+                    // The job's own error reaches the producer by other means.
+                    let _ = writer.finish();
                 }
-                // The job's own error reaches the producer by other means.
-                let _ = writer.finish();
             }
             Message::Begin { file, ticket } => {
-                open.insert(file, EntryWriter::start(sink, ticket));
+                open.insert(file, EntryWriter::start(sink, ticket, None));
             }
             Message::Data { file, data } => {
                 if let Some(writer) = open.get_mut(&file) {
@@ -301,6 +338,7 @@ fn write_files(sink: &Sink, messages: Receiver<Message>, waiting: &AtomicUsize) 
                 // Otherwise dropping the writer is all there is to do.
             }
         }
+        waiting.fetch_sub(1, Ordering::Relaxed);
     }
     // Whatever is still open was never finished; dropping removes it.
 }

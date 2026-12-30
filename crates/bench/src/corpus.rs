@@ -111,13 +111,14 @@ impl Archive {
     }
 }
 
-pub const DATASETS: [(&str, &str); 6] = [
+pub const DATASETS: [(&str, &str); 7] = [
     ("small", "many small text files"),
     ("large", "one large compressible file"),
     ("random", "one large incompressible file"),
     ("mixed", "a tree of text, records and random bytes"),
     ("parts", "40 text files of one size"),
     ("ppmd", "8 text files, for PPMd"),
+    ("medium", "text files of a few to tens of MB"),
 ];
 
 /// The archives made of a dataset. Quick mode has a few, so that it is quick.
@@ -130,6 +131,7 @@ fn formats(dataset: &str, mode: Mode) -> &'static [Format] {
             "random" => &[ZipStored],
             "mixed" => &[Tar, ZipDeflate, SevenZBlocks],
             "parts" => &[SevenZBlocks],
+            "medium" => &[ZipDeflate],
             _ => &[],
         };
     }
@@ -140,6 +142,7 @@ fn formats(dataset: &str, mode: Mode) -> &'static [Format] {
         "mixed" => &[Tar, TarGz, ZipDeflate, ZipStored, SevenZSolid, SevenZBlocks],
         "parts" => &[SevenZSolid, SevenZBlocks, SevenZBigDictionary],
         "ppmd" => &[SevenZPpmd],
+        "medium" => &[ZipDeflate],
         _ => &[],
     }
 }
@@ -319,6 +322,20 @@ fn dataset(name: &str, mode: Mode, seed: u64) -> Files {
             let pool = text(&mut random, pick(4, 32) * MIB);
             let size = pool.len() / 8;
             cut(&pool, &[size; 8], |i| format!("ppmd/part{i}.txt"))
+        }
+        // Too large to be decoded in a worker's own buffers, and many enough to
+        // be decoded side by side.
+        "medium" => {
+            let sizes: &[usize] = if quick {
+                &[8, 2, 16, 4, 12]
+            } else {
+                &[
+                    8, 24, 2, 48, 12, 5, 32, 10, 16, 3, 40, 8, 20, 4, 12, 24, 6, 16,
+                ]
+            };
+            let sizes: Vec<usize> = sizes.iter().map(|size| size * MIB).collect();
+            let pool = text(&mut random, sizes.iter().sum());
+            cut(&pool, &sizes, |i| format!("medium/f{i:02}.txt"))
         }
         _ => Vec::new(),
     }
@@ -507,6 +524,23 @@ impl Builder<'_> {
     }
 }
 
+/// What the stamp beside an archive says wrote it, if the archive can be kept.
+/// `version` is that of the 7-Zip which would write it now, and is empty if
+/// that is not known or 7-Zip does not write this kind of archive.
+fn writer_in(stamp: &str, header: &str, version: &str) -> Option<String> {
+    let rest = stamp.strip_prefix(header)?.trim_end();
+    let (made_with, writer) = rest.rsplit_once('\n').unwrap_or(("", rest));
+    (version.is_empty() || made_with == version).then(|| writer.to_owned())
+}
+
+fn stamp_of(header: &str, version: &str, writer: &str) -> String {
+    if version.is_empty() {
+        format!("{header}{writer}\n")
+    } else {
+        format!("{header}{version}\n{writer}\n")
+    }
+}
+
 /// Makes what is missing of the corpus under `root`, and says what is there.
 pub fn prepare(
     root: &Path,
@@ -535,13 +569,11 @@ pub fn prepare(
             let stamp = path.with_extension("done");
             let manifest_path = folder.join("manifest.txt");
             let is_sevenz = format.file_name().ends_with(".7z");
-            let mut spec = format!("version {VERSION} seed {seed}\n");
-            if is_sevenz {
-                spec.push_str(seven_zip_version);
-            }
+            let header = format!("version {VERSION} seed {seed}\n");
+            let version = if is_sevenz { seven_zip_version } else { "" };
             let kept = fs::read_to_string(&stamp)
                 .ok()
-                .and_then(|s| s.strip_prefix(&spec).map(|s| s.trim().to_owned()));
+                .and_then(|s| writer_in(&s, &header, version));
             let written_by = match kept {
                 Some(writer) if path.exists() && manifest_path.exists() => writer,
                 _ => {
@@ -553,7 +585,7 @@ pub fn prepare(
                         continue;
                     };
                     write_manifest(&manifest_path, &manifest(builder.files()))?;
-                    fs::write(&stamp, format!("{spec}{writer}\n"))?;
+                    fs::write(&stamp, stamp_of(&header, version, &writer))?;
                     writer
                 }
             };
@@ -711,6 +743,21 @@ mod tests {
         };
         assert_eq!(digests(1), digests(1));
         assert_ne!(digests(1), digests(2));
+    }
+
+    #[test]
+    fn a_stamp_names_the_writer_and_dates_with_the_version() {
+        let header = "version 1 seed 1\n";
+        let stamp = stamp_of(header, "7-Zip 24.09", "7-Zip");
+        // Kept by the same 7-Zip, and by a run that finds none.
+        for version in ["7-Zip 24.09", ""] {
+            assert_eq!(writer_in(&stamp, header, version).as_deref(), Some("7-Zip"));
+        }
+        assert_eq!(writer_in(&stamp, header, "7-Zip 25.00"), None);
+        assert_eq!(writer_in(&stamp, "version 1 seed 2\n", ""), None);
+        let own = stamp_of(header, "", "the testkit");
+        assert_eq!(writer_in(&own, header, "").as_deref(), Some("the testkit"));
+        assert_eq!(writer_in(&own, header, "7-Zip 24.09"), None);
     }
 
     #[test]
