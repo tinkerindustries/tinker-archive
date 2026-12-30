@@ -784,6 +784,8 @@ app's name, not under this.
 W, M and L are the three systems. **Auto** runs from a script or `cargo test`. **Person** needs someone to look or
 click. **Install** needs something from [section 10](#10-what-each-machine-needs) first.
 
+What a person still has to try, with exact steps, is in [hand-checks.md](../hand-checks.md).
+
 | # | Check | On | How |
 |---|---|---|---|
 | 1 | A dry run makes every file of section 1, with those names, and `SHA256SUMS` matches | W M L | Auto, install |

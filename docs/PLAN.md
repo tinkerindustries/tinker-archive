@@ -75,7 +75,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 5a | Engine support for the app | 1 | done (#11) |
 | 5 | Desktop app | 1 to 4, 5a | done (#15, #17), apart from what needs a person: dragging with a real mouse, a screen reader, the [spike](design/gui-spike.md)'s hand tests and checks on real screens |
 | 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | in progress: [baseline](benchmarks.md) on Windows |
-| 7 | Packaging and shell integration | 5, 6 | built ([design](design/packaging.md)): menu entries, icons, notices, man page and the release scripts. Not yet done: installing for real, the macOS script on a Mac, and the checks that need a person |
+| 7 | Packaging and shell integration | 5, 6 | built (#20, #21; [design](design/packaging.md)): menu entries, icons, notices, man page and the release scripts, apart from [what needs a person](hand-checks.md): installing for real, the file managers, the downloads and how it looks |
 
 Phases 2 to 4 and 5a run side by side, then 5 and 6, then 7. The spike that opens phase 5 needs no engine, so it may also
 run beside 2 to 4.
