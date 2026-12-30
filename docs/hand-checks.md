@@ -1,7 +1,7 @@
 # What a person still has to try
 
-None of this has been tried yet: it needs eyes, a real file manager or a real install. Numbers are those of the checks
-in [design/packaging.md](design/packaging.md), section 9.
+Apart from A, none of this has been tried yet: it needs eyes, a real file manager or a real install. Numbers are those
+of the checks in [design/packaging.md](design/packaging.md), section 9.
 
 ## Windows
 
@@ -10,11 +10,13 @@ Build first, in PowerShell 7, from the repository. `D:\try` is any empty folder.
     $env:CARGO_TARGET_DIR = 'D:\try\target'
     packaging\release-windows.ps1 -DryRun -SkipTests -Out D:\try\out
 
-**A. Install, upgrade and remove, by script (checks 9, 10, 12).** Close Tinker Archive first.
+**A. Install, upgrade and remove, by script (checks 9, 10, 12).** Done on 30 December 2026, on Windows 11: the first run
+found that an upgrade turned every choice off, and with that put right all is as expected. Again after any change to the
+installer or to `--integrate`. Close Tinker Archive first.
 
     packaging\windows\test-install.ps1 -Setup (Get-Item D:\try\out\*-setup.exe) -ChangeMyRegistry
 
-It installs for real, for about two minutes, and needs no administrator rights:
+It installs for real, for two to three minutes, and needs no administrator rights:
 
 - In the registry, `HKEY_CURRENT_USER` only: the file types and menu entries under `Software\Classes` for `.zip`, `.7z`,
   `.rar`, `.tar`, `.tgz`, `.gz` and `.001` (no default app changes), `Software\TinkerArchive`, one value in
