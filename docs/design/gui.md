@@ -357,9 +357,10 @@ the app never starts them.
 - Control characters, line breaks and text-direction controls (U+200E, U+200F, U+202A to U+202E, U+2066 to U+2069,
   U+061C) are shown as `�`, and the row says `Name has hidden characters`. *Why:* a name made of `invoice`, U+202E and
   `fdp.exe` is drawn as `invoiceexe.pdf`, which hides that it is a program.
-- Mathematical and enclosed letters and digits are shown as the ordinary ones they stand for, and private-use,
-  unassigned and noncharacter code points as `�`. The row says `Name has hidden characters`. What is extracted keeps
-  its name. *Why:* the software renderer can draw them as nothing, and a name in them then looks like only its
+- Mathematical and enclosed letters and digits are shown as the ordinary ones they stand for, and the row says
+  `Name has unusual characters`: nothing in such a name is hidden. Private-use, unassigned and noncharacter code points
+  are shown as `�`, and the row says `Name has hidden characters`, as it does for a name with both. What is extracted
+  keeps its name. *Why:* the software renderer can draw them as nothing, and a name in them then looks like only its
   extension. Scripts and emoji are left as they are.
 - The full name is the row's tooltip when it is cut.
 - Use the same cleaning function for the title, tooltips, sheets, errors and accessible labels.
@@ -520,6 +521,8 @@ Rules that go with the table:
   `This would unpack to far more than expected`, and the buttons are `Cancel` and `Continue anyway`.
 - **Unsafe entries cannot be forced.** There is no override.
 - If only one file was asked for and it failed, the facts give its reason directly.
+- A row whose name is not shown as it is written says so: `Name has hidden characters`, or
+  `Name has unusual characters` where only letters or digits are shown as ordinary ones ([section 7](#7-browsing-and-picking)).
 - An archive found to be damaged only while it is extracted is partly failed too, and the facts say
   `Extracted 812 files. The archive is damaged, so the rest couldn’t be read.`
 - **Problem list:** each file has one row. Over 1,000 problems, show 1,000 and `and 312 more`. The row menu has

@@ -4,20 +4,24 @@
 //!
 //! With names, only those pictures are taken.
 //! The real app with the real engine, on the software renderer, which draws into memory: no screen or pointer is
-//! needed. The pickers are never opened. Exits with an error if a state is not reached.
+//! needed. The pickers are never opened. Exits with an error, and names them, if any of the pictures was not taken.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::error::Error;
 use std::fs;
 use std::io;
+use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
+use tinker_archive_core::{Archive, Entry, Format, JobContext, Selection, Sink};
 use tinker_archive_gui::app::{App, Config, Pickers};
 use tinker_archive_gui::integrate::{FileManager, Integration, Note, Status, Switch};
 use tinker_archive_gui::single::{Command, Request};
@@ -30,6 +34,75 @@ use tinker_archive_testkit::zip::{Member, Zip};
 const PATIENCE: Duration = Duration::from_secs(60);
 /// For the sheet to slide in and the list to be drawn.
 const SETTLE: Duration = Duration::from_millis(700);
+
+/// The archive whose job the pictures of a running one are of.
+const MANY: &str = "server-backup.zip";
+const MANY_FILES: u64 = 20_000;
+
+/// An archive whose extraction stands still a quarter of the way for as long as it takes to be looked at, however fast
+/// the disk is: the engine's counters say how far it is, and nothing is written. Cancelling, which is how each of its
+/// scenes ends, lets it go.
+struct Held(Box<dyn Archive>);
+
+impl Archive for Held {
+    fn format(&self) -> Format {
+        self.0.format()
+    }
+
+    fn path(&self) -> Option<&Path> {
+        self.0.path()
+    }
+
+    fn volumes(&self) -> Vec<PathBuf> {
+        self.0.volumes()
+    }
+
+    fn input_size(&self) -> Option<u64> {
+        self.0.input_size()
+    }
+
+    fn verifies_content(&self) -> bool {
+        self.0.verifies_content()
+    }
+
+    fn lists_cheaply(&self) -> bool {
+        self.0.lists_cheaply()
+    }
+
+    fn list(
+        &mut self,
+        job: &JobContext,
+        visit: &mut dyn FnMut(&Entry) -> ControlFlow<()>,
+    ) -> Result<(), tinker_archive_core::Error> {
+        self.0.list(job, visit)
+    }
+
+    fn extract(
+        &mut self,
+        job: &JobContext,
+        _: &Selection,
+        _: &Sink,
+    ) -> Result<(), tinker_archive_core::Error> {
+        let progress = job.progress();
+        progress.start(0);
+        progress.entries_total.store(MANY_FILES, Ordering::Relaxed);
+        progress.entries_done.store(5_300, Ordering::Relaxed);
+        progress.output_total.store(1_000, Ordering::Relaxed);
+        progress.output_done.store(265, Ordering::Relaxed);
+        while !job.cancel_token().is_cancelled() {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        job.cancel_token().check()
+    }
+}
+
+fn open(path: &Path, job: &JobContext) -> Result<Box<dyn Archive>, tinker_archive_core::Error> {
+    let archive = tinker_archive_core::open(path, job)?;
+    if path.file_name().is_some_and(|name| name == MANY) {
+        return Ok(Box::new(Held(archive)));
+    }
+    Ok(archive)
+}
 
 struct Nothing;
 
@@ -221,7 +294,7 @@ fn samples(folder: &Path) -> std::io::Result<Samples> {
         .dated(DATE, TIME)
         .finish();
     let mut many = Zip::new();
-    for number in 0..20_000 {
+    for number in 0..MANY_FILES {
         many = many.file(format!("backup/{number:05}.log"), "line\n");
     }
     // Names that are long, run the other way, or try to hide their extension.
@@ -257,7 +330,7 @@ fn samples(folder: &Path) -> std::io::Result<Samples> {
         trip: write("Iceland trip.zip", trip.dated(DATE, TIME).finish())?,
         locked: write("taxes-2025.zip", locked)?,
         unsafe_items: write("invoice.zip", unsafe_items)?,
-        many: write("server-backup.zip", many.dated(DATE, TIME).finish())?,
+        many: write(MANY, many.dated(DATE, TIME).finish())?,
         broken: write("holiday.zip", b"<!DOCTYPE html><html></html>".to_vec())?,
     })
 }
@@ -515,11 +588,15 @@ struct Shoot {
     scene: usize,
     step: usize,
     dark: bool,
-    /// Times the scene's job has ended before its picture was taken.
-    missed: u32,
     since: Instant,
     opened: bool,
     failed: Vec<String>,
+    /// The pictures that were written.
+    taken: HashSet<String>,
+}
+
+fn file_name(scene: &str, dark: bool) -> String {
+    format!("{scene}-{}.png", if dark { "dark" } else { "light" })
 }
 
 /// One turn. `false` when every picture has been taken.
@@ -540,21 +617,24 @@ fn turn(app: &App, shoot: &mut Shoot) -> bool {
         shoot.since = Instant::now();
         return true;
     }
-    // Scenes before this one closed their windows, so this scene's is the last.
-    let Some(window) = app.windows().pop() else {
-        // A job's window is not there at once: other launches of the same command are waited for.
-        return scene.command.is_some() && shoot.since.elapsed() < PATIENCE;
-    };
-    // Nothing can be sized or drawn before the system has made the window, and a job's waits to be shown.
-    if !window.window().has_winit_window() || !window.window().is_visible() {
-        return shoot.since.elapsed() < PATIENCE;
-    }
-    let index = app.windows().len() - 1;
-    let Some(state) = app.state(index) else {
-        return false;
+    // Scenes before this one closed their windows, so this scene's is the last. Nothing can be sized or drawn before
+    // the system has made it, and a job's is not there at once, nor shown at once.
+    let window = app
+        .windows()
+        .pop()
+        .filter(|window| window.window().has_winit_window() && window.window().is_visible());
+    let index = app.windows().len().saturating_sub(1);
+    let Some((window, state)) = window.and_then(|window| Some((window, app.state(index)?))) else {
+        if shoot.since.elapsed() > PATIENCE {
+            shoot
+                .failed
+                .push(format!("{}: no window to draw", scene.name));
+            app.close(index);
+            shoot.next();
+        }
+        return true;
     };
     let mut next = false;
-    let mut again = false;
     if let Some(step) = scene.steps.get(shoot.step) {
         if step(&window, &state) {
             shoot.step += 1;
@@ -567,57 +647,41 @@ fn turn(app: &App, shoot: &mut Shoot) -> bool {
             next = true;
         }
     } else {
-        // A running job does not wait to be looked at, and each of its pictures is of a job of its own.
-        let moving = scene.name == "running" || scene.name == "job";
-        let wait = if moving {
-            Duration::from_millis(50)
-        } else {
-            SETTLE
-        };
         // Set every turn: the system's scheme, which may be either, can arrive after the window.
         window.invoke_show_scheme(shoot.dark);
-        if shoot.since.elapsed() >= wait {
-            let scheme = if shoot.dark { "dark" } else { "light" };
-            if moving && !state.running() {
-                // The job was over too soon, and this would be a picture of something else.
-                shoot.missed += 1;
-                if shoot.missed > 5 {
-                    shoot.failed.push(format!(
-                        "{}-{scheme}: the job ended before the picture",
-                        scene.name
-                    ));
-                    next = true;
-                } else {
-                    again = true;
+        if shoot.since.elapsed() >= SETTLE {
+            let name = file_name(scene.name, shoot.dark);
+            match save(&window, &shoot.out.join(&name)) {
+                Ok(()) => {
+                    shoot.taken.insert(name);
                 }
+                Err(error) => shoot.failed.push(format!("{name}: {error}")),
+            }
+            if shoot.dark {
+                next = true;
             } else {
-                let path = shoot.out.join(format!("{}-{scheme}.png", scene.name));
-                if let Err(error) = save(&window, &path) {
-                    shoot.failed.push(format!("{}: {error}", scene.name));
-                }
-                if shoot.dark {
-                    next = true;
-                } else {
-                    shoot.dark = true;
-                    shoot.since = Instant::now();
-                    again = moving;
-                }
+                shoot.dark = true;
+                shoot.since = Instant::now();
             }
         }
     }
     if next {
-        shoot.scene += 1;
-        shoot.dark = false;
-        shoot.missed = 0;
-    }
-    if next || again {
-        shoot.opened = false;
+        shoot.next();
         // A window with a job asks before it closes; there is one window at a time, so hiding it is enough.
         if !app.close(index) {
             window.invoke_sheet_other_clicked();
         }
     }
     true
+}
+
+impl Shoot {
+    /// On to the next scene.
+    fn next(&mut self) {
+        self.scene += 1;
+        self.dark = false;
+        self.opened = false;
+    }
 }
 
 fn run() -> Result<Vec<String>, Box<dyn Error>> {
@@ -636,7 +700,7 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         .renderer_name("software".into())
         .select()?;
     let app = Rc::new(App::new(Config {
-        opener: Arc::new(tinker_archive_core::open),
+        opener: Arc::new(open),
         pickers: Rc::new(Nothing),
         reveal: Box::new(|_| {}),
         places: Places {
@@ -669,10 +733,10 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         scene: 0,
         step: 0,
         dark: false,
-        missed: 0,
         since: Instant::now(),
         opened: false,
         failed: Vec::new(),
+        taken: HashSet::new(),
     }));
     let timer = slint::Timer::default();
     let (driven, progress) = (app.clone(), shoot.clone());
@@ -686,7 +750,17 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         },
     );
     slint::run_event_loop_until_quit()?;
-    let failed = shoot.borrow().failed.clone();
+    let shoot = shoot.borrow();
+    let mut failed = shoot.failed.clone();
+    // However the run ended.
+    for scene in &shoot.scenes {
+        for dark in [false, true] {
+            let name = file_name(scene.name, dark);
+            if !shoot.taken.contains(&name) {
+                failed.push(format!("{name}: not taken"));
+            }
+        }
+    }
     Ok(failed)
 }
 
