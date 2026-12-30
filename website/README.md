@@ -16,11 +16,18 @@ folder. Before a change goes in, run `pnpm lint` and `pnpm format` too.
 Change `VERSION` in [`src/release.ts`](src/release.ts). The file names and links follow from it. Check the sizes in the
 same file against the release.
 
-## The site's address
+## Publishing
 
-Social networks need a full address for the preview picture. Give it when building, once there is one:
+The site is at https://archive.tinkerindustries.co, on Cloudflare Workers, set up in [`wrangler.jsonc`](wrangler.jsonc).
+To publish what is in this folder:
 
-    SITE_URL=https://the.address/ pnpm build
+    pnpm build
+    npx wrangler deploy
+
+The link previews need the site's full address. It is in `vite.config.ts`, and `SITE_URL` replaces it for a build that
+goes somewhere else.
+
+`no-transform` in [`public/_headers`](public/_headers) keeps Cloudflare from adding its analytics script to the page.
 
 ## Pictures and licences
 
