@@ -277,3 +277,43 @@ fn launches_close_together_join_one_window() {
     ask(&h, Command::Open, &[]);
     assert_eq!(h.app.windows().len(), 3);
 }
+
+/// A Mac app that is started for a service gets no arguments: the service arrives a moment later, and no empty window
+/// is to show beside it.
+#[test]
+fn a_start_for_a_service_shows_no_empty_window() {
+    let h = Harness::new();
+    let archive = h.file("pair.zip", pair("alpha"));
+    h.app.await_launch();
+    h.app.launched(false);
+    assert!(h.app.windows().is_empty());
+    ask(&h, Command::ExtractHere, &[&archive]);
+    gather();
+    until(&h, "the job to end", || h.app.windows().is_empty());
+    // Long after the wait has run out.
+    after(&h, 5000);
+    assert!(h.app.windows().is_empty());
+    assert_eq!(h.read("a.txt"), "alpha");
+}
+
+#[test]
+fn an_ordinary_start_opens_the_empty_window_at_once() {
+    let h = Harness::new();
+    h.app.await_launch();
+    assert!(h.app.windows().is_empty());
+    h.app.launched(true);
+    assert_eq!(h.app.windows().len(), 1);
+    after(&h, 5000);
+    assert_eq!(h.app.windows().len(), 1);
+}
+
+#[test]
+fn a_start_that_hears_nothing_still_opens_the_empty_window() {
+    let h = Harness::new();
+    h.app.await_launch();
+    h.app.launched(false);
+    after(&h, 2900);
+    assert!(h.app.windows().is_empty());
+    after(&h, 100);
+    assert_eq!(h.app.windows().len(), 1);
+}

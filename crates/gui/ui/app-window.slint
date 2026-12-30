@@ -40,6 +40,8 @@ component EmptyMat inherits Rectangle {
     // A folder was dropped, and why nothing happened.
     in property <string> notice;
     in property <int> focus-request;
+    // A sheet is open over the mat: nothing here can be reached.
+    in property <bool> inert;
     callback open();
     background: Theme.mat;
     // The whole mat opens the picker.
@@ -81,6 +83,7 @@ component EmptyMat inherits Rectangle {
                 changed request => { self.take-focus(); }
                 init => { self.take-focus(); }
                 height: 40px;
+                enabled: !root.inert;
                 kind: ButtonKind.signal;
                 text: Words.open-an-archive;
                 clicked => { root.open(); }
@@ -147,6 +150,15 @@ export component AppWindow inherits Window {
     in property <string> fixed-folder;
     in-out property <int> setting-where;
     in-out property <int> setting-after;
+    // The file manager's part of Settings: see SettingsSheet.
+    in property <string> shell-heading;
+    in property <bool> shell-offer;
+    in property <bool> shell-commands;
+    in-out property <bool> shell-open;
+    in-out property <bool> shell-here;
+    in-out property <bool> shell-folder;
+    in property <bool> shell-defaults;
+    in property <string> shell-note;
     // What a screen reader is told as it happens.
     in property <string> announce;
     in property <string> notice;
@@ -217,6 +229,8 @@ export component AppWindow inherits Window {
     callback sheet-wants(length);
     // The height of the label, which is all that the window of a shell command holds.
     callback label-wants(length);
+    callback shell-changed();
+    callback open-default-apps();
     callback setting-changed(int, int);
     callback choose-fixed-folder();
     callback show-licences();
@@ -371,7 +385,41 @@ export component AppWindow inherits Window {
             can-drop: root.can-drop;
             notice: root.notice;
             focus-request: root.main-request;
+            inert: root.asking;
             open => { root.open(); }
+        }
+        // Settings and About lie over any state. Here there is no label for them to slide out from under.
+        if root.view == View.empty && root.sheet == SheetKind.settings: SettingsSheet {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            where <=> root.setting-where;
+            after <=> root.setting-after;
+            fixed-folder: root.fixed-folder;
+            wants(h) => { root.sheet-wants(h); }
+            changed-settings => { root.setting-changed(root.setting-where, root.setting-after); }
+            choose-folder => { root.choose-fixed-folder(); }
+            shell-heading: root.shell-heading;
+            shell-offer: root.shell-offer;
+            shell-commands: root.shell-commands;
+            shell-open <=> root.shell-open;
+            shell-here <=> root.shell-here;
+            shell-folder <=> root.shell-folder;
+            shell-defaults: root.shell-defaults;
+            shell-note: root.shell-note;
+            shell-changed => { root.shell-changed(); }
+            open-default-apps => { root.open-default-apps(); }
+            dismissed => { root.sheet-dismissed(); }
+        }
+        if root.view == View.empty && root.sheet == SheetKind.about: AboutSheet {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            wants(h) => { root.sheet-wants(h); }
+            show-licences => { root.show-licences(); }
+            dismissed => { root.sheet-dismissed(); }
         }
         if root.view != View.empty: VerticalLayout {
             // Explicit geometry keeps the contents out of the window's minimum size, which is set above.
@@ -512,6 +560,16 @@ export component AppWindow inherits Window {
                     wants(h) => { root.sheet-wants(mat.height + h); }
                     changed-settings => { root.setting-changed(root.setting-where, root.setting-after); }
                     choose-folder => { root.choose-fixed-folder(); }
+                    shell-heading: root.shell-heading;
+                    shell-offer: root.shell-offer;
+                    shell-commands: root.shell-commands;
+                    shell-open <=> root.shell-open;
+                    shell-here <=> root.shell-here;
+                    shell-folder <=> root.shell-folder;
+                    shell-defaults: root.shell-defaults;
+                    shell-note: root.shell-note;
+                    shell-changed => { root.shell-changed(); }
+                    open-default-apps => { root.open-default-apps(); }
                     dismissed => { root.sheet-dismissed(); }
                 }
                 if root.sheet == SheetKind.about: AboutSheet {

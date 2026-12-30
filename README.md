@@ -12,7 +12,10 @@ It opens **ZIP, tar, gzip, 7z and RAR**. It only extracts: it does not create ar
 
 It needs Rust 1.95, and on Linux `pkg-config` and `libfontconfig-dev`. The program is `tinker-archive`. On macOS,
 `crates/gui/scripts/bundle-macos.sh` makes an app bundle for development, so that the Finder can hand it files.
-Installers and the file manager's menu entries are not built yet.
+
+On Windows and Linux, the app's Settings can add `Extract here` and `Extract to folder` to the file manager's menu, and
+offer the app for opening archives. All are off until you turn them on. On macOS the two commands are under `Services`
+in the Finder's menu, once the app is bundled. Installers and downloads are not built yet.
 
 [![Made with Slint](https://raw.githubusercontent.com/slint-ui/slint/master/logo/MadeWithSlint-logo-whitebg.png)](https://slint.dev)
 

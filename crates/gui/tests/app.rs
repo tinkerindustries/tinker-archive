@@ -2,7 +2,9 @@
 
 mod common;
 
+use std::cell::Cell;
 use std::fs;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -149,12 +151,20 @@ fn the_password_sheet_takes_the_keyboard_and_says_when_it_was_wrong() {
     assert_eq!(window.get_sheet(), ui::SheetKind::Password);
     assert_eq!(window.get_sheet_wrong_text(), "");
 
+    // The line that says it was wrong makes the sheet taller, which it says once.
+    h.settle();
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    window.on_sheet_wants(move |_| count.set(count.get() + 1));
     // Typed straight away: the field has the keyboard without a click.
     type_text(&window, "no");
     press(&window, Key::Return);
     h.wait("the wrong password to be said", |_| {
         window.get_sheet_wrong_text() != ""
     });
+    h.settle();
+    h.settle();
+    assert_eq!(asked.get(), 1);
 
     type_text(&window, "pw");
     press(&window, Key::Return);

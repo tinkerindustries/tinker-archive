@@ -422,13 +422,16 @@ and an AppImage has nothing that runs at install. For each file manager found on
 - **Nautilus has no entry of its own for this.** Its extension interface needs a package (`python3-nautilus`) that is
   not there by default, and it changed between versions. Scripts are built in and have been stable. GNOME also has an
   `Extract` of its own.
-- **Thunar's file belongs to the user.** Change it as text: insert before the last `</actions>`, remove only blocks with
-  our two `unique-id`s, and leave every other byte alone. If there is no user file, start from the system's
-  `/etc/xdg/Thunar/uca.xml`, which a user file replaces. If neither has a closing `</actions>`, change nothing and say
-  so. Write a second file and rename it. Thunar reads it at its next start.
+- **Thunar's file belongs to the user.** Change it as text: insert before the last `</actions>`, or write a block of ours
+  again where it is, remove only blocks with our two `unique-id`s, and leave every other byte alone. If there is no user
+  file, start from the system's `/etc/xdg/Thunar/uca.xml`, which a user file replaces. If there is neither, or the list
+  has no closing `</actions>`, change nothing and say which. Write a second file and rename it. Thunar reads it at its
+  next start.
 - KDE's page names `%U` for several files, which gives addresses and not paths; `%F` is in the desktop entry standard
   but not on that page (check 24).
 - Check the MIME names on the Linux machine with `xdg-mime query filetype`.
+- **A known limit:** from a folder whose name holds `%`, GLib does not start a program that a desktop file names, however
+  the `%` is written.
 - After a deb is removed, the entries of each user stay. Nemo hides its own, because of `Dependencies`. The README says
   to turn the switches off first.
 
@@ -855,10 +858,10 @@ first step lists what is really missing.
 
 | # | For the owner | Recommendation |
 |---|---|---|
-| 1 | Do you own `tinker-archive.dev`, or want an identifier from another domain? | No domain: `io.github.tinkerindustries.TinkerArchive`. It needs only that the GitHub name stays yours |
-| 2 | May Inno Setup be installed on the Windows PC? | Yes. Without it there is no installer. The Linux packages need nothing installed: Docker is there, and the tools are in the image |
+| 1 | Do you own `tinker-archive.dev`, or want an identifier from another domain? | **Decided 2026-12-30:** `io.github.tinkerindustries.TinkerArchive`, final. It needs only that the GitHub name stays yours |
+| 2 | May Inno Setup be installed on the Windows PC? | **Decided 2026-12-30:** yes, and 7.1.1 is installed, for the one user, beside an older Inno Setup 6, which the script must not use. The Linux image and its volume may be built in Docker there |
 | 3 | Windows Sandbox for the tests? | Yes, once. It keeps most of the trying-out away from your own registry |
-| 4 | Is this commercial work? Inno Setup asks for-profit organisations, and individuals in for-profit work, with over US$5,000 a year to buy a licence. Donations count | It is a request, not a condition. Buy one if that is you |
+| 4 | Is this commercial work? Inno Setup asks for-profit organisations, and individuals in for-profit work, with over US$5,000 a year to buy a licence. Donations count | **Decided 2026-12-30:** not commercial, so no Inno Setup licence is needed |
 | 5 | Certificates, later? | Not for the first release. Apple's is US$99 a year and ends the warnings there. Microsoft's Artifact Signing starts at US$9.99 a month, for organisations in some countries and individuals in the US and Canada; SmartScreen still warns until the app has a reputation. SignPath's free signing for open source does not allow proprietary parts, so UnRAR probably rules it out |
 | 6 | Intel Macs? | No, as in section 1. A Rust target and `lipo` would add them, untested |
 
