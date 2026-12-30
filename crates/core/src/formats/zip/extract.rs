@@ -36,10 +36,11 @@ const SMALL: u64 = 1 << 20;
 /// Larger deflate data is decoded whole, which is faster for one core, while what
 /// all workers hold for that stays within this much, packed and unpacked, and the
 /// memory budget has room. Otherwise it is streamed.
-const WHOLE_AT_ONCE: u64 = 192 << 20;
-/// The most entries decoded whole at once, small ones aside. With many medium
-/// entries on many threads, more of them was slower (docs/benchmarks.md).
-const WHOLE_ENTRIES: u32 = 4;
+const WHOLE_AT_ONCE: u64 = 384 << 20;
+/// The most entries decoded whole at once, small ones aside. Measured, not
+/// reasoned: on Windows and Linux more than 4 lost part of the gain on many
+/// medium entries, and a Mac needed 8 (docs/benchmarks.md).
+const WHOLE_ENTRIES: u32 = if cfg!(target_os = "macos") { 8 } else { 4 };
 /// How much is read ahead for a run of small entries.
 const READ_AHEAD: u64 = 1 << 20;
 /// Read buffer of a streamed entry.
