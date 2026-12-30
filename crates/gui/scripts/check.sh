@@ -48,6 +48,10 @@ two_archives() { # two_archives <folder>
     tar -czf "$1/two.tar.gz" -C "$1" a.txt
 }
 
+# The socket and lock that the launches below leave, which the app never removes. They are found by the instance name,
+# so the app's own are not touched.
+forget() { cargo run -q --release --locked -p tinker-archive-gui --example measure -- forget "check-$$"; }
+
 # The socket: a second launch gives its file to the first and ends.
 two_launches() {
     local bin="$target/release/tinker-archive" folder first status=0
@@ -62,6 +66,7 @@ two_launches() {
     wait "$first" 2>/dev/null
     heard "$folder/log" one.tar.gz || status=1
     heard "$folder/log" two.tar.gz || status=1
+    forget || status=1
     rm -rf "$folder"
     return $status
 }
@@ -83,6 +88,7 @@ bundle() {
     pkill -f "$app/Contents/MacOS/" || status=1
     /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister \
         -u "$app" 2>/dev/null
+    forget || status=1
     rm -rf "$folder"
     return $status
 }

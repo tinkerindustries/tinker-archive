@@ -9,7 +9,7 @@ use std::time::SystemTime;
 
 use tinker_archive_core::{Entry, EntryKind, SinkOptions, UnsafeReason};
 
-use crate::text::{clean, fold, natural};
+use crate::text::{Changed, clean, fold, natural};
 use crate::ui::SortColumn;
 
 /// The parent of a top-level node.
@@ -96,7 +96,8 @@ pub struct Node {
     pub name: Arc<str>,
     /// Lower case and without accents.
     pub fold: Arc<str>,
-    pub hidden_characters: bool,
+    /// How `name` differs from the name in the archive.
+    pub changed: Option<Changed>,
     pub kind: Kind,
     /// The entry, if the archive has one for it.
     pub entry: Option<u64>,
@@ -279,14 +280,14 @@ impl Builder {
 }
 
 fn node(parent: u32, depth: u16, os_name: Arc<OsStr>) -> Node {
-    let (name, hidden_characters) = clean(&os_name.to_string_lossy());
+    let (name, changed) = clean(&os_name.to_string_lossy());
     Node {
         parent,
         depth,
         fold: Arc::from(fold(&name)),
         name: Arc::from(name),
         os_name,
-        hidden_characters,
+        changed,
         kind: Kind::Folder,
         entry: None,
         size: None,
