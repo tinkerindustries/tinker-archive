@@ -28,9 +28,12 @@ stop() {
 IMAGE=tinker-archive-build
 VOLUME=tinker-archive-build
 TRIPLE=x86_64-unknown-linux-gnu
-# The libraries that are loaded while the app runs, which dpkg-shlibdeps cannot see.
+# The libraries that are loaded while the app runs, which dpkg-shlibdeps cannot see: what LD_DEBUG=libs shows under X11
+# and under Wayland. A keyboard and a pointer bring in libxkbcommon and libwayland-cursor under Wayland.
 LOADED="libxkbcommon0, libxkbcommon-x11-0, libx11-6, libx11-xcb1, libxcursor1, libxi6, libwayland-client0, \
-libwayland-cursor0, libwayland-egl1, libegl1, libgl1"
+libwayland-cursor0"
+# On Linux the app draws in software. OpenGL is loaded only when TKA_RENDERER=femtovg asks for it.
+OPENGL="libwayland-egl1, libegl1, libgl1"
 
 # ---------------------------------------------------------------------------------------------- inside the container
 
@@ -42,6 +45,9 @@ inside() {
     export CARGO_TARGET_DIR=$target
     # What the checks build is thrown away: without these the volume holds gigabytes more.
     export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0
+    # Decimal, as docker counts.
+    held() { du -s -h --si "$home" 2>/dev/null | cut -f1; }
+    local checked=
 
     if [ "$SKIP" = no ]; then
         echo "== checks"
@@ -50,6 +56,9 @@ inside() {
         cargo test --workspace --locked
         cargo clippy --workspace --all-targets --locked --no-default-features -- -D warnings
         cargo test --workspace --locked --no-default-features
+        # More than half of the volume, and nothing below uses it. Kept, it and the build together pass 9 GB.
+        checked="; after the checks, before their build was deleted, $(held)"
+        rm -rf "$target/debug"
     fi
 
     echo "== build"
@@ -171,7 +180,7 @@ Architecture: amd64
 Maintainer: $MAINTAINER
 Installed-Size: $(du -k -s "$deb/usr" | cut -f1)
 Depends: $needs, $LOADED
-Recommends: xdg-desktop-portal
+Recommends: xdg-desktop-portal, $OPENGL
 Section: utils
 Priority: optional
 Homepage: https://github.com/tinkerindustries/tinker-archive
@@ -231,6 +240,7 @@ CONTROL
     for file in $made; do
         printf '  %8s KB  %s\n' "$(du -k "$out/$file" | cut -f1)" "$file"
     done
+    echo "The volume $VOLUME holds $(held)$checked." >"$home/space"
 }
 
 if [ "${1:-}" = --inside ]; then
@@ -341,5 +351,7 @@ run_engine cp "$container:/home/build/out/." "$out"
 
 echo "In $out, with SHA256SUMS-linux and symbols/"
 echo "Nothing was uploaded, tagged or published. Next: try the files, then join the SHA256SUMS parts."
+echo "Space taken: the image $IMAGE is $(run_engine images --format '{{.Size}}' "$IMAGE")."
+run_engine cp "$container:/home/build/space" - | tar -xO
 echo "The crates and the build are kept in a volume for the next run. To delete it:"
 echo "    $engine volume rm $VOLUME"

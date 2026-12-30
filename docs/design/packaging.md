@@ -671,8 +671,12 @@ Ubuntu 26.04 would not start on anything older, and nothing has to be installed 
 - *Why not mount the repository:* on Windows a mounted folder is slow and has no Unix file modes, and the `.git` of a
   worktree points to a place that does not exist inside. An archive has the modes and line endings that git recorded.
 - **`/home/build` is a named volume, `tinker-archive-build`.** It keeps the crates and the target folder for the next
-  run, and nothing of the build lies in a Windows folder, so none of it on F:. The script ends by printing the command
-  that deletes the volume.
+  run, and nothing of the build lies in a Windows folder, so none of it on F:. The script ends by printing what the image
+  and the volume take, and the command that deletes the volume.
+- **The debug build of the checks is deleted once they pass.** Measured on the owner's PC on 2026-12-30: the image is
+  1.17 GB. With that build kept, the volume of a full run was 9.09 GB, which with the image is more than the 10 GB
+  allowed. A run without the checks leaves 4.4 GB. What a full run takes at the most since then is not measured; the
+  script prints what the volume held before the deletion and what it holds at the end.
 - With `--dry-run` a changed tree is packed as it is: fill a temporary index (`GIT_INDEX_FILE`) with
   `git read-tree HEAD` and `git add -A`, and archive what `git write-tree` returns. The real index and the stash are not
   touched.
@@ -691,18 +695,19 @@ Ubuntu 26.04 would not start on anything older, and nothing has to be installed 
 - The scripts keep LF, because `.gitattributes` says so for every text file, whatever `core.autocrlf` is.
 - A file copied to Windows loses its executable mark. That changes nothing: a downloaded AppImage has none either, and
   the deb and the tarball keep theirs inside.
-- Docker Desktop keeps images and volumes in one file on C:, 22.5 GB today. It grows, and does not shrink by itself when
-  the volume is deleted.
+- Docker Desktop keeps images and volumes in one file on C:. It grows, and does not shrink by itself when the volume is
+  deleted: it was 22.6 GB before the first build and 35.6 GB after the full runs, not all of which may be this build's.
+  Removing the image also leaves about 1 GB in the build cache, which only `docker builder prune` takes away.
 
-**Tried on the owner's PC**, from Git Bash with an image that was there: the source piped in, its modes and line
-endings, a volume owned by an ordinary user, `docker cp` out, and packing a changed tree. **Not tried:** building this
-image or the programs in it, `podman`, and whether `cargo test` passes without a display. If some tests need one, say
-which in the PR and run them on the Linux machine, as `crates/gui/scripts/check.sh` already is.
+**Tried on the owner's PC**, from Git Bash: building the image, the checks and the packages in it, and packing a
+changed tree. `cargo test` passes there without a display; the tests for 7-Zip, zsh and fish leave themselves out, as
+those are not in the image. **Not tried:** `podman`, and a run on a Linux machine.
 
 - **deb:** `dpkg-deb --build --root-owner-group` on the shared tree. `Depends` comes from `dpkg-shlibdeps`; add the
   libraries that are only loaded while running (`libxkbcommon0`, and the X11, Wayland and OpenGL ones the build phase
-  finds with `LD_DEBUG=libs`). `Recommends: xdg-desktop-portal`, for the file pickers. `Section: utils`. RAR support is
-  not free software in Debian's sense, so this is a package to download, not one for Debian.
+  finds with `LD_DEBUG=libs`). It found no OpenGL ones, as the app draws in software on Linux, so those are under
+  `Recommends`, for `TKA_RENDERER=femtovg`. `Recommends: xdg-desktop-portal`, for the file pickers. `Section: utils`. RAR
+  support is not free software in Debian's sense, so this is a package to download, not one for Debian.
 - **AppImage:** `appimagetool` with the image's runtime file, `--runtime-file`. *Why:* otherwise the tool downloads
   whatever the runtime is that day.
 - **Checks of the packages:** `lintian`, `appstreamcli validate --no-net` and `desktop-file-validate`, in the container.
@@ -846,7 +851,7 @@ of the work: `winresource`, `clap_mangen` and `resvg`, all MIT or MIT and Apache
 | Windows | Windows Sandbox (a Windows feature; administrator and restart) | Checks 5, 13 to 21 | Part of Windows, size not found | Windows' |
 | Windows | Already there: Rust, Visual C++, the Windows SDK with `rc` and `signtool` | | | |
 | Mac | Nothing expected: Rust and Xcode's command line tools are there | | | |
-| Linux build, on the Windows PC | Nothing: Docker Desktop is there and runs Linux containers (29.10.2) | `release-linux.sh` | The image and volume on C:, 5 to 10 GB, estimate | |
+| Linux build, on the Windows PC | Nothing: Docker Desktop is there and runs Linux containers (29.10.2) | `release-linux.sh` | Image 1.17 GB. Volume, measured: 9.09 GB at the most while the checks' build was kept, 4.4 GB without the checks ([section 7](#linux-release-linuxsh)) | |
 | Linux build, on the Linux machine | Nothing, if `docker` or `podman` is there. Otherwise build on the Windows PC | The same | The same | |
 | In the image, not on a machine | The table in [section 7](#linux-release-linuxsh) | The same | In the figure above | Various free ones, some GPL. Only `appimagetool`'s runtime (MIT) and the linked parts of glibc and gcc are shipped |
 | Linux | Dolphin, Nemo and Thunar, best in a virtual machine or a container with a display | Check 24 | Several hundred MB, estimate | GPL, not shipped |
