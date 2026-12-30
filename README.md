@@ -4,12 +4,13 @@ A very fast archive extractor for Windows, macOS and Linux, with a command line 
 
 It opens **ZIP, tar, gzip, 7z and RAR**. It only extracts: it does not create archives.
 
-> Early development. See [docs/PLAN.md](docs/PLAN.md) for what is built and what is next.
+> 0.1.0 is the first release: see the [known gaps](#known-gaps-in-the-first-version), and [docs/PLAN.md](docs/PLAN.md) for
+> what is built and what is next.
 
 ## Download
 
-No release has been made yet. A release will be these files, each holding the desktop app and the command line, `tka`,
-with `SHA256SUMS` beside them:
+From the [latest release](https://github.com/tinkerindustries/tinker-archive/releases/latest). Each file holds the desktop
+app and the command line, `tka`, and `SHA256SUMS` is beside them:
 
 | File | For |
 |---|---|
