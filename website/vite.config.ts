@@ -3,7 +3,9 @@ import tailwindcss from "@tailwindcss/vite"
 import react from "@vitejs/plugin-react"
 import { defineConfig, type Plugin } from "vite"
 
-const siteUrl = process.env.SITE_URL?.replace(/\/*$/, "/")
+const siteUrl = (
+  process.env.SITE_URL ?? "https://archive.tinkerindustries.co"
+).replace(/\/*$/, "/")
 
 function socialTags(): Plugin {
   const title = "Tinker Archive"
@@ -14,12 +16,12 @@ function socialTags(): Plugin {
     "og:title": title,
     "og:description": description,
     "og:locale": "en_AU",
-    "og:image": `${siteUrl ?? "./"}social.png`,
+    "og:image": `${siteUrl}social.png`,
     "og:image:width": "1200",
     "og:image:height": "630",
     "og:image:alt":
       "Tinker Archive’s window, with a ZIP file open and its photos listed.",
-    ...(siteUrl && { "og:url": siteUrl }),
+    "og:url": siteUrl,
   }
 
   return {
@@ -33,9 +35,7 @@ function socialTags(): Plugin {
         tag: "meta",
         attrs: { name: "twitter:card", content: "summary_large_image" },
       },
-      ...(siteUrl
-        ? [{ tag: "link", attrs: { rel: "canonical", href: siteUrl } }]
-        : []),
+      { tag: "link", attrs: { rel: "canonical", href: siteUrl } },
     ],
   }
 }

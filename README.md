@@ -7,7 +7,7 @@ It opens **ZIP, tar, gzip, 7z and RAR**. It only extracts: it does not create ar
 > 0.1.0 is the first release: see the [known gaps](#known-gaps-in-the-first-version), and [docs/PLAN.md](docs/PLAN.md) for
 > what is built and what is next.
 
-The website is in [`website`](website).
+The website is [archive.tinkerindustries.co](https://archive.tinkerindustries.co), made from [`website`](website).
 
 ## Download
 
