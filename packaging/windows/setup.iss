@@ -49,7 +49,7 @@ DisableWelcomePage=yes
 DisableDirPage=yes
 DisableProgramGroupPage=yes
 DisableReadyPage=yes
-; The registry says what is on, not what the last Setup was told: see InitializeWizard.
+; The registry says what is on, not what the last Setup was told: see TickWhatIsOn.
 UsePreviousTasks=no
 ; Never `force`: it would cut off a running extraction.
 CloseApplications=yes
@@ -207,7 +207,7 @@ end;
 
 { The choices start as what is on now, which may have been changed in the app since the last Setup. So an upgrade
   keeps it, silent ones too. }
-procedure InitializeWizard;
+procedure TickWhatIsOn;
 var
   Folder, Tasks: String;
 begin
@@ -227,11 +227,21 @@ begin
     WizardSelectTasks(Tasks);
 end;
 
-{ With no Ready page, the choices page is the one that installs. }
+var
+  Ticked: Boolean;
+
+{ Setup makes the boxes only on its way to the choices page, which a silent install goes through as well. In
+  InitializeWizard there are none yet, and WizardSelectTasks does nothing without saying so. Only the first time, so
+  that coming back to the page keeps what the user chose.
+  With no Ready page, the choices page is also the one that installs. }
 procedure CurPageChanged(CurPageID: Integer);
 begin
-  if CurPageID = wpSelectTasks then
-    WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
+  if CurPageID <> wpSelectTasks then
+    exit;
+  if not Ticked then
+    TickWhatIsOn;
+  Ticked := True;
+  WizardForm.NextButton.Caption := SetupMessage(msgButtonInstall);
 end;
 
 { The ticked choices, as --integrate takes them: exactly these on, the others off. }

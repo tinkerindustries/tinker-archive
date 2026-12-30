@@ -11,7 +11,7 @@ Between its first install and its uninstall it adds, under HKEY_CURRENT_USER: th
 the app under Software\Classes, Software\TinkerArchive and Software\RegisteredApplications; the installed folder's bin
 on the user's Path; and Setup's Uninstall key. It also adds a Start menu shortcut, installs into -Folder, and writes
 into %APPDATA%\Tinker Archive. All of that is taken away by the uninstaller, which is what is being tested. It needs no
-administrator rights. It takes about two minutes, most of it reading the registry between the steps.
+administrator rights. It takes two to three minutes, most of it reading the registry between the steps.
 
 It refuses to start if the app is installed or any of those keys is there. It repairs nothing: if something is left or
 lost, it says what, and prints the Path there was before. The settings file is copied aside and put back.
@@ -51,12 +51,14 @@ $types = @(
     @('.tar', 'TinkerArchive.Tar.1', 'tar archive', 14),
     @('.tgz', 'TinkerArchive.Tar.1', 'tar archive', 14),
     @('.gz', 'TinkerArchive.Gzip.1', 'gzip file', 15))
-# What Explorer writes by itself while programs run: its note of programs' names, and of how folders look.
+# What Windows writes by itself while programs run: Explorer's note of programs' names and of how folders look, and when
+# the apps that come with Windows last ran.
 $noise = @(
     'Software\Classes\Local Settings\MuiCache',
     'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache',
     'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU',
-    'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags')
+    'Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\Bags',
+    'Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel\SystemAppData')
 
 $startMenu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
 $data = Join-Path $env:APPDATA 'Tinker Archive'
@@ -228,6 +230,12 @@ function Test-State([string]$Label, [string[]]$Tasks, [bool]$Installed) {
         $known = $noise | Where-Object { $key -ieq $_ -or $key.StartsWith("$_\", 'OrdinalIgnoreCase') } |
             Select-Object -First 1
         if ($known) { $left[$known] = 1 + $left[$known]; continue }
+        # The app removes the key of an extension that its own value leaves empty. It cannot tell one that was there,
+        # empty, before it, and nothing reads an empty one.
+        if ($emptyBefore -contains $item -and -not $now.ContainsKey($item)) {
+            Write-Host "   gone, and was empty before: $item"
+            continue
+        }
         $how = if (-not $before.ContainsKey($item)) { 'added' } elseif (-not $now.ContainsKey($item)) { 'removed' }
         else { 'changed' }
         Note-Problem "${Label}: $how $($item.Replace("`t", ' [') )$(if ($item.Contains("`t")) { ']' })"
@@ -237,7 +245,7 @@ function Test-State([string]$Label, [string[]]$Tasks, [bool]$Installed) {
             if ($now.ContainsKey($item)) { Add-Content -LiteralPath $differences -Value "  now: $($now[$item])" }
         }
     }
-    foreach ($known in $left.Keys) { Write-Host "   left out, Explorer's own: $($left[$known]) under $known" }
+    foreach ($known in $left.Keys) { Write-Host "   left out, Windows' own: $($left[$known]) under $known" }
 
     $files = @(Read-Files)
     foreach ($difference in Compare-Object @($filesBefore) $files) {
@@ -311,6 +319,11 @@ else {
 # Kept until the end shows that nothing changed, in case the script is cut off.
 $pathBefore | ForEach-Object { "$($_.Kind)`n$($_.Data)" } | Set-Content -LiteralPath $pathFile
 $before = Read-Registry
+$emptyBefore = @($extensions | ForEach-Object { "Software\Classes\$_" } | Where-Object {
+        $key = $_
+        $before.ContainsKey($key) -and
+        -not ($before.Keys | Where-Object { $_.StartsWith("$key`t", 'OrdinalIgnoreCase') -or $_.StartsWith("$key\", 'OrdinalIgnoreCase') })
+    })
 $filesBefore = @(Read-Files)
 $started = Get-Date
 
@@ -324,6 +337,12 @@ try {
 
     Install '3-again' ''
     Test-State '3-again' $all $true
+
+    # Changed in the app since, as its Settings do it.
+    $some = 'open', 'folder'
+    Invoke-Waiting $app "--integrate $($some -join ',')"
+    Install '3-some' ''
+    Test-State '3-some' $some $true
 
     Install '4-off' '/TASKS=""'
     Test-State '4-off' @() $true

@@ -257,8 +257,9 @@ install runs neither.
 They are the same thing: run Setup again, a newer or the same one.
 
 - The choices page shows what is on **now**, read from the registry, not what the last Setup was told. *Why:* they may
-  have been changed in the app since. In `InitializeWizard`, unless `/TASKS` or `/MERGETASKS` was given, call
-  `WizardSelectTasks` with the current state.
+  have been changed in the app since. When the choices page comes up for the first time, unless `/TASKS` or
+  `/MERGETASKS` was given, call `WizardSelectTasks` with the current state. Not in `InitializeWizard`: Setup has not
+  made the boxes by then, and the call does nothing. A silent install goes through the page too.
 - After copying, `[Run]` calls `--integrate` with exactly the ticked choices, hidden, and waits. If it fails, Setup says
   `Tinker Archive is installed, but its Explorer entries could not be written.` and finishes normally.
 - An older version over a newer one is allowed. There is no data to convert.
