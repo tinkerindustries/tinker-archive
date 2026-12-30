@@ -36,7 +36,8 @@ format.
 Entries are decoded one at a time, in archive order, while the sink's writer threads create and write the files.
 Non-solid entries are **not** decoded in parallel, which the plan first asked for: UnRAR keeps its error state and some
 tables in unprotected globals, so two decoders in one process are not safe. UnRAR still uses several threads inside one
-large entry. Section 5 is how parallel decoding could be had.
+large entry, and is given one thread when there is little to decode ([speed](#8-speed)). Section 5 is how parallel
+decoding could be had.
 
 ## 2. Why not `rars`
 
@@ -84,6 +85,10 @@ Compiler hardening: MSVC `/GS` and `/sdl`; gcc and clang `-fstack-protector-stro
 `_FORTIFY_SOURCE=2`. Two are left out. Control Flow Guard needs a linker flag that a dependency's build script cannot
 pass; the packaging phase should add `-C control-flow-guard` and check it. `_GLIBCXX_ASSERTIONS` would turn any
 harmless one-past-the-end indexing in UnRAR into an abort, and it could not be tried here.
+
+gcc and clang also get `-fno-strict-aliasing`, as UnRAR reads its byte buffers through wider types. It was measured with
+gcc 16.1 on Windows, the library alone testing each of four samples in turn with and without it, 11 rounds: between
+0.99 and 1.00 times as long with the flag.
 
 ### Damaged input
 
@@ -219,6 +224,8 @@ pipe, and the disk may be the limit. Solid archives and archives with one domina
 **Recommendation.** Worth doing, as one design for both containment and speed, in phase 6: workers first, then the
 sandbox. Not in this phase. Until then, keeping UnRAR current matters most.
 
+Phase 6 looked again and did not build it: see [benchmarks.md](benchmarks.md#non-solid-rar-in-worker-processes).
+
 ## 6. Corpus and coverage
 
 The samples are in `crates/core/tests/data/rar`, with sources and licences in its README. All were made by other
@@ -314,6 +321,21 @@ Read with care:
   because it writes on another thread while decoding. It is one very compressible sample.
 - One thread instead of the default took 120 ms rather than 58 on the 242 MB sample, and made no clear difference on
   the others.
+
+**UnRAR's threads on small archives.** Each time it opens an archive to extract or test, UnRAR may start up to 8 threads
+to decode RAR 5 and up to 8 to check what it decoded. It is now given one when less than 8 MB is to be decoded. The same
+PC, one build with the count set from outside, 1 to 16, run in turn, 30 to 40 rounds:
+
+| Sample (unpacked size) | 1 thread | more threads |
+|---|---|---|
+| RAR 5 of one small file (90 KB) | 11 ms | 13 to 14 ms |
+| RAR 5 with a filter (1.2 MB) | 13 ms | 14 to 15 ms |
+| RAR 4, solid PPMd (1.7 MB) | 33 ms | 34 to 37 ms |
+| RAR 4 (20 MB): test / extract | 17 / 24 ms | 15 / 21 ms with 8 or 16 |
+| RAR 4 (242 MB): test | 89 ms | 56 ms with 16 |
+
+So threads cost about 2 ms and pay on 20 MB; 8 MB is an estimate of where they cross, between samples. The threads that
+decode RAR 5 could not be measured at a size where they matter: the largest RAR 5 sample here is 1.2 MB.
 
 ## 9. Replacing or removing UnRAR
 

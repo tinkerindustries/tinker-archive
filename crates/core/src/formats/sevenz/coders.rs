@@ -114,6 +114,7 @@ impl Decode<'_> {
                         input,
                         dictionary,
                         parallel,
+                        self.job.memory().clone(),
                         self.job.cancel_token().clone(),
                     )),
                     None => Box::new(Lzma2Reader::new(input, dictionary, None)),

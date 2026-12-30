@@ -1,12 +1,13 @@
 //! [`EntryWriter`]: where a backend puts one entry's data.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::fs::Metadata;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use super::disk::{Decision, FileOut, Made};
+use super::gate::Place;
 use super::links::{Link, LinkKind};
 use super::order::Turn;
 use super::pipeline::PipedFile;
@@ -27,12 +28,14 @@ thread_local! {
 }
 
 impl Sink {
-    /// The overwrite policy, applied to one entry.
-    pub(super) fn decider<'a>(
+    /// The overwrite policy, applied to one entry. `place` is what the entry
+    /// holds of the limit on files at once, which is given up to ask.
+    pub(super) fn decider<'a, 'g>(
         &'a self,
         name: &'a str,
         size: Option<u64>,
         modified: Option<SystemTime>,
+        place: Option<&'a Cell<Option<Place<'g>>>>,
     ) -> impl Fn(&Path, &Metadata, bool) -> Result<Decision> + 'a {
         // `keep` says that what is there must not be replaced.
         move |path, existing, keep| {
@@ -43,6 +46,11 @@ impl Sink {
                 Overwrite::Fail => Decision::Fail,
                 Overwrite::Replace => Decision::Replace,
                 Overwrite::Ask(resolver) => {
+                    // Others go on writing while a person thinks, and the entry
+                    // goes without for the rest of its time.
+                    if let Some(place) = place {
+                        place.take();
+                    }
                     // One question at a time.
                     let _asking = lock(&self.asking);
                     self.check()?;
@@ -95,6 +103,8 @@ enum State<'a> {
     /// Writing the file on this thread.
     Direct {
         out: FileOut,
+        /// Held until the file is closed.
+        place: Option<Place<'a>>,
         turn: Turn,
         modified: Option<SystemTime>,
         attributes: Option<u32>,
@@ -119,7 +129,7 @@ enum State<'a> {
 impl<'a> EntryWriter<'a> {
     /// Does whatever the entry needs before its data arrives. For a directory
     /// or a link that is everything.
-    pub(super) fn start(sink: &'a Sink, ticket: Ticket) -> Self {
+    pub(super) fn start(sink: &'a Sink, ticket: Ticket, place: Option<Place<'a>>) -> Self {
         let Ticket { item, turn, .. } = ticket;
         let Item {
             index,
@@ -153,11 +163,13 @@ impl<'a> EntryWriter<'a> {
                 }
                 Output::Stream(_) => writer.state = State::Stream { _turn: turn },
                 Output::Disk(disk) => {
-                    let decide = sink.decider(&writer.name, size, modified);
+                    let place = Cell::new(place);
+                    let decide = sink.decider(&writer.name, size, modified, Some(&place));
                     match disk.create_file(&path, mode, skip, &decide) {
                         Ok(Made::Done(out)) => {
                             writer.state = State::Direct {
                                 out,
+                                place: place.take(),
                                 turn,
                                 modified,
                                 attributes,
@@ -330,6 +342,8 @@ impl<'a> EntryWriter<'a> {
         match std::mem::replace(&mut self.state, State::Done) {
             State::Direct {
                 out,
+                // Given back at the end of this arm, the file closed.
+                place: _place,
                 turn,
                 modified,
                 attributes,

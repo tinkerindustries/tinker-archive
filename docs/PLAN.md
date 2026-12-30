@@ -74,7 +74,7 @@ Windows. The coordinator then has the same commit checked on the Mac (`shiny`) a
 | 4 | RAR | 1 | done (#12) |
 | 5a | Engine support for the app | 1 | done (#11) |
 | 5 | Desktop app | 1 to 4, 5a | done (#15, #17), apart from what needs a person: dragging with a real mouse, a screen reader, the [spike](design/gui-spike.md)'s hand tests and checks on real screens |
-| 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | in progress: [baseline](benchmarks.md) on Windows |
+| 6 | Benchmarks, parallel gzip, tuning | 1 to 4 | done but for parallel gzip, [measured](benchmarks.md) and to be decided |
 | 7 | Packaging and shell integration | 5, 6 | the app's side is built ([design](design/packaging.md)): menu entries, icons, notices, man page. The release scripts are not |
 
 Phases 2 to 4 and 5a run side by side, then 5 and 6, then 7. The spike that opens phase 5 needs no engine, so it may also
@@ -163,7 +163,8 @@ Harness comparing against 7-Zip, UnRAR and system tar on: many small files, one 
 Consider decoding non-solid RAR in several worker processes (`docs/rar.md`).
 Reports medians, spread, peak memory, machine and versions. Parallel decoding of large single-member gzip: evaluate
 `gzippy` and `rapidgzip`, adopt one only if it is correct and measurably faster. Then profile and fix the worst cases.
-Fuzz targets for every parser.
+Fuzz targets for every parser: seeded mutation tests in the normal suite, `crates/core/tests/damaged.rs` and
+`rar.rs`, run longer with `TKA_FUZZ_CASES`.
 **Done when:** `docs/benchmarks.md` has reproducible results, including the cases we lose.
 
 ### 7. Packaging and shell integration
