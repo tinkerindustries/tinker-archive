@@ -3,10 +3,11 @@
 
 mod common;
 
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::io;
 use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 
 use common::{Harness, press};
 use i_slint_backend_testing::ElementHandle;
@@ -267,27 +268,64 @@ fn with_no_file_manager_and_a_package_there_is_no_section() {
     assert_eq!(window.get_shell_heading(), "");
 }
 
-/// The note under the boxes comes and goes, and each time the sheet says its height once. It once went on saying it
-/// for ever: the window could not be made shorter, and the app was never idle.
+/// The note under the boxes comes and goes, and each time the sheet says once what height it needs with what it then
+/// holds. It once went on saying it for ever, so that the window could not be made shorter; and then said the height it
+/// had needed before.
 #[test]
-fn a_note_that_comes_or_goes_asks_for_the_height_once() {
+fn a_note_that_comes_or_goes_asks_for_the_new_height_once() {
     let h = Harness::new();
     let entries = Entries::with(explorer());
     let window = settings(&h, Some(&entries));
-    let asked = Rc::new(Cell::new(0));
-    let count = asked.clone();
+    let said = Rc::new(RefCell::new(Vec::new()));
+    let heard = said.clone();
     // In place of what makes the window taller.
-    window.on_sheet_wants(move |_| count.set(count.get() + 1));
+    window.on_sheet_wants(move |height| heard.borrow_mut().push(height));
+    // What the sheet needs as it stands: it says so when it opens.
+    let needs = || {
+        window.invoke_sheet_dismissed();
+        h.settle();
+        said.borrow_mut().clear();
+        window.invoke_open_settings();
+        h.settle();
+        let heights = said.borrow().clone();
+        assert_eq!(heights.len(), 1, "as it opens");
+        heights[0]
+    };
+    let without = needs();
 
     let shown = "Windows 11 shows these under Show more options.";
+    let mut heights = Vec::new();
     for (note, what) in [(shown, "the note"), ("", "the note to go")] {
-        let before = asked.get();
+        said.borrow_mut().clear();
         click(&window, HERE);
-        h.wait(what, |_| window.get_shell_note() == note);
+        // As between two frames of a real window: the app's own messages are taken, and Slint's timers and change
+        // handlers run, but nothing that is under an `if` gets built before the timer has fired.
+        let started = Instant::now();
+        while window.get_shell_note() != note {
+            h.app.pump();
+            assert!(
+                started.elapsed() < Duration::from_secs(30),
+                "waited for {what}"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        slint::platform::update_timers_and_animations();
+        i_slint_backend_testing::mock_elapsed_time(Duration::from_millis(2));
         h.settle();
         h.settle();
-        assert_eq!(asked.get() - before, 1, "waiting for {what}");
+        let asked = said.borrow().clone();
+        assert_eq!(asked.len(), 1, "waiting for {what}: {asked:?}");
+        heights.push((asked[0], needs()));
     }
+    let [(said_with, with), (said_after, after)] = heights[..] else {
+        unreachable!("two turns of the loop");
+    };
+    assert_eq!(said_with, with, "with the note, against {without} without");
+    assert_eq!(said_after, after, "without the note, against {with} with");
+    assert!(
+        with > without && after == without,
+        "{without} {with} {after}"
+    );
 }
 
 /// The window grows to fit the sheet. One the user has made smaller scrolls, and follows the keyboard.
