@@ -425,8 +425,10 @@ fn row50_help_is_the_designed_text() {
             assert!(line.len() <= 80, "{command}: {line}");
         }
     }
-    work.run("--version").is(0, concat!("tka ", env!("CARGO_PKG_VERSION"), "\n"), "");
-    work.run("-V").is(0, concat!("tka ", env!("CARGO_PKG_VERSION"), "\n"), "");
+    work.run("--version")
+        .is(0, concat!("tka ", env!("CARGO_PKG_VERSION"), "\n"), "");
+    work.run("-V")
+        .is(0, concat!("tka ", env!("CARGO_PKG_VERSION"), "\n"), "");
 }
 
 #[test]
