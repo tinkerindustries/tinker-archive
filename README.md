@@ -32,8 +32,14 @@ app and the command line, `tka`, and `SHA256SUMS` is beside them:
 
 ### What Linux needs
 
-The app in the AppImage and in the tarball uses the system's `libfontconfig1`: without it the app does not start, though
-`tka` does. The `.deb` brings it in. The AppImage also needs FUSE (`fusermount3`), or `--appimage-extract-and-run`.
+The app in the AppImage and in the tarball uses these libraries of the system. Without them it does not start, though
+`tka` does. A desktop usually has them, and the `.deb` brings them in. The names are those of Debian and Ubuntu:
+
+- always: `libfontconfig1`
+- under X11: `libx11-6`, `libx11-xcb1`, `libxcursor1`, `libxi6` and `libxkbcommon-x11-0`
+- under Wayland: `libwayland-client0`, `libwayland-cursor0` and `libxkbcommon0`
+
+The AppImage also needs FUSE (`fusermount3`), or `--appimage-extract-and-run`.
 
 ### `tka` in a terminal
 
