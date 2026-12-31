@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released
+## 0.2.0, 31 December 2026
 
 - Screen readers are told what is a heading, a sheet, a folder tree and the current row, and not what a sheet covers.
 - Windows contrast themes. A change of theme or of the text size shows in windows that are open.
