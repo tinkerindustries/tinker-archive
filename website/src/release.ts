@@ -20,7 +20,7 @@ export const downloads = {
   },
   windowsZip: {
     label: "Zip",
-    size: "12 MB",
+    size: "13 MB",
     url: `${FILES}/tinker-archive-${VERSION}-windows-x64.zip`,
   },
   macosDmg: {
@@ -30,7 +30,7 @@ export const downloads = {
   },
   linuxDeb: {
     label: ".deb",
-    size: "11 MB",
+    size: "12 MB",
     url: `${FILES}/tinker-archive_${VERSION}-1_amd64.deb`,
   },
   linuxAppImage: {
