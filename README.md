@@ -4,8 +4,7 @@ A very fast archive extractor for Windows, macOS and Linux, with a command line 
 
 It opens **ZIP, tar, gzip, 7z and RAR**. It only extracts: it does not create archives.
 
-> 0.1.0 is the first release: see the [known gaps](#known-gaps-in-the-first-version), and [docs/PLAN.md](docs/PLAN.md) for
-> what is built and what is next.
+> See the [known gaps](#known-gaps), and [docs/PLAN.md](docs/PLAN.md) for what is built and what is next.
 
 The website is [archive.tinkerindustries.co](https://archive.tinkerindustries.co), made from [`website`](website).
 
@@ -80,7 +79,7 @@ hand on each system.
 
 The app's interface is built with [Slint](https://slint.dev), under its Royalty-free licence.
 
-### Known gaps in the first version
+### Known gaps
 
 - No screen reader has been tried. The app gives headings, sheets and the folder tree their roles, and hides what is
   behind an open sheet.
@@ -89,6 +88,8 @@ The app's interface is built with [Slint](https://slint.dev), under its Royalty-
 - Dragging files in and out on Linux has been tried by script, under X11, sway, and the compositors of GNOME and KDE. It
   has not been tried by hand in a full desktop, or with programs in a sandbox such as Flatpak.
 - No real drag out has been tried by hand on macOS or Windows.
+- When one archive is started from the file manager's menu and there is too little room, `Choose another folder…` closes
+  the window without extracting.
 - Names written only in Han characters do not show whether they are Japanese or Chinese. They are drawn in the form of
   the user's own language, or of the system's choice.
 
