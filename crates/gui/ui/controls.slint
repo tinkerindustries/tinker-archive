@@ -52,13 +52,14 @@ export component PushButton inherits Rectangle {
     min-width: root.text == "" ? 0px : max(root.least-width, words.preferred-width);
     horizontal-stretch: 0;
     border-radius: Theme.radius;
-    opacity: root.enabled ? 1 : 0.5;
-    background: root.kind == ButtonKind.signal ? (touch.pressed ? Theme.signal-press : touch.has-hover ? Theme.signal-hover : Theme.signal)
+    opacity: root.enabled || Theme.contrast ? 1 : 0.5;
+    background: Theme.contrast && !root.enabled ? Theme.surface
+        : root.kind == ButtonKind.signal ? (touch.pressed ? Theme.signal-press : touch.has-hover ? Theme.signal-hover : Theme.signal)
         : root.kind == ButtonKind.on-mat ? (touch.has-hover ? Theme.mat-raised.brighter(12%) : Theme.mat-raised)
         : root.kind == ButtonKind.plain ? (touch.has-hover ? Theme.row-hover : Theme.surface)
         : (touch.has-hover ? Theme.row-hover : transparent);
-    border-width: root.kind == ButtonKind.plain ? 1px : 0px;
-    border-color: Theme.control-border;
+    border-width: Theme.contrast && touch.has-hover ? 2px : root.kind == ButtonKind.plain ? 1px : Theme.outline;
+    border-color: Theme.contrast && !root.enabled ? Theme.contrast-disabled : Theme.control-border;
     animate background { duration: Theme.quick; }
 
     words := HorizontalLayout {
@@ -71,7 +72,8 @@ export component PushButton inherits Rectangle {
             font-size: Theme.body-size;
             font-weight: 600;
             vertical-alignment: center;
-            color: root.kind == ButtonKind.signal ? Theme.on-signal
+            color: Theme.contrast && !root.enabled ? Theme.contrast-disabled
+                : root.kind == ButtonKind.signal ? Theme.on-signal
                 : root.kind == ButtonKind.on-mat ? Theme.on-mat
                 : root.kind == ButtonKind.quiet ? Theme.accent-ink : Theme.ink;
         }
@@ -108,6 +110,8 @@ export component IconButton inherits Rectangle {
     height: 32px;
     border-radius: Theme.radius;
     background: touch.has-hover ? root.hover-tint : transparent;
+    border-width: touch.has-hover ? Theme.outline : 0px;
+    border-color: root.tint;
     Icon { source: root.icon; colorize: root.tint; size: 20px; }
     fs := FocusScope {
         enabled: root.enabled;
@@ -130,13 +134,13 @@ export component TickBox inherits Rectangle {
     width: 16px;
     height: 16px;
     border-radius: 3px;
-    border-width: root.state == 0 ? 1.5px : 0px;
+    border-width: root.state == 0 || Theme.contrast ? 1.5px : 0px;
     border-color: Theme.control-border;
-    background: root.state == 0 ? Theme.surface : Theme.accent-ink;
+    background: root.state == 0 || Theme.contrast ? Theme.surface : Theme.accent-ink;
     if root.state > 0: Icon {
         size: 12px;
         source: root.state == 2 ? @image-url("icons/check-bold.svg") : @image-url("icons/minus-bold.svg");
-        colorize: Theme.surface;
+        colorize: Theme.contrast ? Theme.ink : Theme.surface;
     }
 }
 

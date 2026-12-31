@@ -26,6 +26,12 @@ use windows_sys::core::GUID;
 
 use super::Numbers;
 
+mod look;
+pub use look::{contrast, watch as watch_look};
+
+/// Where the settings of Accessibility are, for this user.
+const ACCESSIBILITY: &str = "Software\\Microsoft\\Accessibility";
+
 /// A null-terminated UTF-16 copy.
 fn wide(text: impl AsRef<OsStr>) -> Vec<u16> {
     text.as_ref().encode_wide().chain([0]).collect()
@@ -38,7 +44,7 @@ fn from_wide(buffer: &[u16]) -> OsString {
 
 /// The text size of Settings, Accessibility. 1.0 when it has never been changed.
 pub fn text_scale() -> f32 {
-    let key = wide("Software\\Microsoft\\Accessibility");
+    let key = wide(ACCESSIBILITY);
     let value = wide("TextScaleFactor");
     let mut percent = 100u32;
     let mut size = size_of::<u32>() as u32;

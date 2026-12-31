@@ -10,7 +10,7 @@ use std::time::Instant;
 use tinker_archive_gui::app::{App, Config, Mailbox};
 use tinker_archive_gui::launch::{self, Launch};
 use tinker_archive_gui::single::{self, Claim, Request};
-use tinker_archive_gui::{backend, dragout, integrate, platform, text};
+use tinker_archive_gui::{backend, dragout, fonts, integrate, platform, text};
 
 /// The app's identifier on Linux: phase 7's desktop file is to be `tinker-archive.desktop`.
 #[cfg(all(unix, not(target_os = "macos")))]
@@ -88,6 +88,7 @@ fn run(request: Request, started: Instant) -> Result<(), slint::PlatformError> {
         .spawn(|| dragout::sweep(&std::env::temp_dir()));
     text::set_numbers(platform::numbers());
     backend::select()?;
+    fonts::start();
     // Wayland matches a window to its .desktop file, and so to its icon, by this. X11 has the program's name already.
     #[cfg(all(unix, not(target_os = "macos")))]
     if std::env::var_os("WAYLAND_DISPLAY").is_some() {
@@ -105,6 +106,7 @@ fn run(request: Request, started: Instant) -> Result<(), slint::PlatformError> {
             .spawn(move || integrate::repair(&*entries));
     }
     app.watch_motion();
+    app.watch_look();
     app.watch_opened_files(trace);
     trace(&request);
     app.start(request);

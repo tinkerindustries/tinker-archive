@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 
 use tinker_archive_core as engine;
 use tinker_archive_core::{
-    Archive, CancelToken, Conflict, ConflictResolver, Destination, Discarded, Entry, EntryKind,
-    EntryPath, Error, Format, JobContext, JobPool, Journal, Limits, Outcome, Overwrite, Password,
-    PasswordProvider, PasswordReply, PasswordRequest, Placement, Progress, Rejection, Resolution,
-    Selection, SinkOptions, TopItems,
+    Archive, CancelToken, Conflict, ConflictResolver, Destination, DestinationInfo, Discarded,
+    Entry, EntryKind, EntryPath, Error, Format, JobContext, JobPool, Journal, Limits, Outcome,
+    Overwrite, Password, PasswordProvider, PasswordReply, PasswordRequest, Placement, Progress,
+    Rejection, Resolution, Selection, SinkOptions, TopItems,
 };
 
+use crate::fonts;
 use crate::tree::{Builder, Found, Item, Kind, Snapshot, Sort, TreeData, planning_options};
 
 /// How an archive is opened: the engine's own way, or a test's.
@@ -52,6 +53,11 @@ pub enum Message {
         folder: PathBuf,
     },
     Discarded(Option<Discarded>),
+    /// The first disk without room for what was asked about.
+    Space {
+        asked: u64,
+        short: Option<Shortage>,
+    },
     /// How ticking or unticking a box of the file manager went.
     Switched(std::io::Result<()>),
 }
@@ -110,16 +116,20 @@ pub struct Asked {
     pub previous: Option<Rejection>,
 }
 
+/// A disk with too little room.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Shortage {
+    pub disk: String,
+    pub needed: u64,
+    pub free: u64,
+}
+
 #[derive(Debug)]
 pub enum Check {
     NotWritable {
         folder: PathBuf,
     },
-    LowSpace {
-        disk: String,
-        needed: u64,
-        free: u64,
-    },
+    LowSpace(Shortage),
     Clash {
         files: u64,
         /// Files of the selection that are not there yet.
@@ -509,6 +519,14 @@ fn list(
     result
 }
 
+/// The first language that one of the names shows itself to be in.
+fn language_of(items: &[Item]) -> Option<&'static str> {
+    items
+        .iter()
+        .flat_map(|item| &item.components)
+        .find_map(|name| fonts::language_of(&name.to_string_lossy()))
+}
+
 /// Two names are enough: with more than one, everything goes into a folder.
 fn top_names<'a>(entries: impl Iterator<Item = &'a Entry>) -> Vec<(OsString, bool)> {
     let options = planning_options();
@@ -570,13 +588,11 @@ fn check(open: &Open, request: &Extract) -> Option<Check> {
             .filter_map(|e| e.size)
             .fold(0u64, u64::saturating_add);
         if needed > free {
-            return Some(Check::LowSpace {
-                disk: info
-                    .volume
-                    .unwrap_or_else(|| base.to_string_lossy().into_owned()),
+            return Some(Check::LowSpace(Shortage {
+                disk: disk_name(info.volume, base),
                 needed,
                 free,
-            });
+            }));
         }
     }
     // Only a folder that may already hold files can clash.
@@ -724,6 +740,8 @@ pub fn tree_thread(outbox: Outbox) -> Sender<TreeCommand> {
             let mut query = String::new();
             let mut tree: Arc<TreeData> = Arc::default();
             let mut complete = false;
+            // Whether a name has shown which language the archive is in.
+            let mut told = false;
             let mut epoch = 0;
             while let Ok(first) = received.recv() {
                 let mut rebuild = false;
@@ -736,9 +754,14 @@ pub fn tree_thread(outbox: Outbox) -> Sender<TreeCommand> {
                             query.clear();
                             complete = false;
                             rebuild = true;
+                            told = false;
                         }
                         TreeCommand::Add(items) => {
                             rebuild |= !items.is_empty();
+                            if !told && let Some(language) = language_of(&items) {
+                                fonts::read_as(Some(language));
+                                told = true;
+                            }
                             for item in items {
                                 builder.add(item);
                             }
@@ -793,6 +816,11 @@ pub enum SideCommand {
         always: bool,
     },
     Discard(Vec<Arc<Journal>>),
+    /// Whether there is room for this many bytes in each of these folders.
+    Space {
+        asked: u64,
+        wanted: Vec<(PathBuf, u64)>,
+    },
 }
 
 pub fn side_thread(outbox: Outbox, downloads: Option<PathBuf>) -> Sender<SideCommand> {
@@ -833,11 +861,62 @@ pub fn side_thread(outbox: Outbox, downloads: Option<PathBuf>) -> Sender<SideCom
                         }
                         outbox.send(Message::Discarded(all));
                     }
+                    SideCommand::Space { asked, wanted } => outbox.send(Message::Space {
+                        asked,
+                        short: shortage(wanted, engine::check_destination),
+                    }),
                 }
             }
         });
     drop(spawned);
     commands
+}
+
+fn disk_name(volume: Option<String>, folder: &Path) -> String {
+    volume.unwrap_or_else(|| folder.to_string_lossy().into_owned())
+}
+
+/// The first disk without room for everything that is to go to it. One that does not say how much is free is trusted.
+fn shortage(
+    wanted: Vec<(PathBuf, u64)>,
+    look: impl Fn(&Path) -> DestinationInfo,
+) -> Option<Shortage> {
+    struct Disk {
+        file_system: Option<u64>,
+        folder: PathBuf,
+        needed: u64,
+        info: DestinationInfo,
+    }
+    let mut folders: Vec<(PathBuf, u64)> = Vec::new();
+    for (folder, bytes) in wanted {
+        match folders.iter_mut().find(|(known, _)| *known == folder) {
+            Some((_, needed)) => *needed = needed.saturating_add(bytes),
+            None => folders.push((folder, bytes)),
+        }
+    }
+    let mut disks: Vec<Disk> = Vec::new();
+    for (folder, needed) in folders {
+        let info = look(&folder);
+        let same =
+            |disk: &&mut Disk| info.file_system.is_some() && disk.file_system == info.file_system;
+        match disks.iter_mut().find(same) {
+            Some(disk) => disk.needed = disk.needed.saturating_add(needed),
+            None => disks.push(Disk {
+                file_system: info.file_system,
+                folder,
+                needed,
+                info,
+            }),
+        }
+    }
+    disks.into_iter().find_map(|disk| {
+        let free = disk.info.free.filter(|&free| disk.needed > free)?;
+        Some(Shortage {
+            disk: disk_name(disk.info.volume, &disk.folder),
+            needed: disk.needed,
+            free,
+        })
+    })
 }
 
 /// The archive's folder, unless it cannot be written to or is where browsers put what they "open".
@@ -879,4 +958,61 @@ fn place(
 /// The set of entries, as the engine takes it.
 pub fn selection_of(entries: BTreeSet<u64>) -> Selection {
     Selection::Indices(entries)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gigabytes(n: u64) -> u64 {
+        n * 1_000_000_000
+    }
+
+    /// `/a…` and `/b…` are two disks with 10 GB free each. Nothing is known about the others.
+    fn look(folder: &Path) -> DestinationInfo {
+        let (volume, file_system) = if folder.starts_with("/a") {
+            ("Alpha", 1)
+        } else if folder.starts_with("/b") {
+            ("Beta", 2)
+        } else {
+            return DestinationInfo::default();
+        };
+        DestinationInfo {
+            writable: true,
+            free: Some(gigabytes(10)),
+            volume: Some(volume.to_owned()),
+            file_system: Some(file_system),
+        }
+    }
+
+    fn short(wanted: &[(&str, u64)]) -> Option<Shortage> {
+        let wanted = wanted
+            .iter()
+            .map(|&(folder, bytes)| (PathBuf::from(folder), bytes))
+            .collect();
+        shortage(wanted, look)
+    }
+
+    #[test]
+    fn what_goes_to_one_disk_is_counted_together() {
+        let six = gigabytes(6);
+        assert_eq!(short(&[("/a/x", six), ("/b/x", six)]), None);
+        assert_eq!(short(&[("/a/x", six), ("/a/x", gigabytes(4))]), None);
+        let expected = Some(Shortage {
+            disk: "Alpha".to_owned(),
+            needed: gigabytes(12),
+            free: gigabytes(10),
+        });
+        assert_eq!(short(&[("/a/x", six), ("/a/x", six)]), expected);
+        assert_eq!(
+            short(&[("/a/x", six), ("/b/x", six), ("/a/y", six)]),
+            expected
+        );
+    }
+
+    #[test]
+    fn a_disk_that_does_not_say_is_trusted() {
+        assert_eq!(short(&[("/c", u64::MAX), ("/d", u64::MAX)]), None);
+        assert!(short(&[("/b", u64::MAX), ("/b", u64::MAX)]).is_some());
+    }
 }

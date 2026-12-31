@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# A plain `cargo build` or `cargo test` leaves out two crates. The benchmark harness brings in the encoders of the
-# testkit, and the app needs a newer Rust than the rest. `--workspace` includes both.
+# A plain `cargo build` or `cargo test` leaves out some crates. The benchmark harness brings in the encoders of the
+# testkit, the app needs a newer Rust than the rest, and its clipboard is of use only to it. `--workspace` includes them.
 default-members = ["crates/cli", "crates/core", "crates/testkit", "crates/unrar"]
 
 [workspace.package]
@@ -27,6 +27,12 @@ thiserror = "2"
 unicode-normalization = "0.1"
 windows-sys = "0.101"
 zeroize = "1"
+
+# Forks of two crates that Slint uses. Each says why: crates/accesskit_winit/README.md, and
+# crates/smithay-clipboard/src/lib.rs, whose clipboard and drags on Wayland must be one.
+[patch.crates-io]
+accesskit_winit = { path = "crates/accesskit_winit" }
+smithay-clipboard = { path = "crates/smithay-clipboard" }
 
 [workspace.lints.rust]
 unsafe_code = "warn"

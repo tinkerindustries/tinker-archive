@@ -1,5 +1,17 @@
 # Changelog
 
+## Not released
+
+- Screen readers are told what is a heading, a sheet, a folder tree and the current row, and not what a sheet covers.
+- Windows contrast themes. A change of theme or of the text size shows in windows that are open.
+- Before several archives are extracted, the app asks if there is too little room for all of them.
+- A character in a name that the usual fonts lack is drawn with any installed font that has it, or shown as `�`.
+- Names in Japanese, Korean and Chinese are drawn in the form of their own language where the archive shows which it is.
+- Accents on `d`, `f`, `h`, `k` and `t` sit where they should.
+- Linux: files can be dragged out, and on Wayland dragged in too.
+- What Slint keeps of a typed password is wiped.
+- A click on an empty part of a sheet leaves the keyboard where it was.
+
 ## 0.1.0, 30 December 2026
 
 The first version.

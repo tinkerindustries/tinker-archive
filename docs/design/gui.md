@@ -119,8 +119,12 @@ While files are held over a window, the whole window becomes the target
 ([picture](gui/png/02-drop-light.png)): `Open Iceland trip.zip`, or `Open 4 archives`. There is no smaller drop zone,
 because the drop event has no position. The extension is not checked: detection is by content, after the drop.
 
-On Wayland there is no drop ([section 21](#21-what-slint-can-do)). The empty window then says `Open an archive` instead
-of `Drop an archive here`. Never invite a drop that cannot work.
+Drops work on Windows, macOS, X11 and Wayland ([section 21](#21-what-slint-can-do)). A Wayland compositor may have no
+drag and drop. The empty window then says `Open an archive` instead of `Drop an archive here`. Never invite a drop that
+cannot work.
+
+On Linux the other program may give its list of files only at the drop. The window then shows nothing while they are held
+over it.
 
 **Listing that needs the whole file** ([picture](gui/png/06-reading-light.png)). A tar.gz has no index.
 
@@ -362,6 +366,14 @@ the app never starts them.
   are shown as `�`, and the row says `Name has hidden characters`, as it does for a name with both. What is extracted
   keeps its name. *Why:* the software renderer can draw them as nothing, and a name in them then looks like only its
   extension. Scripts and emoji are left as they are.
+- **Fonts.** The app's own font has Latin letters only. For the rest, Slint asks the system for one font for the script,
+  and draws nothing where that font lacks the character. [`fonts.rs`](../../crates/gui/src/fonts.rs) closes the gap: it
+  looks for such a character in every installed font, and gives Slint the font that has it. A character that no font has
+  is shown as `�`, and the row says `Name has unusual characters`.
+- **Han characters** and their punctuation differ between Japanese, Korean and Chinese, and Slint names no language to
+  the fonts. The app decides for the archive that was opened last. Kana in one of its names, or in its own, means
+  Japanese, and hangul means Korean. If no name tells, the first of the user's languages that is written with these
+  characters decides, and then the system.
 - The full name is the row's tooltip when it is cut.
 - Use the same cleaning function for the title, tooltips, sheets, errors and accessible labels.
 
@@ -373,7 +385,7 @@ Dragging is a shortcut. **It is never the only way to do something**: the main b
 |---|---|
 | Windows | Yes, with the `drag` crate |
 | macOS | Yes, with the `drag` crate |
-| Linux | No |
+| Linux | Yes, with code of our own: [`dnd.rs`](../../crates/gui/src/dnd.rs) |
 
 On a Mac the drag starts and the app carries on. No real drag has been tried there by hand.
 
@@ -393,6 +405,20 @@ On a Mac the drag starts and the app carries on. No real drag has been tried the
   drag ends.
 - **macOS: no detour.** Call `drag::start_drag` from Slint: timers and drawing carry on. Start it only while the button
   is down. A session started without it did not end by itself, and quitting waits for the drag to end ([report](gui-spike.md#2-and-4-dragging-out)).
+- **Every system: start from a timer of no length.** Slint is then done with the move that began the drag. The system keeps
+  the button's release to itself, so the app tells Slint that the pointer has left. Slint forgets the press only if it is
+  not in the middle of a move.
+- **Linux offers `text/uri-list` and nothing else.** File managers take that. A target in a sandbox that cannot see the
+  temporary folder cannot read the files: that needs the document portal, which the app does not use.
+- **X11:** the app is an XDND source on a connection and a thread of its own. winit's connection holds the pointer while
+  the button is down, so the thread asks the server where the pointer is. `Escape` cancels. The list must fit in one
+  request to the server, and a longer one fails the drag. The pointer keeps its shape.
+- **Wayland:** the drag starts on winit's connection, from an event queue of our own, because the compositor wants the
+  serial of the press. The compositor draws the picture and decides whether `Escape` cancels.
+- **Wayland has one data device for the clipboard and for drags.** With two, GNOME's compositor tells the newest about a
+  drag and KDE's the oldest. Slint's clipboard makes one of its own, so
+  [`crates/smithay-clipboard`](../../crates/smithay-clipboard/src/lib.rs) takes the place of the crate that Slint uses.
+  After an update of Slint, check that it still uses that crate.
 - A button held through staging into a real drag has not been tried by hand
   ([report](gui-spike.md#hand-tests)). If it does not work, use the `Drag again` path every time.
 - Over 1 GB unpacked, or unknown: do not stage. Facts: `Too large to drag. Press Extract instead.`
@@ -472,6 +498,10 @@ leaves it with `Needs a password`, and `Enter` on that row asks again. If severa
 
 **Clashes.** One answer covers all the archives in the window.
 
+**Room.** Before the first archive is started, what each needs is added up for each disk that files go to. If a disk has
+less free than that, the sheet of [section 12](#12-every-state) for too little space asks once, for all of them. An
+archive whose unpacked size is not known is left out of the sum.
+
 ## 12. Every state
 
 "Main" is the main button. Texts are in [section 13](#13-wording).
@@ -522,7 +552,8 @@ Rules that go with the table:
 - **Unsafe entries cannot be forced.** There is no override.
 - If only one file was asked for and it failed, the facts give its reason directly.
 - A row whose name is not shown as it is written says so: `Name has hidden characters`, or
-  `Name has unusual characters` where only letters or digits are shown as ordinary ones ([section 7](#7-browsing-and-picking)).
+  `Name has unusual characters` where only letters or digits are shown as ordinary ones, or where no font has a
+  character ([section 7](#7-browsing-and-picking)).
 - An archive found to be damaged only while it is extracted is partly failed too, and the facts say
   `Extracted 812 files. The archive is damaged, so the rest couldn’t be read.`
 - **Problem list:** each file has one row. Over 1,000 problems, show 1,000 and `and 312 more`. The row menu has
@@ -672,7 +703,7 @@ what it disables nor stops menu shortcuts. Phase 5 makes these changes. The spik
 
 | Element | Role | Label |
 |---|---|---|
-| Title | text | Full name, uncut |
+| Title | heading, level 1 | Full name, uncut |
 | Facts | text | Its text |
 | Spoken facts | text, polite live region, not visible | The facts, rationed as below |
 | Destination | text | `Extract to`, then the full path |
@@ -680,16 +711,24 @@ what it disables nor stops menu shortcuts. Phase 5 makes these changes. The spik
 | Rule | progress indicator, only during a job | The archive's name. Value: `36 percent` |
 | Find | text input | `Find in this archive` |
 | Column heading | button | `Sort by Size`, or `Size, sorted descending` |
-| List | list | `Contents of Iceland trip.zip`, with the item count |
-| Row | list item | See below |
+| List | tree on Windows and Linux, list on macOS | `Contents of Iceland trip.zip`, with the item count |
+| Row | tree item with its level, or list item | See below |
 | Tick box, arrow, icon | none | Part of the row |
-| Sheet | region | Its heading |
+| Sheet | dialog, modal | Its heading, which is a heading too |
 | Wrong-password message | text, assertive live region | Its text |
+
+**Roles that Slint does not have.** Slint 1.19 has no heading, no dialog and no working tree. The Slint files mark such
+elements with `accessible-id`, and [`spoken.rs`](../../crates/gui/src/spoken.rs) turns the marks into roles in the tree
+that AccessKit gets. It also takes out what is behind an open sheet, so that browse mode cannot reach it.
+`accesskit_winit` has no place to do this, so [`crates/accesskit_winit`](../../crates/accesskit_winit/README.md) is a
+copy of it with one function more. *Why the list stays a list on macOS:* AccessKit tells macOS neither the level of a
+row in an outline nor whether it is open. The current row is the list's `accessible-delegate-focus`, so a reader follows
+the arrow keys.
 
 **A row reads as one sentence:** name, kind if it is not a file, size, date, and what is special. For example
 `Day 2 - Golden Circle, folder, 988 megabytes, level 1`, `Gullfoss panorama.jpg, 22.8 megabytes, 15 June 2026, level 2`,
 `update.exe, blocked, it would be written outside the folder`. Selection and open or closed are separate properties, so
-do not put them in the text. *Why the level is in the text:* Slint has no working tree role.
+do not put them in the text. The level is in the text on macOS and Linux only: on Windows the tree item says it.
 Each row also sets `accessible-item-index`, or a screen reader has no position to give (`0 of 8`).
 
 - **Live text is rationed.** Facts change 10 times a second and every change of a live region is announced, so the
@@ -712,6 +751,10 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 | Idle ruler ticks on the mat | 3 | 3.5 | 3.8 |
 | Control outlines | 3 | 3.9 | 4.6 |
 
+- **Contrast themes** of Windows replace every colour of the app's with the theme's own six: window, text, selected, text
+  on selected, disabled and link. The mat then has no colour of its own, and buttons, icon buttons and sheets get an
+  outline. A theme that is turned on, changed or turned off is followed at once. `TKA_CONTRAST`, six colours with commas
+  between them, shows one on any system, for tests and pictures.
 - **Never colour alone.** Every status has an icon and words. Selection has a tick. Progress has a count.
 - **Reduced motion.** Slint follows the system setting on Windows and Android only. The app reads it on macOS
   (`accessibilityDisplayShouldReduceMotion`) and GNOME (`enable-animations`) and sets `Theme.reduce-motion`. Then
@@ -719,14 +762,11 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   `animation-tick()`, which Slint does not stop.
 - **Targets** are at least 24 x 24px. Rows are 30px, buttons 34px or more. Links on the mat have a taller hit area than
   their text.
-- **Known gaps in the first version:** no roles for heading, dialog or tree; no Windows high-contrast theme; the
-  background is still visible to a screen reader's browse mode while a sheet is open; a typed password is held in a
-  Slint string, which is freed but not wiped (the app empties the field as soon as the sheet closes, and its own copy is
-  wiped); no low-space question before several archives are extracted at once, only before one; and the software
-  renderer leaves a blank where no font that Slint chose has a character, where FemtoVG draws a box. Section 7 says which
-  characters are not left to the fonts. Record these in the README.
-- **Checked so far:** the tree was read through Windows UI Automation and macOS NSAccessibility. No screen reader has
-  been run.
+- **Passwords.** Slint holds what is typed in a string of its own, and frees it without wiping it. From the first
+  password sheet on, the app's allocator wipes every small block that is freed
+  ([`wipe.rs`](../../crates/gui/src/wipe.rs)). The app also empties the field when the sheet closes, and wipes its own copy.
+- **Checked so far:** the tree was read through Windows UI Automation before it had these roles, and through macOS
+  NSAccessibility with them. No screen reader has been run: see [hand-checks.md](../hand-checks.md).
 
 ## 16. Platforms
 
@@ -740,8 +780,8 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
 | Settings | `Settings…` | `Settings…`, in the app menu | `Settings…` |
 | Last window closed | Exits | Exits | Exits |
 | Case of buttons and menus | Sentence case | Sentence case | Sentence case |
-| Drop in | Yes | Yes | X11 only |
-| Drag out | Yes | Yes, not tried by hand | No |
+| Drop in | Yes | Yes | Yes. On Wayland, if the compositor has drag and drop |
+| Drag out | Yes | Yes, not tried by hand | As drop in |
 | Shell commands | Explorer menu | Finder, under `Services` | Nautilus, Dolphin, Nemo, Thunar |
 
 - **The title bar is always the system's.** No custom one: it costs snapping, accessibility and window-menu behaviour,
@@ -760,11 +800,11 @@ Each row also sets `accessible-item-index`, or a screen reader has no position t
   folder: Launch Services did not know a test app that was built there.
 - **macOS shell commands** are two Services of the app, neither a Finder Sync extension nor Quick Actions:
   [packaging.md](packaging.md#macos) has the reasons.
-- **Windows text size.** Slint does not read it. The app reads it at start
+- **Windows text size.** Slint does not read it. The app does
   (`HKCU\Software\Microsoft\Accessibility\TextScaleFactor`, 100 to 225) and zooms the whole window: its scale factor is
   the screen's times the text size. It also sets the minimum window size itself, in physical pixels. The zoom enlarges
-  everything, so at 150% the narrowest window is 600px on a 100% screen, and at 225% it is 900px. A change while the app
-  runs takes effect at the next start. Do not use `SLINT_SCALE_FACTOR`, which stops the window following DPI changes.
+  everything, so at 150% the narrowest window is 600px on a 100% screen, and at 225% it is 900px. Open windows follow a
+  change: Windows writes it to the registry and tells nobody, so the app waits for the key to change. Do not use `SLINT_SCALE_FACTOR`, which stops the window following DPI changes.
 - **Linux:** the file picker comes from the desktop portal, and needs one to be installed.
 - **Installer:** association, both shell commands and `tka` on `PATH` are separate choices, all off by default:
   [packaging.md, section 3](packaging.md#3-the-windows-installer).
@@ -795,8 +835,11 @@ The mat stays deep green in the light scheme: it is the app's face. The scheme f
 used, because it could be anything and yellow has a meaning here.
 
 **Type.** Atkinson Hyperlegible Next, Regular and SemiBold, bundled (SIL Open Font License 1.1, 130 KB). *Why:* it was
-drawn so that `I l 1` and `O 0` cannot be confused, which is what file names need. Other scripts fall back to the
-system's font. The licence text ships with the app.
+drawn so that `I l 1` and `O 0` cannot be confused, which is what file names need. For other scripts,
+[section 7](#7-browsing-and-picking) says which font is used. The licence text ships with the app.
+
+The font files are not quite the published ones: in those, accents float above `d f h k` and run through `t`, as in `ḋ`
+and `ẗ`. [`accents.py`](../../crates/gui/scripts/accents.py) puts that right, and is run again when the font is updated.
 
 | Use | Size | Weight |
 |---|---|---|
@@ -968,12 +1011,13 @@ screen. The spike's script and its timings have run on macOS.
 | Need | Finding | Status |
 |---|---|---|
 | Files dropped in | Slint's `DropArea` does **not** receive system drops on the winit backend, only on Qt. But `winit` reports `HoveredFile` and `DroppedFile`, and Slint passes them on through `Window::on_winit_window_event`, behind the `unstable-winit-030` feature. One event per file, no position. A zero-length timer started at the first one runs after the last | Ran on Windows and macOS: 1 and 20 files, from a program |
-| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing | Ran on Linux under Xwayland: 1 and 20 files from a second X11 client. Not tried from a file manager |
+| Drop on Linux | winit 0.30 has it for X11. Its Wayland code has nothing, so the app does it ([section 8](#8-dragging-out)) | Ran on X11 with openbox, and on sway 1.9, Mutter 46 and KWin 5.27 without a screen: 1 and 20 files from GTK 3, GTK 4, Qt 5 and Qt 6, and from file managers. No full GNOME or KDE session was tried, nor KWin 6 |
+| Dragging out on Linux | Neither Slint's winit backend nor the `drag` crate can, so the app does it ([section 8](#8-dragging-out)) | Ran on the same four, to the same programs. PCManFM on Wayland copies the files of its first drag again at each later one, whichever program they come from |
 | Files dragged out | Slint: Qt backend only. The winit backend needs winit 0.31, which is in beta | Confirmed in source and in Slint issue 1967 |
 | `drag` crate 2.2.0 | MIT or Apache-2.0. Windows and macOS from a winit window. Linux needs a GTK window, so it cannot be used. **The files must exist before the drag starts.** On Windows it must be started outside winit's handler, and only a cancelled result means nothing was taken ([section 8](#8-dragging-out)) | Ran on Windows and macOS without a button held |
 | Virtual list | `ListView` creates only visible rows | Ran: the last of 100,000 and of 1,000,000 rows of 30px were placed correctly at 1.5x, in 0.19s including start. Scrolling 100,000 was measured in the [spike](gui-spike.md#5-scrolling-100000-rows). One inserted range above the view can move it ([section 7](#7-browsing-and-picking)) |
 | Many rows, positions | Positions are 32-bit floats, exact to 2px at 30 million px | Fine to about 500,000 rows. Beyond that, check for uneven rows |
-| Accessibility | AccessKit on all three. Roles for list, item, button, text field and progress. Live regions. `Tree` is in the list but "not provided yet". None for dialog or heading | Ran: read through UI Automation and NSAccessibility. On Windows rows have no position without `accessible-item-index`. No screen reader has been run |
+| Accessibility | AccessKit on all three. Roles for list, item, button, text field and progress. Live regions. `Tree` is in the list but "not provided yet". None for dialog or heading: the app adds them ([section 15](#15-accessibility)) | Ran: read through UI Automation and NSAccessibility. On Windows rows have no position without `accessible-item-index`. No screen reader has been run |
 | Menus | `MenuBar` is native on Windows and macOS. Roles for the macOS app menu. Shortcuts work while it is hidden. Context menus | Confirmed in documentation. Compiles |
 | File and folder pickers | Slint has none. `rfd` 0.18.0 (MIT) covers all three | Confirmed in its documentation |
 | Several windows | One event loop serves every window and ends when the last one closes. No modal windows, so this design does not use any | Documented for `run_event_loop`. Not run |
@@ -982,6 +1026,8 @@ screen. The spike's script and its timings have run on macOS.
 | Right-to-left text | Shaped correctly, and cutting it works since 1.19 | Ran: Arabic and Hebrew names |
 | macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit's documentation says to register your own application delegate, but 0.30.13 panics if its own is replaced. Adding the method to winit's delegate works ([section 16](#16-platforms)) | Ran on macOS, opening by type too |
 | Focus behind a sheet | `inert` does not move focus out of what it disables, and menu shortcuts still run ([section 14](#14-keyboard-and-focus)) | Ran on Slint's testing backend |
+| Fonts | Slint picks one for the script, by fontique. It names no language, and tells nobody when no font has a character. The app can add to the choice, behind the `unstable-fontique-012` feature ([section 7](#7-browsing-and-picking)) | Ran on macOS and Linux |
+| Contrast themes | Not followed. The app reads them ([section 15](#15-accessibility)) | Drawn on macOS with `TKA_CONTRAST`. Under Wine a change of colours and of the text size is heard. Wine has no contrast themes |
 | Windows text size | Neither Slint nor winit reads it. Zooming the window works ([section 16](#16-platforms)) | Ran at 1.5 |
 | Display scale | The window redraws at 100, 150 and 200% when told the scale changed | Ran. A move between two real screens was not tried |
 | Software renderer | Ignores `transform-rotation`. Draws the sheet's shadow | Ran: snapshots compared with FemtoVG's |
@@ -1027,7 +1073,7 @@ measure -- scroll`, median milliseconds to draw a frame into a buffer, presentin
 | 3200 x 1832 | Three rows | 13.0 | 6.7 |
 | 3200 x 1832 | A page | 13.8 | 8.2 |
 
-`unstable-winit-030` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
+`unstable-winit-030` and `unstable-fontique-012` can change in a minor release, so pin `slint = "=1.19.1"` and update on purpose. When Slint moves to
 winit 0.31, its own `DropArea` and `DragArea` should replace both workarounds. Keep each behind a small trait
 (`FileDropSource`, `FileDragSource`) so that only one file changes.
 
@@ -1064,15 +1110,15 @@ W, M and L are Windows, macOS and Linux. "Auto" can be a test without a screen.
 | 4 | One top-level item lands directly. Several land in a folder named after the archive. The label said so before | W | yes |
 | 5 | Extracting the same archive twice gives `name` and `name (1)` with no question. `Use that one` asks once | W | yes |
 | 6 | An archive in a read-only folder, or in the temporary folder, goes to Downloads | W M L | yes |
-| 7 | Drop one, then four archives. Drop a folder. Drop while a job runs | W M, L on X11 | |
-| 8 | On Wayland, no text mentions dropping | L | |
+| 7 | Drop one, then four archives. Drop a folder. Drop while a job runs | W M, L on X11 and Wayland | |
+| 8 | On a Wayland compositor without drag and drop, no text mentions dropping | L | |
 | 9 | A 10 GB tar.gz: the first rows within 1 second, and the window never freezes | W | |
 | 10 | `Extract all` during that listing starts within 1 second, and the archive is read once | W | |
 | 11 | 100,000 entries meet the targets in section 7 | W | partly |
 | 12 | Select in two folders, search, select more, extract: exactly those, with the paths of section 4 | W | yes |
 | 13 | A folder with some items deselected shows a dash, and extracts the right files | W | yes |
 | 14 | Double-clicking a file extracts it and starts nothing | W | yes |
-| 15 | Drag 1 file and 3 items to Explorer or Finder. They have the download mark | W M | |
+| 15 | Drag 1 file and 3 items to Explorer, Finder or a Linux file manager. On Windows and macOS they have the download mark | W M L | |
 | 16 | With dragging turned off in a build, every other check still passes | W | |
 | 17 | Clash: each answer gives the right files. `Keep both` has focus | W | yes |
 | 18 | Cancel leaves no unfinished file. `Delete those files` leaves the folder as it was, including files that were there before | W M L | yes |

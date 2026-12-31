@@ -676,7 +676,7 @@ pub fn sheet(state: &WindowState) -> Option<SheetText> {
             BatchStage::Ready {
                 question: Some(question),
                 ..
-            } => Some(SheetText::password(question)),
+            } => Some(SheetText::preflight(question)),
             BatchStage::Running {
                 question: Some(question),
                 ..

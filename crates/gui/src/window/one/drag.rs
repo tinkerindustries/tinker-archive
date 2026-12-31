@@ -228,6 +228,9 @@ impl One {
         let Some(files) = &staged.files else { return };
         self.drag.note = None;
         self.drag.held = false;
+        if let Some(staging) = &self.drag.staging {
+            staging.out.update(|out| out + 1);
+        }
         shell.act(Action::Drag {
             files: files.clone(),
             name: staged.name.clone(),
@@ -241,10 +244,12 @@ impl One {
     }
 
     pub fn drag_ended(&mut self, end: DragEnd) {
+        let Some(staging) = &self.drag.staging else {
+            return;
+        };
+        staging.out.update(|out| out.saturating_sub(1));
         // Anything but a cancel may mean that the files are still being copied from there.
-        if end != DragEnd::Cancelled
-            && let Some(staging) = &self.drag.staging
-        {
+        if end != DragEnd::Cancelled {
             staging.handed.set(true);
         }
     }

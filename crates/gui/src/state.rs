@@ -303,8 +303,8 @@ pub enum BatchStage {
         unpacked: Option<u64>,
         /// One folder for all, if it was chosen.
         to: Option<Destination>,
-        /// Asked again for an archive whose file names are locked.
-        question: Option<PasswordQuestion>,
+        /// Asked before anything is written, or for an archive whose file names are locked.
+        question: Option<Preflight>,
     },
     Running {
         /// Which archive, from 1, and of how many.

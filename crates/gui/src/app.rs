@@ -19,6 +19,7 @@ use tinker_archive_core::{JobPool, default_memory_budget};
 use crate::dragout::{self, DragOut};
 use crate::drop::DropEvent;
 use crate::integrate::Integration;
+use crate::look::Look;
 use crate::settings::Settings;
 use crate::single::{Command, Primary, Request};
 use crate::state::WindowState;
@@ -115,8 +116,8 @@ pub struct Config {
     pub dragger: Option<Rc<dyn DragOut>>,
     /// The system's temporary folder, where what is dragged out is staged.
     pub temporary: PathBuf,
-    /// The system's text size, from 1. Read once: a change takes effect at the next start.
-    pub text_scale: f32,
+    /// How the system wants it to look at the start. [`App::watch_look`] hears of changes.
+    pub look: Look,
 }
 
 impl Config {
@@ -133,11 +134,7 @@ impl Config {
             settings_dir: platform::config_dir(),
             dragger: dragout::system(),
             temporary: std::env::temp_dir(),
-            // `TKA_TEXT_SCALE` tries another without changing the system. Not shown to users.
-            text_scale: std::env::var("TKA_TEXT_SCALE")
-                .ok()
-                .and_then(|value| value.parse().ok())
-                .map_or_else(platform::text_scale, |scale: f32| scale.clamp(1.0, 2.25)),
+            look: Look::system(),
         }
     }
 }
@@ -196,6 +193,7 @@ fn drop_later(window: Rc<Window>) {
 
 pub(crate) struct Inner {
     pub config: Config,
+    look: Cell<Look>,
     pub pool: JobPool,
     pub settings: RefCell<Settings>,
     windows: RefCell<Vec<Rc<Window>>>,
@@ -430,6 +428,7 @@ impl Inner {
             .ui
             .global::<ui::Theme>()
             .set_reduce_motion(REDUCE_MOTION.load(Ordering::Relaxed));
+        self.look.get().paint(&window.ui);
         self.windows.borrow_mut().push(window.clone());
         Some(window)
     }
@@ -438,12 +437,36 @@ impl Inner {
         if let Err(error) = window.ui.show() {
             self.failed.borrow_mut().get_or_insert(error);
         }
-        crate::textsize::follow(&window.ui, self.config.text_scale);
+        crate::textsize::follow(&window.ui, self.zoom());
         #[cfg(target_os = "macos")]
         if crate::backend::renderer() == "femtovg" {
             once_created(&window.ui, |ui| crate::macos::use_srgb(ui.window()));
         }
         to_front(window);
+    }
+
+    /// How much larger than the screen's scale everything is drawn.
+    pub fn zoom(&self) -> f32 {
+        self.look.get().text_scale
+    }
+
+    /// Whether the colours are the system's, and light and dark mean nothing.
+    pub fn has_contrast(&self) -> bool {
+        self.look.get().contrast.is_some()
+    }
+
+    fn restyle(&self, look: Look) {
+        let before = self.look.replace(look);
+        if before == look {
+            return;
+        }
+        for window in self.windows.borrow().iter() {
+            look.paint(&window.ui);
+            // One that is not on the screen yet is zoomed when it is shown.
+            if before.text_scale != look.text_scale && window.ui.window().is_visible() {
+                crate::textsize::change(&window.ui, look.text_scale);
+            }
+        }
     }
 
     pub fn waker(&self, id: u64) -> Waker {
@@ -561,6 +584,21 @@ fn to_front(window: &Window) {
     });
 }
 
+/// Files over or on the window that has the Wayland `surface`.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub(crate) fn dropped_on(surface: usize, event: DropEvent) {
+    let Some(app) = CURRENT.with(|current| current.borrow().upgrade()) else {
+        return;
+    };
+    let windows = app.windows.borrow().clone();
+    let window = windows
+        .iter()
+        .find(|window| crate::dnd::has_surface(window.ui.window(), surface));
+    if let Some(window) = window {
+        window.dropped(event);
+    }
+}
+
 impl App {
     pub fn new(config: Config) -> Self {
         Self::with_mailbox(config, Mailbox::default())
@@ -573,6 +611,7 @@ impl App {
         let inner = Rc::new(Inner {
             pool: JobPool::new(JOBS, threads, default_memory_budget()),
             settings: RefCell::new(settings),
+            look: Cell::new(config.look),
             config,
             windows: RefCell::new(Vec::new()),
             leaving: RefCell::new(Vec::new()),
@@ -751,6 +790,23 @@ impl App {
                 });
             });
         drop(spawned);
+    }
+
+    /// Follows the system's text size and contrast theme.
+    pub fn watch_look(&self) {
+        platform::watch_look(|| {
+            let look = Look::system();
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(app) = CURRENT.with(|current| current.borrow().upgrade()) {
+                    app.restyle(look);
+                }
+            });
+        });
+    }
+
+    /// The system wants this look now.
+    pub fn restyle(&self, look: Look) {
+        self.0.restyle(look);
     }
 
     /// Runs until the last window has closed and its work is done.

@@ -60,6 +60,14 @@ each box, also with the window at its smallest.
 **F. A clean Windows (checks 5, 15).** In Windows Sandbox, run the installer: the app and `tka --version` start. Make
 the app the default for `.zip`, uninstall, and double-click a `.zip`: Windows asks which app to use.
 
+**K. Contrast themes and text size.** With the app open on an archive, and then again with a sheet open:
+
+1. In Settings, `Accessibility`, `Contrast themes`, turn on each of the four in turn, then none. The open window follows
+   each time. All text can be read, the selected row, the ticks and the focus can be seen, and every button has an
+   outline. Afterwards the colours are the app's own again, light or dark as Windows is.
+2. In `Accessibility`, `Text size`, choose 150%, then 225%, then 100%, with `Apply` each time. The open window follows,
+   and nothing is clipped.
+
 ## macOS
 
 **G. Finder's menu (check 22).** `crates/gui/scripts/bundle-macos.sh ~/Applications`, then right-click one archive, and
@@ -80,3 +88,29 @@ called `--extract-to.zip`.
 
 **J. The desktop (checks 27 to 29).** The AppImage opens a window, after `chmod +x`. After installing the `.deb`: the
 icon is right in the menu and on the taskbar, `man tka` shows the page, and `tka <Tab>` completes in bash, zsh and fish.
+
+**M. Dragging on Linux (check 15 of [design/gui.md](design/gui.md)).** In a full GNOME session and a full KDE session, on
+Wayland and on X11, with a real mouse:
+
+1. Drag an archive from the file manager onto the window: it opens.
+2. Drag one file, and then three items, from the list to the file manager and to the desktop. The files arrive, and the
+   window goes on answering.
+3. Press Escape during a drag: nothing is copied, and the next drag works.
+4. Copy a name in another program and paste it into the password field, before and after a drag.
+5. Drag a file to a program installed with Flatpak, and note what it does.
+
+## All three
+
+**N. Dragging out, on Windows and macOS (check 15).** Drag one file, and then three items, to Explorer or the Finder, and
+the same again at once from the same window. Every drag starts, the files arrive with the download mark, and a click on
+a row afterwards selects it. Then drag something that takes over a second to get ready, with the button held throughout.
+
+**L. Screen readers (check 30 of [design/gui.md](design/gui.md)).** NVDA and Narrator on Windows, VoiceOver on macOS,
+Orca on Linux. Open an archive with folders in it, and one with a password:
+
+1. The archive's name is read as a heading, and heading navigation (`H` in NVDA's browse mode) finds it.
+2. With the arrow keys in the list, each row is read once: name, size, date, its level, and whether it is open and
+   selected.
+3. When a sheet opens, it is read as a dialog with its heading. Nothing behind it can be reached, in browse mode too.
+   When it closes, the reader is back where it was.
+4. A wrong password is read out at once. Progress is read at most five times in a job, and then the result.

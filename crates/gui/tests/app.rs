@@ -9,15 +9,17 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use common::{
-    Gate, Harness, gated_opener, press, real_opener, shortcut, slow_list_opener, type_text,
+    Gate, Harness, claiming_opener, gated_opener, press, real_opener, shortcut, slow_list_opener,
+    type_text,
 };
-use i_slint_backend_testing::ElementHandle;
-use slint::platform::Key;
+use i_slint_backend_testing::{ElementHandle, ElementQuery};
+use slint::platform::{Key, PointerEventButton, WindowEvent};
 use slint::{ComponentHandle, Model};
 use tinker_archive_core::Limit;
 use tinker_archive_gui::dragout::DragEnd;
+use tinker_archive_gui::look::{Contrast, Look};
 use tinker_archive_gui::settings::Settings;
-use tinker_archive_gui::state::{BatchStage, JobQuestion, Stage, WindowState};
+use tinker_archive_gui::state::{BatchStage, JobQuestion, Preflight, Stage, WindowState};
 use tinker_archive_gui::ui;
 use tinker_archive_testkit::sevenz::{Coding, SevenZ};
 use tinker_archive_testkit::tar::Tar;
@@ -166,6 +168,20 @@ fn the_password_sheet_takes_the_keyboard_and_says_when_it_was_wrong() {
     h.settle();
     assert_eq!(asked.get(), 1);
 
+    // A click beside the field leaves the keyboard where it is.
+    let sheet = ElementHandle::find_by_element_id(&window, "Sheet::panel")
+        .next()
+        .expect("the sheet");
+    let corner = sheet.absolute_position();
+    let position = slint::LogicalPosition::new(corner.x + 6.0, corner.y + 6.0);
+    let button = PointerEventButton::Left;
+    for event in [
+        WindowEvent::PointerPressed { position, button },
+        WindowEvent::PointerReleased { position, button },
+    ] {
+        window.window().dispatch_event(event);
+    }
+
     type_text(&window, "pw");
     press(&window, Key::Return);
     h.finished();
@@ -254,6 +270,67 @@ fn several_archives_are_extracted_one_after_another() {
     assert_eq!(window.get_label().facts, "Extracted 2 of 2 archives");
     assert_eq!(h.read("trip/a.txt"), "alpha");
     assert_eq!(h.read("only.txt"), "x");
+}
+
+/// Two archives that say they unpack to far more than any disk has, after `Extract all`.
+fn without_room() -> (Harness, ui::AppWindow) {
+    let h = Harness::with_opener(claiming_opener(u64::MAX / 8));
+    let first = h.file("trip.zip", trip());
+    let second = h.file("one.zip", Zip::new().file("only.txt", "x").finish());
+    let window = h.open(&[&first, &second]);
+    h.wait_batch("both listings", |stage| {
+        matches!(stage, BatchStage::Ready { files: 3, .. })
+    });
+    h.settle();
+    window.invoke_primary();
+    h.wait_batch("the question", asks_about_room);
+    h.settle();
+    assert_eq!(window.get_sheet(), ui::SheetKind::Notice);
+    (h, window)
+}
+
+fn asks_about_room(stage: &BatchStage) -> bool {
+    matches!(
+        stage,
+        BatchStage::Ready {
+            question: Some(Preflight::LowSpace { .. }),
+            ..
+        }
+    )
+}
+
+#[test]
+fn several_archives_without_room_are_asked_about_before_any_is_written() {
+    let (h, window) = without_room();
+    assert!(!h.exists("trip") && !h.exists("only.txt"));
+
+    window.invoke_sheet_dismissed();
+    h.wait_batch("no question", |stage| !asks_about_room(stage));
+    h.settle();
+    assert_eq!(window.get_sheet(), ui::SheetKind::None);
+    assert!(!h.exists("trip") && !h.exists("only.txt"));
+
+    // It asks again, and `Try anyway` believes the reader.
+    window.invoke_primary();
+    h.wait_batch("the question", asks_about_room);
+    window.invoke_sheet_other_clicked();
+    h.wait_batch("the job", |stage| matches!(stage, BatchStage::Done { .. }));
+    assert_eq!(h.read("trip/a.txt"), "alpha");
+    assert_eq!(h.read("only.txt"), "x");
+}
+
+#[test]
+fn another_folder_is_chosen_for_several_archives_without_room() {
+    let (h, window) = without_room();
+    let other = h.folder.path().join("other");
+    fs::create_dir(&other).expect("made");
+    *h.answers.folder.borrow_mut() = Some(other.clone());
+    window.invoke_sheet_confirmed();
+    h.wait_batch(
+        "the other folder",
+        |stage| matches!(stage, BatchStage::Ready { to: Some(to), question: None, .. } if to.path.parent.ends_with("other")),
+    );
+    assert!(!h.exists("trip") && !h.exists("other/trip"));
 }
 
 #[test]
@@ -1105,6 +1182,42 @@ fn dragged_rows_are_extracted_to_a_folder_of_their_own_and_carried_from_there() 
 }
 
 #[test]
+fn one_drag_after_another_starts_although_no_release_is_heard() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    let spoken = window.get_rows().row_data(2).unwrap().spoken;
+    let row = ElementHandle::find_by_accessible_label(&window, &spoken)
+        .next()
+        .expect("the row is on screen");
+    let (at, size) = (row.absolute_position(), row.size());
+    let place = |along: f32| {
+        slint::LogicalPosition::new(at.x + size.width * along, at.y + size.height / 2.0)
+    };
+    // The first is staged and starts later. The others start with the move.
+    for count in 1..=3 {
+        let button = PointerEventButton::Left;
+        for event in [
+            WindowEvent::PointerMoved {
+                position: place(0.3),
+            },
+            WindowEvent::PointerPressed {
+                position: place(0.3),
+                button,
+            },
+            WindowEvent::PointerMoved {
+                position: place(0.6),
+            },
+        ] {
+            window.window().dispatch_event(event);
+        }
+        h.wait("the drag", |_| h.answers.dragged.borrow().len() == count);
+        h.settle();
+    }
+}
+
+#[test]
 fn a_staging_folder_that_nothing_took_from_goes_with_the_window() {
     let h = Harness::new();
     let archive = h.file("trip.zip", trip());
@@ -1222,4 +1335,81 @@ fn closing_while_a_drag_asks_for_a_password_leaves_nothing_behind() {
     assert!(h.app.close(0));
     h.wait_until_gone();
     assert_eq!(h.app.leaving(), 0);
+}
+
+fn marks(window: &ui::AppWindow) -> Vec<String> {
+    ElementQuery::from_root(window)
+        .match_predicate(|element| element.accessible_id().is_some_and(|id| !id.is_empty()))
+        .find_all()
+        .iter()
+        .filter_map(|element| element.accessible_id())
+        .map(|id| id.to_string())
+        .collect()
+}
+
+// What `spoken.rs` makes roles of.
+#[test]
+fn a_sheet_and_what_it_covers_are_marked_for_screen_readers() {
+    let h = Harness::new();
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    h.settle();
+    let before = marks(&window);
+    for mark in ["heading 1", "tree", "tree-item 1", "tree-item 2", "plain"] {
+        assert!(before.iter().any(|m| m == mark), "{mark}: {before:?}");
+    }
+    assert!(!before.iter().any(|m| m == "behind" || m == "dialog"));
+
+    window.invoke_open_settings();
+    h.settle();
+    let during = marks(&window);
+    for mark in ["dialog", "heading 2", "behind"] {
+        assert!(during.iter().any(|m| m == mark), "{mark}: {during:?}");
+    }
+    assert!(!during.iter().any(|m| m == "plain"), "{during:?}");
+}
+
+#[test]
+fn a_contrast_theme_comes_and_goes_while_windows_are_open() {
+    let h = Harness::new();
+    let first = h.file("trip.zip", trip());
+    let window = h.open(&[&first]);
+    h.listed();
+    let colours = |window: &ui::AppWindow| {
+        let theme = window.global::<ui::Theme>();
+        let pairs = [
+            (theme.get_ink(), theme.get_surface()),
+            (theme.get_on_mat(), theme.get_mat()),
+            (theme.get_on_signal(), theme.get_signal()),
+        ];
+        pairs.map(|(text, under)| (text.as_argb_encoded(), under.as_argb_encoded()))
+    };
+    let usual = colours(&window);
+
+    let contrast = Contrast {
+        window: 0x00_0000,
+        text: 0xff_ffff,
+        selected: 0x8e_e3f0,
+        on_selected: 0x26_3b50,
+        disabled: 0xa6_a6a6,
+        link: 0x75_e9fc,
+    };
+    h.app.restyle(Look {
+        contrast: Some(contrast),
+        ..Look::default()
+    });
+    let themed = [
+        (0xffff_ffff, 0xff00_0000),
+        (0xffff_ffff, 0xff00_0000),
+        (0xff26_3b50, 0xff8e_e3f0),
+    ];
+    assert_eq!(colours(&window), themed);
+    // A window made now has them from the start.
+    h.app.open(vec![first]);
+    assert_eq!(colours(&h.window(1)), themed);
+
+    h.app.restyle(Look::default());
+    assert_eq!(colours(&window), usual);
+    assert_eq!(colours(&h.window(1)), usual);
 }

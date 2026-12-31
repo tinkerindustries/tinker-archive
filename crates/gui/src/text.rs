@@ -10,6 +10,7 @@ use tinker_archive_core::display_name;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::{is_combining_mark, is_public_assigned};
 
+use crate::fonts;
 use crate::platform::Numbers;
 
 static NUMBERS: OnceLock<Numbers> = OnceLock::new();
@@ -75,7 +76,8 @@ pub fn size(bytes: u64) -> String {
 pub enum Changed {
     /// Something in it cannot be seen, or would have disguised the rest. It shows as the replacement mark.
     Hidden,
-    /// Letters or digits that fonts may lack are shown as the ordinary ones they stand for.
+    /// Letters or digits that fonts may lack are shown as the ordinary ones they stand for, or a character that no
+    /// font has shows as the replacement mark.
     Lettering,
 }
 
@@ -84,7 +86,11 @@ pub enum Changed {
 pub fn clean(text: &str) -> (String, Option<Changed>) {
     let shown = display_name(text);
     let mut changed = matches!(shown, Cow::Owned(_)).then_some(Changed::Hidden);
-    if shown.is_ascii() || !shown.chars().any(|c| stand_in(c).is_some()) {
+    if shown.is_ascii()
+        || !shown
+            .chars()
+            .any(|c| !c.is_ascii() && stand_in(c).is_some())
+    {
         return (shown.into_owned(), changed);
     }
     let mut legible = String::with_capacity(shown.len());
@@ -102,8 +108,8 @@ pub fn clean(text: &str) -> (String, Option<Changed>) {
     (legible, changed)
 }
 
-/// What to show for a character that the chosen fonts may lack: the software renderer draws such a one as a blank, so
-/// that a name can look like only its extension. Mathematical and enclosed letters and digits are shown as the ordinary
+/// What to show for a character that fonts may lack: the software renderer draws such a one as a blank, so that a name
+/// can look like only its extension. Mathematical and enclosed letters and digits are shown as the ordinary
 /// ones they stand for. A character that is private, or that Unicode has not assigned, has no shape to draw.
 fn stand_in(c: char) -> Option<(String, Changed)> {
     if !is_public_assigned(c) {
@@ -115,11 +121,24 @@ fn stand_in(c: char) -> Option<(String, Changed)> {
         '\u{1d400}'..='\u{1d7ff}' | '\u{2460}'..='\u{24ff}' | '\u{1f100}'..='\u{1f1ff}'
     ) && c != '\u{24c2}';
     if !lettering {
-        return None;
+        let blank = shaped(c) && !fonts::draws(c);
+        return blank.then(|| ('\u{fffd}'.into(), Changed::Lettering));
     }
     // Those with no ordinary form stay, the emoji among them.
     let plain: String = std::iter::once(c).nfkc().collect();
     (!plain.chars().eq([c])).then_some((plain, Changed::Lettering))
+}
+
+/// Whether there should be something to see for a character by itself. Marks go with the letter before them.
+fn shaped(c: char) -> bool {
+    !(c.is_whitespace()
+        || is_combining_mark(c)
+        || matches!(
+            c,
+            '\u{ad}' | '\u{115f}' | '\u{1160}' | '\u{180e}' | '\u{200b}'..='\u{200d}' | '\u{2060}'..='\u{2064}'
+                | '\u{206a}'..='\u{206f}' | '\u{3164}' | '\u{ffa0}' | '\u{1bca0}'..='\u{1bca3}'
+                | '\u{1d173}'..='\u{1d17a}'
+        ))
 }
 
 /// [`clean`] for a name the system holds.

@@ -30,6 +30,11 @@ pub enum DragEnd {
 
 /// The system's drag, or a test's.
 pub trait DragOut {
+    /// Whether it can be done now. Not where the compositor has no drag and drop.
+    fn available(&self) -> bool {
+        true
+    }
+
     /// Starts dragging `files`, which exist, with `picture` (a PNG) under the pointer. To be called while the button is
     /// down. Returns at once; `done` runs on the windows' thread.
     fn start(
@@ -41,11 +46,13 @@ pub trait DragOut {
     );
 }
 
-/// What this system can drag out with. Linux's would need a GTK window.
+/// What this system can drag out with.
 pub fn system() -> Option<Rc<dyn DragOut>> {
     #[cfg(any(windows, target_os = "macos"))]
     return Some(Rc::new(platform::System));
-    #[cfg(not(any(windows, target_os = "macos")))]
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return Some(Rc::new(crate::dnd::System));
+    #[cfg(not(any(windows, unix)))]
     None
 }
 
@@ -102,6 +109,8 @@ pub(crate) struct Staging {
     made: Cell<u32>,
     /// A drag from here was not cancelled.
     pub handed: Cell<bool>,
+    /// Drags from here that are not over.
+    pub out: Cell<u32>,
 }
 
 impl Staging {
@@ -122,6 +131,7 @@ impl Staging {
                         path,
                         made: Cell::new(0),
                         handed: Cell::new(false),
+                        out: Cell::new(0),
                     });
                 }
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
@@ -143,7 +153,7 @@ impl Staging {
 
 impl Drop for Staging {
     fn drop(&mut self) {
-        if !self.handed.get() {
+        if !self.handed.get() && self.out.get() == 0 {
             let _ = std::fs::remove_dir_all(&self.path);
         }
     }
@@ -415,6 +425,12 @@ mod tests {
         std::fs::write(folder.join("a"), "a").unwrap();
         drop(staging);
         assert!(!folder.exists());
+
+        let staging = Staging::new(temporary.path()).unwrap();
+        let folder = staging.next().unwrap();
+        staging.out.set(1);
+        drop(staging);
+        assert!(folder.exists(), "a drag is still going on");
 
         let staging = Staging::new(temporary.path()).unwrap();
         let folder = staging.next().unwrap();

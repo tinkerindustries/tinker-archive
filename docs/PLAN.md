@@ -12,6 +12,8 @@ through an optional external 7-Zip library.
     crates/unrar     tinker-archive-unrar: the official UnRAR source and a read-only wrapper; not MIT
     crates/cli       tinker-archive-cli: the `tka` binary
     crates/gui       tinker-archive-gui: the desktop app (phase 5)
+    crates/accesskit_winit     what a screen reader is told, in place of the crate that Slint uses; Apache-2.0
+    crates/smithay-clipboard   the clipboard and dragging on Wayland, in place of the crate that Slint uses
     crates/testkit   fixtures and hostile-archive builders, never shipped
     crates/bench     benchmark harness, never shipped (phase 6)
 
@@ -147,8 +149,8 @@ Built to `docs/design/gui.md`, starting from the Slint files in `docs/design/gui
 22 of that document. It covers drop-in, drag-out, startup and scrolling speed, screen readers, and files opened from
 Finder. Neither Slint nor winit passes those on, and winit's application delegate cannot be replaced, so the app adds
 `application:openURLs:` to it, which the spike showed working. If drop-in does not work on
-Windows or macOS, stop and report before building on it. On Linux it works on X11 only, and its absence is not a reason
-to stop. Drag-out is optional on Windows and macOS and not planned for Linux; nothing may depend on it.
+Windows or macOS, stop and report before building on it. On Linux its absence is not a reason to stop. Drag-out is
+optional everywhere, and nothing may depend on it.
 Then: open or drop an archive, browse as a tree with sort and search, extract all or a selection, password prompt,
 overwrite prompt, progress with cancel, readable errors, light and dark, keyboard access.
 All engine work is off the UI thread. A 100,000-entry archive scrolls smoothly.

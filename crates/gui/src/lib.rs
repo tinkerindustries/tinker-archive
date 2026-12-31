@@ -17,28 +17,34 @@ pub mod ui {
 
 pub mod app;
 pub mod backend;
+pub mod fonts;
 pub mod integrate;
 pub mod label;
 pub mod launch;
 pub mod licences;
+pub mod look;
 #[cfg(target_os = "macos")]
 mod macos;
 pub mod model;
 pub mod platform;
 pub mod settings;
 pub mod single;
+mod spoken;
 pub mod state;
 pub mod strings;
 pub mod text;
 mod textsize;
 pub mod tree;
 
+#[cfg(all(unix, any(not(target_os = "macos"), test)))]
+mod dnd;
 pub mod dragout;
 mod drop;
 mod errors;
 mod estimate;
 mod switcher;
 mod window;
+mod wipe;
 mod work;
 
 pub use work::Opener;

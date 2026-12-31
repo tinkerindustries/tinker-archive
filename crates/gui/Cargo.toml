@@ -26,7 +26,7 @@ rar = ["tinker-archive-core/rar"]
 [dependencies]
 tinker-archive-core.workspace = true
 unicode-normalization.workspace = true
-# Pinned: unstable-winit-030 may change in a minor release (docs/design/gui.md, section 21).
+# Pinned: unstable-winit-030 and unstable-fontique-012 may change in a minor release (docs/design/gui.md, section 21).
 slint = { version = "=1.19.1", default-features = false, features = [
     "std",
     "compat-1-2",
@@ -35,10 +35,21 @@ slint = { version = "=1.19.1", default-features = false, features = [
     "renderer-software",
     "accessibility",
     "unstable-winit-030",
+    "unstable-fontique-012",
     "raw-window-handle-06",
 ] }
 # Slint has no file or folder pickers. MIT.
 rfd = "0.18"
+# The roles that Slint does not have: see src/spoken.rs. Apache-2.0, and accesskit MIT or Apache-2.0.
+accesskit = "0.25.2"
+accesskit_winit = "0.34.3"
+# Which font has a character, for those that the app's own font lacks: see src/fonts.rs. Slint uses all three.
+# MIT or Apache-2.0.
+skrifa = "0.50"
+sys-locale = "0.3"
+unicode-script = "0.5"
+# Wipes what Slint frees after a password has been typed. MIT or Apache-2.0.
+zeroize.workspace = true
 # The settings file. MIT or Apache-2.0.
 serde_json = "1"
 # The picture under the pointer while files are dragged out. MIT or Apache-2.0.
@@ -56,12 +67,14 @@ windows-sys = { workspace = true, features = [
     "Win32_Storage_FileSystem",
     "Win32_System_Com",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Pipes",
     "Win32_System_Registry",
     "Win32_System_RemoteDesktop",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
     "Win32_System_Time",
+    "Win32_UI_Accessibility",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
@@ -70,11 +83,24 @@ windows-sys = { workspace = true, features = [
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+# Dragging in and out where winit cannot (docs/design/gui.md, sections 3 and 8). MIT or Apache-2.0, in the versions that
+# winit already brings.
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+# Ours: see the workspace's Cargo.toml.
+smithay-clipboard = { version = "0.7", path = "../smithay-clipboard" }
+x11rb = { version = "0.13", features = ["shape"] }
+rustix = { version = "1", features = ["event", "system"] }
+percent-encoding = "2"
+
 [target.'cfg(target_os = "macos")'.dependencies]
 drag = "=2.2.0"
 objc2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
+
+# The tests of the Linux code that needs no Linux.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+percent-encoding = "2"
 
 [build-dependencies]
 slint-build = "=1.19.1"
@@ -84,6 +110,8 @@ winresource = { version = "0.1", default-features = false }
 
 [dev-dependencies]
 i-slint-backend-testing = "=1.19.1"
+# What a screen reader finds in a tree. Already brought by accesskit_winit. MIT or Apache-2.0.
+accesskit_consumer = "0.39.3"
 tempfile.workspace = true
 tinker-archive-testkit.workspace = true
 # Draws the icons, in examples/icons.rs. The version Slint already brings. MIT or Apache-2.0.

@@ -10,6 +10,7 @@ mod one;
 mod source;
 
 use std::cell::RefCell;
+use std::ffi::OsStr;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::sync::mpsc::Sender;
@@ -35,7 +36,7 @@ use crate::work::{
     About, Inbox, Message, Outbox, Remembered, SideCommand, TreeCommand, mailbox, side_thread,
     tree_thread,
 };
-use crate::{errors, label, ui};
+use crate::{errors, fonts, label, ui};
 
 use self::many::Many;
 use self::one::One;
@@ -310,7 +311,7 @@ impl Window {
                 }),
             }
         });
-        crate::drop::watch(&window, app.config.text_scale);
+        crate::drop::watch(&window, app);
         window.wire();
         window.with(|c| c.shell.focus_main());
         Ok(window)
@@ -377,7 +378,16 @@ impl Window {
                 files,
                 name,
                 folder,
-            } => self.start_drag(&app, files, &name, folder),
+            } => {
+                // Slint may be in the middle of the move that this began with. A press that ends before it has done
+                // with that is not over for it.
+                let window = Rc::downgrade(self);
+                slint::Timer::single_shot(Duration::ZERO, move || {
+                    if let Some(window) = window.upgrade() {
+                        window.start_drag(&app, files, &name, folder);
+                    }
+                });
+            }
         }
     }
 
@@ -593,6 +603,11 @@ impl Controller {
                 Content::Many(many) => many.base_found(&mut self.shell, archive, folder),
                 Content::Empty => {}
             },
+            Message::Space { asked, short } => {
+                if let Content::Many(many) = &mut self.content {
+                    many.space_checked(&mut self.shell, asked, short);
+                }
+            }
             Message::Switched(done) => self.switched(done),
             Message::Discarded(discarded) => match &mut self.content {
                 Content::One(one) => one.discarded(&mut self.shell, discarded),
@@ -620,6 +635,8 @@ impl Controller {
         self.shell.model.clear();
         let _ = self.shell.tree.send(TreeCommand::Reset(self.shell.epoch));
         self.shell.clash_answer = Arc::default();
+        let names = paths.iter().filter_map(|path| path.file_name());
+        fonts::read_as(names.filter_map(OsStr::to_str).find_map(fonts::language_of));
         self.content = if paths.len() == 1 {
             Content::One(Box::new(One::open(&mut self.shell, paths.remove(0))))
         } else {
@@ -676,7 +693,7 @@ impl Controller {
         self.shell.command = None;
         let (width, height) = self.shell.app.archive_size();
         grow(self.shell.ui.window(), width as f32, height as f32);
-        crate::textsize::follow(&self.shell.ui, self.shell.app.config.text_scale);
+        crate::textsize::follow(&self.shell.ui, self.shell.app.zoom());
         if !small.shown {
             self.shell.act(Action::Show);
         }
@@ -1076,7 +1093,8 @@ impl Controller {
     fn row_dragged(&mut self, row: i32) {
         let Some(row) = Self::row(row) else { return };
         self.click = None;
-        if self.shell.app.config.dragger.is_none() || !self.may_select() {
+        let dragger = self.shell.app.config.dragger.as_ref();
+        if dragger.is_none_or(|dragger| !dragger.available()) || !self.may_select() {
             return;
         }
         if !self.shell.model.ticked(row) {
@@ -1392,7 +1410,6 @@ impl Controller {
             Content::Many(many) => many.password_given(&mut self.shell, password, for_all),
             Content::Empty => {}
         }
-        // The sheet has emptied its field. What Slint keeps of the text is out of reach (gui.md, section 15).
     }
 
     fn archive_skipped(&mut self) {
@@ -1539,6 +1556,9 @@ impl Controller {
                 ui.set_sheet_other(sheet.other.as_str().into());
                 ui.set_sheet_cancel(sheet.cancel.as_str().into());
                 ui.set_sheet_several(sheet.several);
+                if sheet.kind == ui::SheetKind::Password {
+                    crate::wipe::start();
+                }
                 ui.set_sheet(sheet.kind);
             }
             None => ui.set_sheet(self.overlay.unwrap_or(ui::SheetKind::None)),

@@ -19,6 +19,7 @@ use tinker_archive_core::{
 };
 use tinker_archive_gui::app::{App, Config, Pickers};
 use tinker_archive_gui::dragout::{DragEnd, DragOut};
+use tinker_archive_gui::look::Look;
 use tinker_archive_gui::state::{BatchStage, Stage, WindowState};
 use tinker_archive_gui::text::Places;
 use tinker_archive_gui::{Opener, ui};
@@ -42,13 +43,15 @@ struct Drags(Rc<Answers>);
 impl DragOut for Drags {
     fn start(
         &self,
-        _: &slint::Window,
+        window: &slint::Window,
         files: Vec<PathBuf>,
         picture: Vec<u8>,
         done: Box<dyn FnOnce(DragEnd)>,
     ) {
         assert!(picture.starts_with(b"\x89PNG"), "no picture");
         self.0.dragged.borrow_mut().push(files);
+        // The system keeps the release to itself.
+        window.dispatch_event(WindowEvent::PointerExited);
         // As the system does, not before this returns.
         let end = self.0.drag_end.get().unwrap_or(DragEnd::Dropped);
         slint::Timer::single_shot(Duration::ZERO, move || done(end));
@@ -232,7 +235,7 @@ fn app(answers: &Rc<Answers>, settings: &Path, opener: Opener, downloads: Option
         places: Places::default(),
         downloads,
         settings_dir: Some(settings.to_owned()),
-        text_scale: 1.0,
+        look: Look::default(),
         dragger: Some(Rc::new(Drags(answers.clone()))),
         temporary: settings.join("temporary"),
     })
@@ -302,6 +305,9 @@ struct Gated {
     limit: Arc<Mutex<Option<Limit>>>,
     /// The list waits here, if at all.
     listing: Option<Arc<Gate>>,
+    /// What each entry says its size is the first time, in place of the truth. The engine lists again to extract, and
+    /// would refuse an archive that promises this much.
+    claimed: Option<u64>,
 }
 
 impl Archive for Gated {
@@ -333,7 +339,14 @@ impl Archive for Gated {
         if let Some(gate) = &self.listing {
             gate.pass();
         }
-        self.inner.list(job, visit)
+        let Some(claimed) = self.claimed.take() else {
+            return self.inner.list(job, visit);
+        };
+        self.inner.list(job, &mut |entry| {
+            let mut entry = entry.clone();
+            entry.size = Some(claimed);
+            visit(&entry)
+        })
     }
 
     fn extract(&mut self, job: &JobContext, selection: &Selection, sink: &Sink) -> Result<()> {
@@ -352,15 +365,27 @@ impl Archive for Gated {
 }
 
 pub fn gated_opener(gate: &Arc<Gate>, limit: Option<Limit>) -> Opener {
-    gated(gate, limit, None)
+    gated(gate, limit, None, None)
+}
+
+/// A real archive whose entries each say, in the first list, that they are this many bytes.
+pub fn claiming_opener(claimed: u64) -> Opener {
+    let gate = Arc::new(Gate::default());
+    gate.open();
+    gated(&gate, None, None, Some(claimed))
 }
 
 /// A real archive whose list waits at `listing` and whose extraction waits at `gate`.
 pub fn slow_list_opener(listing: &Arc<Gate>, gate: &Arc<Gate>) -> Opener {
-    gated(gate, None, Some(listing.clone()))
+    gated(gate, None, Some(listing.clone()), None)
 }
 
-fn gated(gate: &Arc<Gate>, limit: Option<Limit>, listing: Option<Arc<Gate>>) -> Opener {
+fn gated(
+    gate: &Arc<Gate>,
+    limit: Option<Limit>,
+    listing: Option<Arc<Gate>>,
+    claimed: Option<u64>,
+) -> Opener {
     let gate = gate.clone();
     let limit = Arc::new(Mutex::new(limit));
     Arc::new(move |path, job| {
@@ -369,6 +394,7 @@ fn gated(gate: &Arc<Gate>, limit: Option<Limit>, listing: Option<Arc<Gate>>) -> 
             gate: gate.clone(),
             limit: limit.clone(),
             listing: listing.clone(),
+            claimed,
         }) as Box<dyn Archive>)
     })
 }

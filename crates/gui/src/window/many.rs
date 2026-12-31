@@ -20,11 +20,14 @@ use super::{Action, Outcome, PickFor, Shell};
 use crate::settings::{After, ExtractTo};
 use crate::single::Command;
 use crate::state::{
-    self, BatchStage, ClashQuestion, JobQuestion, PasswordQuestion, Phase, Stage, WindowState,
+    self, BatchStage, ClashQuestion, JobQuestion, PasswordQuestion, Phase, Preflight, Stage,
+    WindowState,
 };
 use crate::strings as s;
 use crate::text::{clean, clean_os, folder_text, path_text};
-use crate::work::{About, Check, Checks, Done, Existing, Extract, Remembered, SideCommand};
+use crate::work::{
+    About, Check, Checks, Done, Existing, Extract, Remembered, Shortage, SideCommand,
+};
 use crate::{errors, ui};
 
 /// A cancel that takes longer than this is said to be going on.
@@ -146,6 +149,17 @@ struct Ended {
     base: Option<PathBuf>,
 }
 
+/// A job that has been asked for, and not begun until the disks are known to have room.
+struct Space {
+    asked: u64,
+    only: Option<u64>,
+    base: Option<PathBuf>,
+    /// The question, once there is one.
+    short: Option<Shortage>,
+    /// The job before, which stays the last one if this one is not begun.
+    before: Option<Ended>,
+}
+
 pub(crate) struct Many {
     items: Vec<Item>,
     rows: Rc<VecModel<ui::ArchiveRow>>,
@@ -156,6 +170,7 @@ pub(crate) struct Many {
     asks: VecDeque<Ask>,
     /// A job asked for before the default folder of each of its archives was known: which one, if only one.
     waiting: Option<Option<u64>>,
+    space: Option<Space>,
     /// Files are being deleted. Until the answer, nothing new is written.
     removing: bool,
     /// For a shell command: the job starts by itself, once every archive is open and split ones are one row.
@@ -176,6 +191,7 @@ impl Many {
             ended: None,
             asks: VecDeque::new(),
             waiting: None,
+            space: None,
             removing: false,
             start: shell.command.is_some(),
             cleared: false,
@@ -345,7 +361,7 @@ impl Many {
                         Check::NotWritable { folder } => {
                             s::not_writable(&folder_text(&folder, &shell.app.config.places))
                         }
-                        Check::LowSpace { disk, .. } => s::low_space_heading(&clean(&disk).0),
+                        Check::LowSpace(short) => s::low_space_heading(&clean(&short.disk).0),
                         Check::Clash { .. } => s::ROW_FILE_IN_THE_WAY.to_owned(),
                     });
                     self.advance(shell);
@@ -375,7 +391,13 @@ impl Many {
     }
 
     fn start_if_ready(&mut self, shell: &mut Shell) {
-        let ready = |item: &Item| item.source.opened() || item.source.open_error.is_some();
+        // An index is read at once, and says how much room is needed. What must be read to be listed is read once.
+        let ready = |item: &Item| {
+            let source = &item.source;
+            source.open_error.is_some()
+                || source.listed.is_some()
+                || (source.opened() && !source.cheap)
+        };
         if self.start && self.items.iter().all(ready) {
             self.start = false;
             self.start(shell, None, None);
@@ -391,12 +413,13 @@ impl Many {
 
     /// Nothing has been asked of them, so they can be opened again along with more.
     pub fn untouched(&self) -> bool {
-        self.run.is_none() && self.ended.is_none() && self.waiting.is_none()
+        self.run.is_none() && self.ended.is_none() && self.waiting.is_none() && self.space.is_none()
     }
 
     /// How a shell command's job stands.
     pub fn outcome(&self) -> Outcome {
-        if self.start || self.removing || self.run.is_some() || self.waiting.is_some() {
+        let busy = self.removing || self.run.is_some();
+        if self.start || busy || self.waiting.is_some() || self.space.is_some() {
             return Outcome::Working;
         }
         match &self.ended {
@@ -445,11 +468,8 @@ impl Many {
             .retain(|item| Some(item.number()) == keep || !parts.contains(&item.number()));
     }
 
-    /// Extracts the ones named, or everything that is not done.
-    fn start(&mut self, shell: &mut Shell, only: Option<u64>, base: Option<PathBuf>) {
-        if self.run.is_some() || self.removing {
-            return;
-        }
+    /// The one named, or everything that is not done.
+    fn order(&self, only: Option<u64>) -> Vec<u64> {
         let pick = |wanted: &dyn Fn(&Item) -> bool| -> Vec<u64> {
             self.items
                 .iter()
@@ -464,6 +484,15 @@ impl Many {
         if order.is_empty() && only.is_none() {
             order = pick(&|_| true);
         }
+        order
+    }
+
+    /// Extracts the one named, or everything that is not done.
+    fn start(&mut self, shell: &mut Shell, only: Option<u64>, base: Option<PathBuf>) {
+        if self.run.is_some() || self.removing || self.space.is_some() {
+            return;
+        }
+        let order = self.order(only);
         if order.is_empty() {
             return;
         }
@@ -485,6 +514,54 @@ impl Many {
                 .any(|item| order.contains(&item.number()) && item.source.base.is_none())
         {
             self.waiting = Some(only);
+            return;
+        }
+        // What is not listed yet, or does not say how large it is, is not counted.
+        let wanted: Vec<(PathBuf, u64)> = self
+            .items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| order.contains(&item.number()))
+            .filter_map(|(index, item)| {
+                let bytes = item.source.unpacked.filter(|&bytes| bytes > 0)?;
+                let folder = base.clone().unwrap_or_else(|| self.base_for(shell, index));
+                Some((folder, bytes))
+            })
+            .collect();
+        if wanted.is_empty() {
+            self.begin(shell, only, base);
+            return;
+        }
+        let asked = shell.next_archive();
+        self.space = Some(Space {
+            asked,
+            only,
+            base,
+            short: None,
+            before: self.ended.take(),
+        });
+        let _ = shell.side.send(SideCommand::Space { asked, wanted });
+    }
+
+    pub fn space_checked(&mut self, shell: &mut Shell, asked: u64, short: Option<Shortage>) {
+        let Some(space) = self.space.as_mut().filter(|space| space.asked == asked) else {
+            return;
+        };
+        if short.is_some() {
+            space.short = short;
+        } else if let Some(Space { only, base, .. }) = self.space.take() {
+            self.begin(shell, only, base);
+        }
+    }
+
+    /// The question about room is being asked.
+    fn short(&self) -> Option<&Shortage> {
+        self.space.as_ref()?.short.as_ref()
+    }
+
+    fn begin(&mut self, shell: &mut Shell, only: Option<u64>, base: Option<PathBuf>) {
+        let order = self.order(only);
+        if order.is_empty() {
             return;
         }
         for item in &mut self.items {
@@ -764,6 +841,7 @@ impl Many {
         match why {
             PickFor::Destination | PickFor::Elsewhere => {
                 if self.run.is_none() {
+                    self.space = None;
                     self.chosen = Some(folder);
                     self.ended = None;
                     for item in &mut self.items {
@@ -899,16 +977,26 @@ impl Many {
         }
     }
 
-    /// `Keep going`.
-    pub fn confirmed(&mut self, _shell: &mut Shell) {
+    /// `Keep going`, or `Choose another folder…`.
+    pub fn confirmed(&mut self, shell: &mut Shell) {
         if let Some(run) = &mut self.run {
             run.close_asked = false;
+        } else if self.short().is_some()
+            && let Some(space) = self.space.take()
+        {
+            self.ended = space.before;
+            let start = space.base.or_else(|| self.base());
+            shell.act(Action::PickFolder(PickFor::Elsewhere, start));
         }
     }
 
-    /// `Stop and close`.
+    /// `Stop and close`, or `Try anyway`.
     pub fn other(&mut self, shell: &mut Shell) {
-        if let Some(run) = &mut self.run
+        if self.short().is_some()
+            && let Some(Space { only, base, .. }) = self.space.take()
+        {
+            self.begin(shell, only, base);
+        } else if let Some(run) = &mut self.run
             && run.close_asked
         {
             run.closing = true;
@@ -922,6 +1010,15 @@ impl Many {
             && run.close_asked
         {
             run.close_asked = false;
+            return;
+        }
+        if self.short().is_some()
+            && let Some(space) = self.space.take()
+        {
+            // A shell command that was turned down has nothing more to show.
+            self.cleared = space.before.is_none();
+            self.ended = space.before;
+            shell.focus_main();
             return;
         }
         if self.run.is_some() {
@@ -1099,7 +1196,14 @@ impl Many {
                     files: listed().map(|item| item.source.files).sum(),
                     unpacked: listed().map(|item| item.source.unpacked).sum(),
                     to,
-                    question: self.asks.front().and_then(password),
+                    question: match self.short() {
+                        Some(short) => Some(super::one::low_space(short)),
+                        None => self
+                            .asks
+                            .front()
+                            .and_then(password)
+                            .map(Preflight::Password),
+                    },
                 }
             }
         }

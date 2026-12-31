@@ -121,7 +121,8 @@ fn crates(notices: &mut String, manifest_dir: &Path, rar: bool) {
             let mut words = line.split_whitespace();
             Some((words.next()?, words.next()?.trim_start_matches('v')))
         })
-        .filter(|(name, _)| !name.starts_with("tinker-archive"))
+        // `smithay-clipboard` is this project's, under the name that Slint asks for.
+        .filter(|(name, _)| !name.starts_with("tinker-archive") && *name != "smithay-clipboard")
         .collect();
 
     let mut list = Vec::new();

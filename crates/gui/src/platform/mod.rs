@@ -3,6 +3,8 @@
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
+use crate::look::Contrast;
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -37,7 +39,26 @@ pub fn numbers() -> Numbers {
 
 /// How much larger the system wants text, from 1 to 2.25. Only Windows has a setting that a program can read.
 pub fn text_scale() -> f32 {
-    system::text_scale()
+    #[cfg(windows)]
+    return system::text_scale();
+    #[cfg(not(windows))]
+    1.0
+}
+
+/// The contrast theme, if one is on. Only Windows has them.
+pub fn contrast() -> Option<Contrast> {
+    #[cfg(windows)]
+    return system::contrast();
+    #[cfg(not(windows))]
+    None
+}
+
+/// Calls `changed`, on another thread, when either of those may have changed.
+pub fn watch_look(changed: impl Fn() + Send + 'static) {
+    #[cfg(windows)]
+    system::watch_look(changed);
+    #[cfg(not(windows))]
+    drop(changed);
 }
 
 /// The system's short date and time, or nothing.
@@ -93,8 +114,10 @@ pub fn largest_screen_pixels() -> Option<u64> {
     system::largest_screen_pixels()
 }
 
-/// Whether files can be dropped on the window at all: not on Wayland.
+/// Whether files can be dropped on a window: not on Wayland if the compositor has no drag and drop.
 pub fn can_drop() -> bool {
-    !(cfg!(all(unix, not(target_os = "macos")))
-        && std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty()))
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return crate::dnd::can_drop();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    true
 }
