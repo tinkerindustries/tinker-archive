@@ -87,8 +87,8 @@ The app's interface is built with [Slint](https://slint.dev), under its Royalty-
 - The Windows contrast themes, and following a change of theme or text size while the app runs, have not been tried on
   a real Windows desktop.
 - Linux: files cannot be dragged out, and can be dragged in only under X11.
-- An archive in Chinese whose names have no other sign of it is drawn with the characters of the system's own language,
-  as the letters alone do not tell.
+- Names written only in Han characters do not show whether they are Japanese or Chinese. They are drawn in the form of
+  the user's own language, or of the system's choice.
 
 ## Licence
 

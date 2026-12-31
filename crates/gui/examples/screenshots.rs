@@ -23,6 +23,7 @@ use slint::ComponentHandle;
 use slint::winit_030::WinitWindowAccessor;
 use tinker_archive_core::{Archive, Entry, Format, JobContext, Selection, Sink};
 use tinker_archive_gui::app::{App, Config, Pickers};
+use tinker_archive_gui::fonts;
 use tinker_archive_gui::integrate::{FileManager, Integration, Note, Status, Switch};
 use tinker_archive_gui::look::Look;
 use tinker_archive_gui::single::{Command, Request};
@@ -762,6 +763,7 @@ fn run() -> Result<Vec<String>, Box<dyn Error>> {
         .backend_name("winit".into())
         .renderer_name("software".into())
         .select()?;
+    fonts::start();
     let app = Rc::new(App::new(Config {
         opener: Arc::new(open),
         pickers: Rc::new(Nothing),

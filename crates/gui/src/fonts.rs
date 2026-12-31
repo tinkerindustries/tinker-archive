@@ -102,14 +102,14 @@ pub fn read_as(language: Option<&'static str>) {
 }
 
 /// The language that a name shows itself to be in, of those that write the same characters differently. Chinese does
-/// not show: the others use its characters too. `の` alone says nothing, as names in Chinese use it for style.
+/// not show: the others use its characters too.
 pub fn language_of(name: &str) -> Option<&'static str> {
     use unicode_script::Script::{Hangul, Hiragana, Katakana};
     if name.is_ascii() {
         return None;
     }
     name.chars().find_map(|c| match c.script() {
-        Hiragana | Katakana if c != 'の' => Some("ja"),
+        Hiragana | Katakana => Some("ja"),
         Hangul => Some("ko"),
         _ => None,
     })
@@ -316,7 +316,8 @@ mod tests {
     #[test]
     fn a_name_tells_its_language_only_by_letters_that_no_other_has() {
         for (name, language) in [
-            ("東京、大阪の写真.zip", None),
+            ("旅行の写真、二日目.png", Some("ja")),
+            ("東京、大阪.zip", None),
             ("東京、大阪のメモ.zip", Some("ja")),
             ("ひらがな", Some("ja")),
             ("한국어 漢字.txt", Some("ko")),

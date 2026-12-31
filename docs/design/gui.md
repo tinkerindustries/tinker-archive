@@ -368,8 +368,8 @@ the app never starts them.
   is shown as `�`, and the row says `Name has unusual characters`.
 - **Han characters** and their punctuation differ between Japanese, Korean and Chinese, and Slint names no language to
   the fonts. The app decides for the archive that was opened last. Kana in one of its names, or in its own, means
-  Japanese, and hangul means Korean. `の` alone does not count, as names in Chinese use it for style. If no name tells,
-  the first of the user's languages that is written with these characters decides, and then the system.
+  Japanese, and hangul means Korean. If no name tells, the first of the user's languages that is written with these
+  characters decides, and then the system.
 - The full name is the row's tooltip when it is cut.
 - Use the same cleaning function for the title, tooltips, sheets, errors and accessible labels.
 
@@ -1008,7 +1008,7 @@ screen. The spike's script and its timings have run on macOS.
 | macOS "open file" | Neither Slint nor winit 0.30 passes it on. winit's documentation says to register your own application delegate, but 0.30.13 panics if its own is replaced. Adding the method to winit's delegate works ([section 16](#16-platforms)) | Ran on macOS, opening by type too |
 | Focus behind a sheet | `inert` does not move focus out of what it disables, and menu shortcuts still run ([section 14](#14-keyboard-and-focus)) | Ran on Slint's testing backend |
 | Fonts | Slint picks one for the script, by fontique. It names no language, and tells nobody when no font has a character. The app can add to the choice, behind the `unstable-fontique-012` feature ([section 7](#7-browsing-and-picking)) | Ran on macOS and Linux |
-| Contrast themes | Not followed. The app reads them ([section 15](#15-accessibility)) | Drawn on macOS with `TKA_CONTRAST` |
+| Contrast themes | Not followed. The app reads them ([section 15](#15-accessibility)) | Drawn on macOS with `TKA_CONTRAST`. Under Wine a change of colours and of the text size is heard. Wine has no contrast themes |
 | Windows text size | Neither Slint nor winit reads it. Zooming the window works ([section 16](#16-platforms)) | Ran at 1.5 |
 | Display scale | The window redraws at 100, 150 and 200% when told the scale changed | Ran. A move between two real screens was not tried |
 | Software renderer | Ignores `transform-rotation`. Draws the sheet's shadow | Ran: snapshots compared with FemtoVG's |

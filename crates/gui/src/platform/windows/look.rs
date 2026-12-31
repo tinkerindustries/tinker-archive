@@ -3,15 +3,17 @@
 use std::cell::Cell;
 use std::ptr;
 
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HWND, LPARAM, LRESULT, WAIT_FAILED, WAIT_OBJECT_0, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::{
     COLOR_GRAYTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT, COLOR_HOTLIGHT, COLOR_WINDOW,
     COLOR_WINDOWTEXT, GetSysColor,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{
-    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, RegCloseKey,
-    RegNotifyChangeKeyValue, RegOpenKeyExW,
+    HKEY, HKEY_CURRENT_USER, KEY_NOTIFY, REG_NOTIFY_CHANGE_LAST_SET, REG_NOTIFY_CHANGE_NAME,
+    RegCloseKey, RegNotifyChangeKeyValue, RegOpenKeyExW,
 };
 use windows_sys::Win32::System::Threading::{CreateEventW, INFINITE};
 use windows_sys::Win32::UI::Accessibility::{HCF_HIGHCONTRASTON, HIGHCONTRASTW};
@@ -126,8 +128,8 @@ fn listen(changed: &dyn Fn()) {
             return;
         }
         if woken == WAIT_OBJECT_0 {
-            // It is told once for each time it is asked.
-            armed = false;
+            // It is told once for each time it is asked. Asking again before the new value is read leaves no gap.
+            armed = arm(&mut key, event);
             HEARD.set(true);
         }
         // SAFETY: `message` is written before it is read, and zero is a value for every field. This also delivers what
@@ -144,23 +146,60 @@ fn listen(changed: &dyn Fn()) {
     }
 }
 
-/// Asks for `event` to be set at the next change of the text size. `false` if the key is not there: Windows makes it
-/// with the first setting that is put in it, and it is looked for again at the next message.
-fn arm(key: &mut HKEY, event: windows_sys::Win32::Foundation::HANDLE) -> bool {
-    let name = wide(ACCESSIBILITY);
-    // SAFETY: the name is null-terminated, `key` receives a key that is kept or closed below, and `event` is never
-    // closed.
-    unsafe {
-        if key.is_null() && RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_NOTIFY, key) != 0
-        {
-            *key = ptr::null_mut();
-            return false;
+/// Where Windows makes the key for the text size, with the first setting that is put in it.
+const PARENT: &str = r"Software\Microsoft";
+
+/// Asks for `event` to be set at the next change of the text size, or when its key is made if there is none yet.
+/// `key` is what was asked about before, or null.
+fn arm(key: &mut HKEY, event: HANDLE) -> bool {
+    [
+        (ACCESSIBILITY, REG_NOTIFY_CHANGE_LAST_SET),
+        (PARENT, REG_NOTIFY_CHANGE_NAME),
+    ]
+    .into_iter()
+    .any(|(name, change)| {
+        let name = wide(name);
+        // SAFETY: the name is null-terminated, `key` holds either null or a key that is open and closed only here, and
+        // `event` is never closed.
+        unsafe {
+            if !key.is_null() {
+                RegCloseKey(*key);
+                *key = ptr::null_mut();
+            }
+            if RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_NOTIFY, key) != 0 {
+                *key = ptr::null_mut();
+                return false;
+            }
+            RegNotifyChangeKeyValue(*key, 0, change, event, 1) == 0
         }
-        if RegNotifyChangeKeyValue(*key, 0, REG_NOTIFY_CHANGE_LAST_SET, event, 1) != 0 {
-            RegCloseKey(*key);
-            *key = ptr::null_mut();
-            return false;
-        }
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::channel;
+    use std::time::Duration;
+
+    use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW};
+
+    use super::*;
+
+    #[test]
+    fn a_change_of_theme_is_heard() {
+        let (told, changes) = channel();
+        watch(move || {
+            let _ = told.send(());
+        });
+        let class = wide("TinkerArchiveLook");
+        let heard = (0..100).any(|_| {
+            // SAFETY: the class name is null-terminated, and a message to no window does nothing. Windows sends this
+            // one to every window, with nothing in it.
+            unsafe {
+                let window = FindWindowW(class.as_ptr(), ptr::null());
+                SendMessageW(window, WM_THEMECHANGED, 0, 0);
+            }
+            changes.recv_timeout(Duration::from_millis(100)).is_ok()
+        });
+        assert!(heard);
     }
-    true
 }
