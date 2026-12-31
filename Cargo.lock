@@ -5130,7 +5130,7 @@ dependencies = [
 
 [[package]]
 name = "tinker-archive-bench"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "libc",
  "serde_json",
@@ -5142,7 +5142,7 @@ dependencies = [
 
 [[package]]
 name = "tinker-archive-cli"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "clap",
  "clap_complete",
@@ -5161,7 +5161,7 @@ dependencies = [
 
 [[package]]
 name = "tinker-archive-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "brotli-decompressor",
@@ -5194,7 +5194,7 @@ dependencies = [
 
 [[package]]
 name = "tinker-archive-gui"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -5229,7 +5229,7 @@ dependencies = [
 
 [[package]]
 name = "tinker-archive-testkit"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "aes",
  "brotli",
@@ -5251,7 +5251,7 @@ dependencies = [
 
 [[package]]
 name = "tinker-archive-unrar"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "cc",
  "zeroize",

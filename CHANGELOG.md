@@ -1,6 +1,6 @@
 # Changelog
 
-## Not released
+## 0.2.1, 31 December 2026
 
 - For archives started from the file manager's menu, `Choose another folder…` extracts into the folder you pick. For one
   archive it closed the window and extracted nothing.
