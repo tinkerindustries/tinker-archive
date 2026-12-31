@@ -1215,6 +1215,9 @@ impl One {
             PickFor::Fixed => {}
         }
         self.replan(shell);
+        if why == PickFor::Elsewhere && shell.command.is_some() {
+            self.extract(shell, true);
+        }
     }
 
     pub fn password_given(&mut self, shell: &mut Shell, password: &str) {
@@ -1265,9 +1268,9 @@ impl One {
     pub fn confirmed(&mut self, shell: &mut Shell) {
         match &mut self.job {
             Job::Running(run) if run.close_asked => run.close_asked = false,
+            // The question stands until a folder is picked.
             Job::Asking(spec, Check::LowSpace(_)) => {
                 let start = Some(spec.base.clone());
-                self.job = Job::Idle;
                 shell.act(Action::PickFolder(PickFor::Elsewhere, start));
             }
             Job::Ended(ended) => {

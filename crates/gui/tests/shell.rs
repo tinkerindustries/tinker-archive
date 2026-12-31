@@ -223,6 +223,108 @@ fn several_archives_without_room_keep_the_small_window_until_it_is_answered() {
     assert!(!h.exists("first") && !h.exists("second"));
 }
 
+/// Waits for the question about room, which every folder here is too small for.
+fn asked_about_room(h: &Harness, window: &ui::AppWindow) {
+    until(h, "the question", || {
+        window.get_sheet() == ui::SheetKind::Notice
+    });
+    h.settle();
+}
+
+#[test]
+fn an_archive_without_room_is_extracted_into_the_other_folder() {
+    let h = Harness::with_opener(claiming_opener(u64::MAX / 8));
+    let archive = h.file("pair.zip", pair("alpha"));
+    ask(&h, Command::ExtractHere, &[&archive]);
+    gather();
+    let window = h.window(0);
+    asked_about_room(&h, &window);
+
+    // The folder dialog is cancelled: the question is still there.
+    window.invoke_sheet_confirmed();
+    after(&h, 2000);
+    assert_eq!(h.app.windows().len(), 1);
+    assert_eq!(window.get_sheet(), ui::SheetKind::Notice);
+
+    let other = h.folder.path().join("other");
+    fs::create_dir(&other).expect("made");
+    *h.answers.folder.borrow_mut() = Some(other);
+    window.invoke_sheet_confirmed();
+    after(&h, 2000);
+    asked_about_room(&h, &window);
+    assert!(!h.exists("other/a.txt"));
+
+    window.invoke_sheet_other_clicked();
+    until(&h, "the window to go", || h.app.windows().is_empty());
+    assert_eq!(h.read("other/a.txt"), "alpha");
+    assert!(!h.exists("a.txt"));
+}
+
+#[test]
+fn a_folder_that_cannot_be_written_to_is_changed_for_another() {
+    let h = Harness::with_opener(claiming_opener(u64::MAX / 8));
+    let archive = h.file("pair.zip", pair("alpha"));
+    ask(&h, Command::ExtractTo, &[&archive]);
+    gather();
+    let window = h.window(0);
+    asked_about_room(&h, &window);
+
+    // Nothing can be written in a file.
+    *h.answers.folder.borrow_mut() = Some(h.file("a file", ""));
+    window.invoke_sheet_confirmed();
+    until(&h, "the refusal", || {
+        matches!(
+            h.app.state(0),
+            Some(WindowState::Archive {
+                stage: Stage::NotWritable { .. },
+                ..
+            })
+        )
+    });
+    h.settle();
+
+    *h.answers.folder.borrow_mut() = None;
+    window.invoke_primary();
+    after(&h, 2000);
+    assert_eq!(h.app.windows().len(), 1);
+
+    let other = h.folder.path().join("other");
+    fs::create_dir(&other).expect("made");
+    *h.answers.folder.borrow_mut() = Some(other);
+    window.invoke_primary();
+    asked_about_room(&h, &window);
+    window.invoke_sheet_other_clicked();
+    until(&h, "the window to go", || h.app.windows().is_empty());
+    assert_eq!(h.read("other/pair/a.txt"), "alpha");
+    assert!(!h.exists("pair"));
+}
+
+#[test]
+fn several_archives_without_room_are_extracted_into_the_other_folder() {
+    let h = Harness::with_opener(claiming_opener(u64::MAX / 8));
+    let first = h.file("first.zip", pair("alpha"));
+    let second = h.file("second.zip", pair("beta"));
+    ask(&h, Command::ExtractTo, &[&first, &second]);
+    gather();
+    let window = h.window(0);
+    asked_about_room(&h, &window);
+
+    window.invoke_sheet_confirmed();
+    after(&h, 2000);
+    assert_eq!(window.get_sheet(), ui::SheetKind::Notice);
+
+    let other = h.folder.path().join("other");
+    fs::create_dir(&other).expect("made");
+    *h.answers.folder.borrow_mut() = Some(other);
+    window.invoke_sheet_confirmed();
+    asked_about_room(&h, &window);
+    window.invoke_sheet_other_clicked();
+    until(&h, "the window to go", || h.app.windows().is_empty());
+    assert_eq!(h.read("other/first/a.txt"), "alpha");
+    assert_eq!(h.read("other/second/a.txt"), "beta");
+    assert!(!h.exists("first") && !h.exists("second"));
+}
+
 #[test]
 fn details_turns_the_small_window_into_an_ordinary_one() {
     let h = Harness::new();

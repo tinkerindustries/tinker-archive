@@ -241,6 +241,8 @@ run. Cancelling a password it asks for closes the window: nothing was written.
 ![Job window](gui/png/25-shell-progress-light.png)
 
 - A question makes the window taller ([picture](gui/png/26-shell-conflict-light.png)). Afterwards it returns to its size.
+- `Choose another folder…` extracts into the folder that is picked, without another press. If the folder dialog is
+  cancelled, the window still says what it said.
 - After a problem the main button is `Show in Explorer` and the second is `Details`. `Details` turns this window into the
   normal archive window with the problem list.
 - Settings for the base folder and for what happens at the end do not apply here. The command already said where.

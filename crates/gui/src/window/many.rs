@@ -855,6 +855,9 @@ impl Many {
             PickFor::Fixed => {}
         }
         self.replan(shell);
+        if why == PickFor::Elsewhere && shell.command.is_some() {
+            self.start(shell, None, None);
+        }
     }
 
     /// A double click, or `Enter`, on a row.
@@ -981,11 +984,9 @@ impl Many {
     pub fn confirmed(&mut self, shell: &mut Shell) {
         if let Some(run) = &mut self.run {
             run.close_asked = false;
-        } else if self.short().is_some()
-            && let Some(space) = self.space.take()
-        {
-            self.ended = space.before;
-            let start = space.base.or_else(|| self.base());
+        } else if let Some(space) = self.space.as_ref().filter(|space| space.short.is_some()) {
+            // The question stands until a folder is picked.
+            let start = space.base.clone().or_else(|| self.base());
             shell.act(Action::PickFolder(PickFor::Elsewhere, start));
         }
     }
