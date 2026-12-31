@@ -64,7 +64,8 @@ const STEPS: Record<System, ReactNode> = {
       <p>
         The <b>AppImage</b> and the <b>tar.gz</b> are for other Linux systems
         with glibc 2.35 or later. They use your system’s{" "}
-        <code>libfontconfig1</code>.
+        <code>libfontconfig1</code> and its X11 or Wayland libraries, which a
+        desktop usually has.
       </p>
       <p>
         The AppImage also needs FUSE (<code>fusermount3</code>). Without it,

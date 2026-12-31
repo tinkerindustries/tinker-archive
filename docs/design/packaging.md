@@ -819,7 +819,7 @@ What a person still has to try, with exact steps, is in [hand-checks.md](../hand
 | 25 | Files written for each file manager are as in section 4. Thunar's other actions are byte for byte the same | L | Auto |
 | 26 | The deb installs and removes cleanly in containers of Ubuntu 22.04 and 26.04. `lintian` has no errors that are not explained | L | Auto |
 | 27 | Icons at 100, 125, 150 and 200%, in Explorer, the taskbar, Finder, the Dock and Linux menus | W M L | Person |
-| 28 | In containers of Ubuntu 22.04 and Debian 12, with `libfontconfig1` installed, which a bare one has not, from the AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`) and the tarball: `tka --version`, also by the link, and `--integrate none`. The window opens on the Linux machine | L | Auto, then person |
+| 28 | In containers of Ubuntu 22.04 and Debian 12, with the libraries installed that the README names under "What Linux needs", which a bare one has not, from the AppImage (`APPIMAGE_EXTRACT_AND_RUN=1`) and the tarball: `tka --version`, also by the link, and `--integrate none`. The window opens on the Linux machine | L | Auto, then person |
 | 29 | `man tka`, and `tka <Tab>` in bash, zsh and fish, after installing the deb | L | Person, install |
 | 30 | `tka-bench` with and without Control Flow Guard, on a quiet machine | W | Auto |
 | 31 | The Settings section: each box, a failure, and the smallest window | W L | Person, partly auto |
