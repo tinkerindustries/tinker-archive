@@ -88,8 +88,6 @@ The app's interface is built with [Slint](https://slint.dev), under its Royalty-
 - Dragging files in and out on Linux has been tried by script, under X11, sway, and the compositors of GNOME and KDE. It
   has not been tried by hand in a full desktop, or with programs in a sandbox such as Flatpak.
 - No real drag out has been tried by hand on macOS or Windows.
-- When one archive is started from the file manager's menu and there is too little room, `Choose another folder…` closes
-  the window without extracting.
 - Names written only in Han characters do not show whether they are Japanese or Chinese. They are drawn in the form of
   the user's own language, or of the system's choice.
 

@@ -1,5 +1,11 @@
 # Changelog
 
+## Not released
+
+- For archives started from the file manager's menu, `Choose another folder…` extracts into the folder you pick. For one
+  archive it closed the window and extracted nothing.
+- If you cancel the folder dialog, the question about room is still there.
+
 ## 0.2.0, 31 December 2026
 
 - Screen readers are told what is a heading, a sheet, a folder tree and the current row, and not what a sheet covers.

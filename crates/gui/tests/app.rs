@@ -334,6 +334,38 @@ fn another_folder_is_chosen_for_several_archives_without_room() {
 }
 
 #[test]
+fn another_folder_is_chosen_for_one_archive_without_room() {
+    let h = Harness::with_opener(claiming_opener(u64::MAX / 8));
+    let archive = h.file("trip.zip", trip());
+    let window = h.open(&[&archive]);
+    h.listed();
+    h.settle();
+    window.invoke_primary();
+    h.wait("the question", |_| {
+        window.get_sheet() == ui::SheetKind::Notice
+    });
+    h.settle();
+
+    // The folder dialog is cancelled: the question is still there.
+    window.invoke_sheet_confirmed();
+    h.settle();
+    assert_eq!(window.get_sheet(), ui::SheetKind::Notice);
+
+    let other = h.folder.path().join("other");
+    fs::create_dir(&other).expect("made");
+    *h.answers.folder.borrow_mut() = Some(other);
+    window.invoke_sheet_confirmed();
+    h.wait_stage(
+        "the other folder",
+        |stage| matches!(stage, Stage::Browsing { to, .. } if to.path.parent.ends_with("other")),
+    );
+    h.settle();
+    assert_eq!(window.get_sheet(), ui::SheetKind::None);
+    // It waits for `Extract all`.
+    assert!(!h.exists("trip") && !h.exists("other/trip"));
+}
+
+#[test]
 fn a_locked_archive_does_not_hold_up_the_others() {
     let h = Harness::new();
     let first = h.file("locked.zip", locked());
