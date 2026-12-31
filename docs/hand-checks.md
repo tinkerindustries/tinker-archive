@@ -89,7 +89,21 @@ called `--extract-to.zip`.
 **J. The desktop (checks 27 to 29).** The AppImage opens a window, after `chmod +x`. After installing the `.deb`: the
 icon is right in the menu and on the taskbar, `man tka` shows the page, and `tka <Tab>` completes in bash, zsh and fish.
 
+**M. Dragging on Linux (check 15 of [design/gui.md](design/gui.md)).** In a full GNOME session and a full KDE session, on
+Wayland and on X11, with a real mouse:
+
+1. Drag an archive from the file manager onto the window: it opens.
+2. Drag one file, and then three items, from the list to the file manager and to the desktop. The files arrive, and the
+   window goes on answering.
+3. Press Escape during a drag: nothing is copied, and the next drag works.
+4. Copy a name in another program and paste it into the password field, before and after a drag.
+5. Drag a file to a program installed with Flatpak, and note what it does.
+
 ## All three
+
+**N. Dragging out, on Windows and macOS (check 15).** Drag one file, and then three items, to Explorer or the Finder, and
+the same again at once from the same window. Every drag starts, the files arrive with the download mark, and a click on
+a row afterwards selects it. Then drag something that takes over a second to get ready, with the button held throughout.
 
 **L. Screen readers (check 30 of [design/gui.md](design/gui.md)).** NVDA and Narrator on Windows, VoiceOver on macOS,
 Orca on Linux. Open an archive with folders in it, and one with a password:

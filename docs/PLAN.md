@@ -12,6 +12,7 @@ through an optional external 7-Zip library.
     crates/unrar     tinker-archive-unrar: the official UnRAR source and a read-only wrapper; not MIT
     crates/cli       tinker-archive-cli: the `tka` binary
     crates/gui       tinker-archive-gui: the desktop app (phase 5)
+    crates/accesskit_winit     what a screen reader is told, in place of the crate that Slint uses; Apache-2.0
     crates/smithay-clipboard   the clipboard and dragging on Wayland, in place of the crate that Slint uses
     crates/testkit   fixtures and hostile-archive builders, never shipped
     crates/bench     benchmark harness, never shipped (phase 6)
