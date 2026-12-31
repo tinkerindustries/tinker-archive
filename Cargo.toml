@@ -6,7 +6,7 @@ members = ["crates/*"]
 default-members = ["crates/cli", "crates/core", "crates/testkit", "crates/unrar"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 # The Mac that validates PRs has Rust 1.98. Keep this at or below it.
 rust-version = "1.93"
